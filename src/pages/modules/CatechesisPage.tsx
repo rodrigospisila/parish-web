@@ -1,9 +1,23 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import TitleIcon from '../../components/TitleIcon';
 import RoomSelect from '../../components/RoomSelect';
 import { DateInput, TimeInput } from '../../components/DateInput';
+import MemberPickerSelect from '../../components/team/MemberPickerSelect';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  useLatestRequest,
+  LoadingState,
+  ErrorState,
+  CommunitySearchSelect,
+} from '../../components/ui';
+import { planFeaturePath } from '../../services/planErrors';
 import api, { getErrorMessage } from '../../services/api';
-import { notify, confirm } from '../../services/notification.service';
+import { notify } from '../../services/notification.service';
 import { useAuth, type User } from '../../contexts/AuthContext';
 import { scopeCommunityIdOf } from '../../utils/userScope';
 import './ModulePages.css';
@@ -57,6 +71,25 @@ interface Stage {
 
 /** Paleta sugerida para as etapas (a planilha da paróquia usa cores por tempo) */
 const STAGE_COLORS = ['#eab308', '#3b82f6', '#10b981', '#8b5cf6', '#f97316', '#0ea5e9', '#dc2626', '#64748b'];
+/** Nome de cada cor da paleta (lido pelo leitor de tela no lugar do código) */
+const STAGE_COLOR_NAMES: Record<string, string> = {
+  '#eab308': 'Amarelo',
+  '#3b82f6': 'Azul',
+  '#10b981': 'Verde',
+  '#8b5cf6': 'Roxo',
+  '#f97316': 'Laranja',
+  '#0ea5e9': 'Azul-claro',
+  '#dc2626': 'Vermelho',
+  '#64748b': 'Cinza',
+};
+
+/** Dia civil de Brasília (aaaa-mm-dd) de um instante ISO — as janelas de
+ * inscrição são gravadas ancoradas em -03:00 (o fim é 23:59 de Brasília, que
+ * em UTC já é o dia seguinte). */
+const brasiliaDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+
+/** Formas de pagamento oferecidas no registro da taxa */
+const PAYMENT_METHODS = ['Dinheiro', 'Pix', 'Cartão', 'Transferência', 'Outro'];
 
 interface CatechesisClass {
   id: string;
@@ -87,6 +120,9 @@ interface CatechesisClass {
   /** Pendências acionáveis: inscrições aguardando/fila e docs para conferir */
   pendingApprovalCount?: number;
   docsToReviewCount?: number;
+  /** Comunidade sem o plano (PLAN_ENFORCEMENT=on): a turma aparece com o
+   * cadeado e o detalhe responde 403 PLAN_REQUIRED */
+  planLocked?: boolean;
 }
 
 /** Padrão da janela de inscrições por ano (comunidade, opcionalmente etapa). */
@@ -108,7 +144,7 @@ const presetSummary = (preset: EnrollmentPreset): string => {
   const parts: string[] = [];
   if (preset.enrollmentOpen === true) parts.push('inscrições abertas');
   if (preset.enrollmentOpen === false) parts.push('inscrições fechadas');
-  const fmt = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
+  const fmt = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   if (preset.enrollmentOpensAt && preset.enrollmentClosesAt) parts.push(`de ${fmt(preset.enrollmentOpensAt)} a ${fmt(preset.enrollmentClosesAt)}`);
   else if (preset.enrollmentOpensAt) parts.push(`abrem em ${fmt(preset.enrollmentOpensAt)}`);
   else if (preset.enrollmentClosesAt) parts.push(`encerram em ${fmt(preset.enrollmentClosesAt)}`);
@@ -160,6 +196,8 @@ interface ClassReport {
     enrollmentId: string;
     member: { id: string; fullName: string };
     status: string;
+    /** DROPPED_OUT que nunca foi matrícula (cancelada ainda pendente/na fila); fora de total e dropouts */
+    cancelledBeforeApproval?: boolean;
     pendingDocuments?: string | null;
     rejectionReason?: string | null;
     /** Fila de espera: posição por ordem de entrada (1 = próximo) */
@@ -515,22 +553,155 @@ const ENROLLMENT_STATUS: Record<string, { label: string; color: string }> = {
 // Transferidos/não aprovados/desistentes só em "Todas".
 const CURRENT_ENROLLMENT_STATUSES = ['ACTIVE', 'COMPLETED', 'PENDING_APPROVAL', 'WAITLISTED'];
 
+/**
+ * Opção da paróquia "Conferência de documentos por IA" (padrão desligada).
+ * Ligada, a IA só lê os documentos das famílias que autorizarem no app. Quem
+ * tem escopo amplo (diocese/plataforma) escolhe a paróquia por uma comunidade dela.
+ */
+const AiDocCheckSetting: React.FC<{ wideScope: boolean; hasOwnParish: boolean }> = ({ wideScope, hasOwnParish }) => {
+  const [otherParish, setOtherParish] = useState<{ id: string; name: string; communityId: string } | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const saveLock = useSubmitLock();
+  const latestLoad = useLatestRequest();
+  const parishId = otherParish?.id;
+  const canLoad = !wideScope || hasOwnParish || !!parishId;
+
+  useEffect(() => {
+    const isLatest = latestLoad();
+    setEnabled(null);
+    setLoadError(null);
+    if (!canLoad) return;
+    api
+      .get('/catechesis/settings/ai-doc-check', { params: parishId ? { parishId } : undefined })
+      .then(({ data }) => {
+        if (isLatest()) setEnabled(!!data?.enabled);
+      })
+      .catch((error) => {
+        if (isLatest()) setLoadError(getErrorMessage(error, 'Não foi possível carregar a opção da paróquia'));
+      });
+  }, [parishId, canLoad, reloadKey, latestLoad]);
+
+  const toggle = async () => {
+    if (enabled === null) return;
+    const next = !enabled;
+    if (next) {
+      const ok = await confirmAction({
+        title: 'Ligar a conferência de documentos por IA?',
+        text:
+          'Os documentos enviados pelas famílias que autorizarem passam a ser lidos por inteligência artificial ' +
+          '(Anthropic, Estados Unidos) só para conferir nome e data. A decisão continua sendo da equipe. ' +
+          'Dá para desligar a qualquer momento.',
+        confirmLabel: 'Ligar',
+      });
+      if (!ok) return;
+    }
+    await saveLock.run(async () => {
+      try {
+        const { data } = await api.patch('/catechesis/settings/ai-doc-check', {
+          enabled: next,
+          ...(parishId ? { parishId } : {}),
+        });
+        setEnabled(!!data?.enabled);
+        notify.success(
+          data?.enabled
+            ? 'Conferência por IA ligada nesta paróquia.'
+            : 'Conferência por IA desligada — os documentos passam a ser conferidos só pela equipe.',
+        );
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a opção'));
+      }
+    });
+  };
+
+  return (
+    <section className="cate-ai-setting" aria-labelledby="cate-ai-setting-titulo">
+      <h3 id="cate-ai-setting-titulo" className="cate-ai-setting__title">🤖 Conferência de documentos por IA</h3>
+      <p className="cate-ai-setting__text">
+        Quando ligada, os documentos enviados pelas famílias que <strong>autorizarem</strong> são lidos por inteligência
+        artificial (Anthropic, Estados Unidos) só para conferir nome e data. A decisão continua sendo da equipe. Sem a
+        opção ligada (ou sem a autorização da família), a equipe confere os documentos manualmente.
+      </p>
+      {wideScope && (
+        <div className="cate-ai-setting__picker">
+          <label htmlFor="ia-paroquia-comunidade">
+            Paróquia (busque uma comunidade dela){hasOwnParish ? ' — sem escolha, vale a sua paróquia' : ''}
+          </label>
+          <CommunitySearchSelect
+            id="ia-paroquia-comunidade"
+            value={otherParish?.communityId ?? ''}
+            placeholder="Escolha a comunidade"
+            searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+            onChange={(id, community) =>
+              setOtherParish(
+                id && community?.parish ? { id: community.parish.id, name: community.parish.name, communityId: id } : null,
+              )
+            }
+          />
+        </div>
+      )}
+      {!canLoad ? (
+        <p className="cate-ai-setting__text">Escolha uma comunidade para ver a opção da paróquia dela.</p>
+      ) : loadError ? (
+        <ErrorState compact message={loadError} onRetry={() => setReloadKey((key) => key + 1)} />
+      ) : enabled === null ? (
+        <LoadingState compact label="Carregando a opção da paróquia…" />
+      ) : (
+        <div className="cate-ai-setting__row">
+          <span className={`ui-badge${enabled ? ' ui-badge--success' : ''}`}>{enabled ? 'Ligada' : 'Desligada'}</span>
+          {otherParish && <span>{otherParish.name}</span>}
+          <button type="button" className="btn-small" disabled={saveLock.busy} onClick={() => void toggle()}>
+            {saveLock.busy ? 'Salvando…' : enabled ? 'Desligar' : 'Ligar'}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+};
+
+type CatechesisTab = 'classes' | 'stages' | 'diocese' | 'panorama' | 'encerramento';
+/** Aba ↔ parâmetro `aba` da URL (a aba Turmas é o padrão, sem parâmetro) */
+const TAB_PARAM: Record<CatechesisTab, string | null> = {
+  classes: null,
+  stages: 'etapas',
+  panorama: 'panorama',
+  encerramento: 'encerramento',
+  diocese: 'diocese',
+};
+
 const CatechesisPage: React.FC = () => {
   const { user } = useAuth();
   const isDiocesan = user?.role === 'DIOCESAN_ADMIN' || user?.role === 'SYSTEM_ADMIN';
-  const [tab, setTab] = useState<'classes' | 'stages' | 'diocese' | 'panorama' | 'encerramento'>('classes');
+  // Etapas (estrutura) são da administração paroquial — mesma regra da API
+  const canManageStages = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN'].includes(user?.role ?? '');
+  // Escopo de muitas comunidades (diocese/país): comunidade se escolhe com
+  // busca no servidor em vez de baixar a lista inteira
+  const wideCommunityScope = user?.role === 'SYSTEM_ADMIN' || user?.role === 'DIOCESAN_ADMIN';
+  const [tab, setTab] = useState<CatechesisTab>('classes');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [stages, setStages] = useState<Stage[]>([]);
   const [classes, setClasses] = useState<CatechesisClass[]>([]);
   const [communities, setCommunities] = useState<Community[]>([]);
-  const [members, setMembers] = useState<Member[]>([]);
+  // Turmas encerradas ficam fora da lista por padrão (a API esconde)
+  const [showClosedClasses, setShowClosedClasses] = useState(false);
+  const showClosedRef = useRef(false);
+  // Aba e turma aberta ficam na URL: Voltar do navegador volta para a lista
+  // e atualizar a página reabre a mesma turma
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const urlClassId = searchParams.get('turma');
 
   const [selectedClass, setSelectedClass] = useState<CatechesisClass | null>(null);
   const [report, setReport] = useState<ClassReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
 
   const [showStageModal, setShowStageModal] = useState(false);
   const [stageForm, setStageForm] = useState({ name: '', description: '', ordering: 0, sacramentType: '', color: '' });
+  // Etapa em edição (o modal de criação serve para corrigir)
+  const [editingStageId, setEditingStageId] = useState<string | null>(null);
 
   const [showClassModal, setShowClassModal] = useState(false);
   const [classForm, setClassForm] = useState({
@@ -578,6 +749,8 @@ const CatechesisPage: React.FC = () => {
     enrollmentClosesAt: '',
     fullBehavior: 'WAITLIST' as 'WAITLIST' | 'BLOCK',
   });
+  // Formulário como abriu — só pergunta antes de descartar se algo mudou
+  const [editClassSnapshot, setEditClassSnapshot] = useState('');
 
   // Board de distribuição (renovação multi-destino): rascunho 100% no cliente,
   // commit por coluna via POST /renew existente — nada é gravado até Confirmar
@@ -618,6 +791,7 @@ const CatechesisPage: React.FC = () => {
   // Painel "Encerramento do ano" (concluir → distribuir, por comunidade)
   const [yearEndRows, setYearEndRows] = useState<YearEndRow[] | null>(null);
   const [yearEndLoading, setYearEndLoading] = useState(false);
+  const [yearEndError, setYearEndError] = useState<string | null>(null);
   const [yearEndCommunityId, setYearEndCommunityId] = useState('');
   const yearEndSeq = useRef(0);
 
@@ -651,6 +825,7 @@ const CatechesisPage: React.FC = () => {
   // Virada de ano da turma: criar a sucessora (mesma etapa, ano seguinte)
   const [rolloverSource, setRolloverSource] = useState<CatechesisClass | null>(null);
   const [rolloverForm, setRolloverForm] = useState({ year: '', name: '', weekday: '', time: '', room: '', capacity: '' });
+  const [rolloverSnapshot, setRolloverSnapshot] = useState('');
   // null = carregando os catequistas atuais
   const [rolloverCatechists, setRolloverCatechists] = useState<Array<{ memberId: string; fullName: string; role: string }> | null>(null);
   const [rolloverKeep, setRolloverKeep] = useState<Record<string, boolean>>({});
@@ -674,16 +849,31 @@ const CatechesisPage: React.FC = () => {
   // atrasos registrados no celular (o backend força late=false quando omitido)
   // 'unset' = sem marcação anterior: fica FORA do salvamento (reabrir uma
   // chamada parcial e salvar não fabrica presenças retroativas)
-  type Mark = 'present' | 'late' | 'absent' | 'unset';
+  // 'justified' = falta justificada (pode ter atestado anexado): o modal mostra
+  // e preserva — antes ela virava 'absent' e o salvar apagava o atestado
+  type Mark = 'present' | 'late' | 'absent' | 'justified' | 'unset';
   const nextMark = (mark: Mark): Mark =>
-    mark === 'unset' ? 'present' : mark === 'present' ? 'late' : mark === 'late' ? 'absent' : 'present';
+    mark === 'unset'
+      ? 'present'
+      : mark === 'present'
+        ? 'late'
+        : mark === 'late'
+          ? 'absent'
+          : mark === 'absent'
+            ? 'justified'
+            : 'present';
   const MARK_LABEL: Record<Mark, string> = {
     present: '✓ Presente',
     late: '🕒 Atrasado',
     absent: '✗ Ausente',
+    justified: '✗ Falta justificada',
     unset: '· Marcar',
   };
   const [attendance, setAttendance] = useState<Record<string, Mark>>({});
+  // Marcações como vieram do servidor: só as linhas alteradas são enviadas
+  const [attendanceInitial, setAttendanceInitial] = useState<Record<string, Mark>>({});
+  // Faltas justificadas com atestado anexado (enrollmentId → true)
+  const [attendanceCertificates, setAttendanceCertificates] = useState<Record<string, boolean>>({});
   const [attendanceMeta, setAttendanceMeta] = useState<{ date: string; topic?: string | null } | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
 
@@ -713,8 +903,12 @@ const CatechesisPage: React.FC = () => {
 
   // Taxa de material (Fase 5)
   const [showFees, setShowFees] = useState(false);
-  const [classFees, setClassFees] = useState<ClassFee[]>([]);
+  // null = carregando (não mostrar "Nenhuma taxa" antes da resposta)
+  const [classFees, setClassFees] = useState<ClassFee[] | null>(null);
+  const [feesLoadError, setFeesLoadError] = useState<string | null>(null);
   const [feeForm, setFeeForm] = useState({ description: '', amount: '', dueDate: '' });
+  // Taxa em correção (o formulário de cima passa a corrigir em vez de criar)
+  const [editingFeeId, setEditingFeeId] = useState<string | null>(null);
 
   // Visão diocesana (Fase 5)
   const [dioceseOverview, setDioceseOverview] = useState<DioceseOverview | null>(null);
@@ -765,16 +959,22 @@ const CatechesisPage: React.FC = () => {
     ? communities
     : communities.filter((community) => catechesisCoordCommunityIds.has(community.id));
   const scopeCommunityId = scopeCommunityIdOf(user);
-  const defaultCoordCommunityId =
-    (scopeCommunityId && coordCommunities.some((community) => community.id === scopeCommunityId)
-      ? scopeCommunityId
-      : coordCommunities[0]?.id) ?? '';
+  const defaultCoordCommunityId = wideCommunityScope
+    ? // Sem a lista de comunidades: a do perfil ou a da primeira turma
+      (scopeCommunityId || classes.find((klass) => klass.communityId)?.communityId) ?? ''
+    : (scopeCommunityId && coordCommunities.some((community) => community.id === scopeCommunityId)
+        ? scopeCommunityId
+        : coordCommunities[0]?.id) ?? '';
+  /** Nome de uma comunidade já escolhida, pelo que as turmas trazem */
+  const communityNameOf = (communityId: string) =>
+    classes.find((klass) => klass.communityId === communityId)?.community.name;
 
   // Panorama da comunidade (Onda 3): pendências consolidadas entre turmas
   const [overviewRows, setOverviewRows] = useState<CommunityOverviewRow[] | null>(null);
   // Trocar a comunidade rápido: só a resposta da ÚLTIMA requisição vale
   const overviewSeq = useRef(0);
   const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [overviewCommunityId, setOverviewCommunityId] = useState('');
 
   // Planejamento de temas em lote (Onda 3)
@@ -861,20 +1061,92 @@ const CatechesisPage: React.FC = () => {
   const [agendaDates, setAgendaDates] = useState<Record<string, boolean>>({});
   const [generatingAgenda, setGeneratingAgenda] = useState(false);
 
-  const fetchData = useCallback(async () => {
+  // Pergunta com um campo (motivo, aviso, denominação, forma de pagamento) —
+  // no lugar do window.prompt, que não tem contador nem botão claro
+  const [textPrompt, setTextPrompt] = useState<{
+    title: string;
+    description?: string;
+    label: string;
+    kind: 'textarea' | 'text' | 'select';
+    options?: string[];
+    maxLength?: number;
+    required?: boolean;
+    confirmLabel: string;
+    busyLabel?: string;
+    danger?: boolean;
+    /** Grava; devolve true para fechar (false mantém o texto para tentar de novo) */
+    onConfirm: (value: string) => Promise<boolean>;
+  } | null>(null);
+  const [textPromptValue, setTextPromptValue] = useState('');
+  const [textPromptInitial, setTextPromptInitial] = useState('');
+  const textPromptLock = useSubmitLock();
+  const openTextPrompt = (prompt: NonNullable<typeof textPrompt>, initial = '') => {
+    setTextPromptValue(initial);
+    setTextPromptInitial(initial);
+    setTextPrompt(prompt);
+  };
+
+  // Termo LGPD assinado em papel: data + resposta sobre uso de imagem
+  const [paperConsentTarget, setPaperConsentTarget] = useState<{ enrollmentId: string; fullName: string } | null>(null);
+  const [paperConsentForm, setPaperConsentForm] = useState({ date: '', image: '' as '' | 'yes' | 'no' });
+  const paperConsentLock = useSubmitLock();
+
+  // Editar encontro (data e tema)
+  const [editSessionTarget, setEditSessionTarget] = useState<SessionSummary | null>(null);
+  const [editSessionForm, setEditSessionForm] = useState({ date: '', topic: '' });
+  const editSessionLock = useSubmitLock();
+
+  // Trava de duplo clique dos formulários de criação
+  const stageLock = useSubmitLock();
+  const classLock = useSubmitLock();
+  const enrollLock = useSubmitLock();
+  const catechistLock = useSubmitLock();
+  const sessionLock = useSubmitLock();
+  const feeLock = useSubmitLock();
+  const attendanceLock = useSubmitLock();
+  const classStatusLock = useSubmitLock();
+  // Cliques que esperam o servidor (PDF, abrir chamada/folha/pareceres): o
+  // botão mostra "Gerando…"/"Abrindo…" e não dispara de novo enquanto isso
+  const busyKeysRef = useRef(new Set<string>());
+  const [busyKeys, setBusyKeys] = useState<Record<string, true>>({});
+  const runBusy = async (key: string, task: () => Promise<unknown>): Promise<void> => {
+    if (busyKeysRef.current.has(key)) return;
+    busyKeysRef.current.add(key);
+    setBusyKeys((prev) => ({ ...prev, [key]: true }));
     try {
-      const [stagesRes, classesRes, communitiesRes, membersRes] = await Promise.all([
+      await task();
+    } finally {
+      busyKeysRef.current.delete(key);
+      setBusyKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+  const isBusy = (key: string) => !!busyKeys[key];
+  // Aprovar inscrição: um pedido por vez (o segundo clique dava "não está aguardando aprovação")
+  const approveLock = useSubmitLock();
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  // Só a resposta da ÚLTIMA carga de turma vale (trocar de turma rápido)
+  const latestClassLoad = useLatestRequest();
+  // Documentos pedidos pela turma como abriram (o Esc só pergunta se mudou)
+  const [docReqSnapshot, setDocReqSnapshot] = useState('');
+
+  const fetchData = useCallback(async () => {
+    setLoadError(null);
+    try {
+      // Os membros não vêm mais aqui: o "Matricular" busca no servidor só o
+      // que a pessoa digitou (antes vinha o cadastro inteiro do escopo). As
+      // comunidades vêm à parte: a falha delas não esvazia a lista de turmas
+      const [stagesRes, classesRes] = await Promise.all([
         api.get('/catechesis/stages'),
-        api.get('/catechesis/classes'),
-        api.get('/communities'),
-        api.get('/members'),
+        api.get('/catechesis/classes', { params: showClosedRef.current ? { includeClosed: true } : undefined }),
       ]);
       setStages(stagesRes.data);
       setClasses(classesRes.data);
-      setCommunities(communitiesRes.data);
-      setMembers(membersRes.data);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar dados da catequese'));
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar a catequese'));
     } finally {
       setLoading(false);
     }
@@ -884,18 +1156,86 @@ const CatechesisPage: React.FC = () => {
     fetchData();
   }, [fetchData]);
 
+  // Comunidades dos seletores (Nova turma, Panorama, Encerramento, Janela).
+  // Escopo amplo não baixa a lista: escolhe com busca no servidor
+  const [communitiesReady, setCommunitiesReady] = useState(wideCommunityScope);
+  const [communitiesFailed, setCommunitiesFailed] = useState(false);
+  const loadCommunities = useCallback(async () => {
+    if (wideCommunityScope) return;
+    setCommunitiesFailed(false);
+    try {
+      const res = await api.get('/communities');
+      setCommunities(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      setCommunitiesFailed(true);
+    } finally {
+      setCommunitiesReady(true);
+    }
+  }, [wideCommunityScope]);
+  useEffect(() => {
+    void loadCommunities();
+  }, [loadCommunities]);
+
   // Cabeçalho do detalhe sempre com os dados frescos da lista (vagas/ocupação
   // mudam a cada matrícula/edição — o objeto guardado no clique ficaria velho)
   useEffect(() => {
     setSelectedClass((prev) => (prev ? classes.find((klass) => klass.id === prev.id) ?? prev : prev));
   }, [classes]);
 
+  // Fecha os modais e zera o que eles guardam da turma aberta. Sair da turma
+  // (Voltar do navegador) ou trocar de turma sem isso deixava o modal oculto
+  // e ele reaparecia na turma seguinte com os dados da anterior
+  const resetClassModals = () => {
+    setShowFees(false);
+    setClassFees(null);
+    setEditingFeeId(null);
+    setGridData(null);
+    setGridDraft({});
+    setShowEnrollModal(false);
+    setShowEditClassModal(false);
+    setShowCatechistModal(false);
+    setShowSessionModal(false);
+    setShowDocReqModal(false);
+    setShowBatchAssessment(false);
+    setShowAgendaModal(false);
+    setShowTopicsModal(false);
+    setShowSentNotices(false);
+    setShowBatchComplete(false);
+    setTransferConfirm(null);
+    setRenewal(null);
+    setAttendanceSessionId(null);
+    setDocTarget(null);
+    setAssessmentTarget(null);
+    setTextPrompt(null);
+    setChatTarget(null);
+    setPaperConsentTarget(null);
+    setEditSessionTarget(null);
+  };
+
   const openClassDetail = async (klass: CatechesisClass): Promise<ClassReport | null> => {
+    // Comunidade sem o plano: o detalhe responde 403 — leva à página do recurso
+    if (klass.planLocked) {
+      notify.info('A catequese não está ativa no plano desta comunidade.');
+      navigate(planFeaturePath('catechesis'));
+      return null;
+    }
+    const isLatest = latestClassLoad();
+    if (klass.id !== selectedClass?.id) resetClassModals();
     setSelectedClass(klass);
+    // Turma aberta entra no histórico: Voltar do navegador volta à lista.
+    // Parte da URL do navegador (não do searchParams desta renderização): a
+    // troca de aba no mesmo clique ainda não chegou ao router
+    const current = new URLSearchParams(window.location.search);
+    if (current.get('turma') !== klass.id) {
+      current.set('turma', klass.id);
+      current.delete('aba');
+      setSearchParams(current);
+    }
     setStudentsFilter('current');
     // Limpa o report da turma ANTERIOR já — handlers que leem `report` durante
     // o carregamento não podem operar com a equipe/lista de outra turma
     setReport(null);
+    setReportError(null);
     setSessions([]);
     setReportLoading(true);
     try {
@@ -903,34 +1243,93 @@ const CatechesisPage: React.FC = () => {
         api.get(`/catechesis/classes/${klass.id}/report`),
         api.get(`/catechesis/classes/${klass.id}/sessions`),
       ]);
+      if (!isLatest()) return null;
       setReport(reportRes.data);
       setSessions(sessionsRes.data ?? []);
       return reportRes.data as ClassReport;
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar o relatório da turma'));
+      if (!isLatest()) return null;
+      setReportError(getErrorMessage(error, 'Não foi possível abrir a turma'));
       setReport(null);
       setSessions([]);
       return null;
     } finally {
-      setReportLoading(false);
+      if (isLatest()) setReportLoading(false);
     }
   };
 
+  const closeClassDetail = () => {
+    resetClassModals();
+    setSelectedClass(null);
+    setReportError(null);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('turma');
+      return next;
+    });
+  };
+
+  // Turma da URL: Voltar/Avançar do navegador e o recarregar da página
+  useEffect(() => {
+    if (loading) return;
+    if (!urlClassId) {
+      if (selectedClass) {
+        resetClassModals();
+        setSelectedClass(null);
+        setReportError(null);
+      }
+      return;
+    }
+    if (selectedClass?.id === urlClassId) return;
+    const klass = classes.find((item) => item.id === urlClassId);
+    if (klass) {
+      setTab('classes');
+      void openClassDetail(klass);
+      return;
+    }
+    // Turma que não está na lista (encerrada, excluída ou fora do acesso)
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('turma');
+        return next;
+      },
+      { replace: true },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlClassId, loading]);
+
   // Reabre a chamada de um encontro existente (antes só dava na criação)
-  const openSessionAttendance = async (session: SessionSummary) => {
+  const openSessionAttendance = (session: SessionSummary) =>
+    runBusy(`session:${session.id}`, () => loadSessionAttendance(session));
+  const loadSessionAttendance = async (session: SessionSummary) => {
     try {
       const res = await api.get(`/catechesis/sessions/${session.id}/attendance`);
       const initial: Record<string, Mark> = {};
-      (res.data?.students ?? []).forEach((student: { enrollmentId: string; present: boolean | null; late?: boolean }) => {
-        initial[student.enrollmentId] =
-          student.present === null ? 'unset' : student.late ? 'late' : student.present ? 'present' : 'absent';
-      });
+      const certificates: Record<string, boolean> = {};
+      (res.data?.students ?? []).forEach(
+        (student: { enrollmentId: string; present: boolean | null; late?: boolean; justified?: boolean; hasCertificate?: boolean }) => {
+          initial[student.enrollmentId] =
+            student.present === null
+              ? 'unset'
+              : student.late
+                ? 'late'
+                : student.present
+                  ? 'present'
+                  : student.justified
+                    ? 'justified'
+                    : 'absent';
+          if (student.hasCertificate) certificates[student.enrollmentId] = true;
+        },
+      );
       setAttendance(initial);
+      setAttendanceInitial(initial);
+      setAttendanceCertificates(certificates);
       setAttendanceMeta({ date: session.date, topic: session.topic });
       setLastMarked(res.data?.lastMarked ?? null);
       setAttendanceSessionId(session.id);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao abrir a chamada'));
+      notify.error(getErrorMessage(error, 'Não foi possível abrir a chamada'));
     }
   };
 
@@ -939,7 +1338,7 @@ const CatechesisPage: React.FC = () => {
   // toda, 400+) a cada ação em série na turma
   const refreshClassesOnly = useCallback(async (): Promise<CatechesisClass[] | null> => {
     try {
-      const res = await api.get('/catechesis/classes');
+      const res = await api.get('/catechesis/classes', { params: showClosedRef.current ? { includeClosed: true } : undefined });
       setClasses(res.data);
       return res.data as CatechesisClass[];
     } catch {
@@ -948,9 +1347,25 @@ const CatechesisPage: React.FC = () => {
     }
   }, []);
 
+  // Atualiza a turma aberta depois de uma ação SEM esvaziar a tela: a lista,
+  // a rolagem e o filtro escolhido ficam; os dados novos entram quando chegam
   const refreshDetail = async () => {
-    if (selectedClass) await openClassDetail(selectedClass);
     void refreshClassesOnly();
+    if (!selectedClass) return;
+    const isLatest = latestClassLoad();
+    const classId = selectedClass.id;
+    try {
+      const [reportRes, sessionsRes] = await Promise.all([
+        api.get(`/catechesis/classes/${classId}/report`),
+        api.get(`/catechesis/classes/${classId}/sessions`),
+      ]);
+      if (!isLatest()) return;
+      setReport(reportRes.data);
+      setSessions(sessionsRes.data ?? []);
+    } catch (error) {
+      if (!isLatest()) return;
+      notify.error(getErrorMessage(error, 'Não foi possível atualizar a turma — os dados na tela podem estar desatualizados'));
+    }
   };
 
   // Cor da etapa direto na tabela (um clique por bolinha — PATCH imediato)
@@ -961,54 +1376,96 @@ const CatechesisPage: React.FC = () => {
       // recarrega as turmas para os cards/lista refletirem a cor nova
       void refreshClassesOnly();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar a cor da etapa'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar a cor da etapa'));
     }
+  };
+
+  const openNewStage = () => {
+    setEditingStageId(null);
+    setStageForm({ name: '', description: '', ordering: 0, sacramentType: '', color: '' });
+    setShowStageModal(true);
+  };
+
+  const openEditStage = (stage: Stage) => {
+    setEditingStageId(stage.id);
+    setStageForm({
+      name: stage.name,
+      description: stage.description ?? '',
+      ordering: stage.ordering,
+      sacramentType: stage.sacramentType ?? '',
+      color: stage.color ?? '',
+    });
+    setShowStageModal(true);
+  };
+
+  const closeStageModal = () => {
+    setShowStageModal(false);
+    setEditingStageId(null);
+    setStageForm({ name: '', description: '', ordering: 0, sacramentType: '', color: '' });
   };
 
   const handleCreateStage = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await api.post('/catechesis/stages', {
-        name: stageForm.name,
-        description: stageForm.description || undefined,
-        ordering: Number(stageForm.ordering) || 0,
-        sacramentType: stageForm.sacramentType || undefined,
-        color: stageForm.color || undefined,
-      });
-      notify.success('Etapa criada com sucesso!');
-      setShowStageModal(false);
-      setStageForm({ name: '', description: '', ordering: 0, sacramentType: '', color: '' });
-      fetchData();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao criar etapa'));
-    }
+    await stageLock.run(async () => {
+      try {
+        if (editingStageId) {
+          await api.patch(`/catechesis/stages/${editingStageId}`, {
+            name: stageForm.name,
+            description: stageForm.description || null,
+            ordering: Number(stageForm.ordering) || 0,
+            sacramentType: stageForm.sacramentType || null,
+            color: stageForm.color || null,
+          });
+          notify.success('Etapa atualizada!');
+        } else {
+          await api.post('/catechesis/stages', {
+            name: stageForm.name,
+            description: stageForm.description || undefined,
+            ordering: Number(stageForm.ordering) || 0,
+            sacramentType: stageForm.sacramentType || undefined,
+            color: stageForm.color || undefined,
+          });
+          notify.success('Etapa criada com sucesso!');
+        }
+        closeStageModal();
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, editingStageId ? 'Não foi possível salvar a etapa' : 'Não foi possível criar etapa'));
+      }
+    });
   };
 
   const handleCreateClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await api.post('/catechesis/classes', {
-        name: classForm.name,
-        year: Number(classForm.year),
-        stageId: classForm.stageId,
-        communityId: classForm.communityId,
-        weekday: classForm.weekday === '' ? undefined : Number(classForm.weekday),
-        time: classForm.time || undefined,
-        room: classForm.room || undefined,
-        capacity: classForm.capacity === '' ? undefined : Number(classForm.capacity),
-      });
-      notify.success('Turma criada com sucesso!');
-      setShowClassModal(false);
-      setClassForm({ name: '', year: new Date().getFullYear(), stageId: '', communityId: '', weekday: '', time: '', room: '', capacity: '' });
-      fetchData();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao criar turma'));
+    if (!classForm.communityId) {
+      notify.warning('Escolha a comunidade da turma');
+      return;
     }
+    await classLock.run(async () => {
+      try {
+        await api.post('/catechesis/classes', {
+          name: classForm.name,
+          year: Number(classForm.year),
+          stageId: classForm.stageId,
+          communityId: classForm.communityId,
+          weekday: classForm.weekday === '' ? undefined : Number(classForm.weekday),
+          time: classForm.time || undefined,
+          room: classForm.room || undefined,
+          capacity: classForm.capacity === '' ? undefined : Number(classForm.capacity),
+        });
+        notify.success('Turma criada com sucesso!');
+        setShowClassModal(false);
+        setClassForm({ name: '', year: new Date().getFullYear(), stageId: '', communityId: '', weekday: '', time: '', room: '', capacity: '' });
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível criar turma'));
+      }
+    });
   };
 
   const openEditClass = () => {
     if (!selectedClass) return;
-    setEditClassForm({
+    const form = {
       name: selectedClass.name,
       year: selectedClass.year,
       weekday: selectedClass.weekday === null || selectedClass.weekday === undefined ? '' : String(selectedClass.weekday),
@@ -1016,10 +1473,13 @@ const CatechesisPage: React.FC = () => {
       room: selectedClass.room ?? '',
       capacity: selectedClass.capacity == null ? '' : String(selectedClass.capacity),
       enrollmentOpen: selectedClass.enrollmentOpen !== false,
-      enrollmentOpensAt: selectedClass.enrollmentOpensAt ? selectedClass.enrollmentOpensAt.slice(0, 10) : '',
-      enrollmentClosesAt: selectedClass.enrollmentClosesAt ? selectedClass.enrollmentClosesAt.slice(0, 10) : '',
-      fullBehavior: selectedClass.fullBehavior === 'BLOCK' ? 'BLOCK' : 'WAITLIST',
-    });
+      // Dia civil de Brasília: o slice do ISO em UTC mostrava (e regravava) o dia seguinte
+      enrollmentOpensAt: selectedClass.enrollmentOpensAt ? brasiliaDay(selectedClass.enrollmentOpensAt) : '',
+      enrollmentClosesAt: selectedClass.enrollmentClosesAt ? brasiliaDay(selectedClass.enrollmentClosesAt) : '',
+      fullBehavior: (selectedClass.fullBehavior === 'BLOCK' ? 'BLOCK' : 'WAITLIST') as 'WAITLIST' | 'BLOCK',
+    };
+    setEditClassForm(form);
+    setEditClassSnapshot(JSON.stringify(form));
     setShowEditClassModal(true);
   };
 
@@ -1046,14 +1506,80 @@ const CatechesisPage: React.FC = () => {
       // A lista recarregada reidrata o detalhe (occupied/openSpots/isFull inclusos)
       await fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao atualizar a turma'));
+      notify.error(getErrorMessage(error, 'Não foi possível atualizar a turma'));
     } finally {
       setSavingClass(false);
     }
   };
 
-  const handleEnroll = async (e: React.FormEvent, confirmAdult = false) => {
-    e.preventDefault();
+  // Encerrar / reabrir / excluir turma (a API explica quando não pode)
+  const handleCloseClass = async () => {
+    if (!selectedClass) return;
+    const klass = selectedClass;
+    const ok = await confirmAction({
+      title: `Encerrar a turma ${klass.name} (${klass.year})?`,
+      text:
+        'A turma sai da lista e da inscrição online. O histórico, os certificados, as taxas e as conversas continuam guardados — dá para reabrir depois em "Ver encerradas".',
+      confirmLabel: 'Encerrar turma',
+    });
+    if (!ok) return;
+    await classStatusLock.run(async () => {
+      try {
+        await api.patch(`/catechesis/classes/${klass.id}/close`, {});
+        notify.success('Turma encerrada.');
+        setSelectedClass((prev) => (prev && prev.id === klass.id ? { ...prev, status: 'INACTIVE', enrollmentOpen: false } : prev));
+        void refreshClassesOnly();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível encerrar a turma'));
+      }
+    });
+  };
+
+  const handleReopenClass = async () => {
+    if (!selectedClass) return;
+    const klass = selectedClass;
+    await classStatusLock.run(async () => {
+      try {
+        await api.patch(`/catechesis/classes/${klass.id}/reopen`, {});
+        notify.success('Turma reaberta. As inscrições online continuam fechadas — abra em "Editar" se quiser.');
+        setSelectedClass((prev) => (prev && prev.id === klass.id ? { ...prev, status: 'ACTIVE' } : prev));
+        void refreshClassesOnly();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível reabrir a turma'));
+      }
+    });
+  };
+
+  const handleDeleteClass = async () => {
+    if (!selectedClass) return;
+    const klass = selectedClass;
+    const ok = await confirmAction({
+      title: `Excluir a turma ${klass.name} (${klass.year})?`,
+      text: 'Use só para turma criada por engano: os encontros e as taxas dela também somem.',
+      confirmLabel: 'Excluir turma',
+      danger: true,
+    });
+    if (!ok) return;
+    await classStatusLock.run(async () => {
+      try {
+        await api.delete(`/catechesis/classes/${klass.id}`);
+        notify.success('Turma excluída.');
+        closeClassDetail();
+        void refreshClassesOnly();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível excluir a turma'));
+      }
+    });
+  };
+
+  const toggleShowClosedClasses = () => {
+    const next = !showClosedRef.current;
+    showClosedRef.current = next;
+    setShowClosedClasses(next);
+    void refreshClassesOnly();
+  };
+
+  const enrollSelected = async (confirmAdult: boolean): Promise<void> => {
     if (!selectedClass) return;
     try {
       await api.post('/catechesis/enrollments', {
@@ -1069,23 +1595,31 @@ const CatechesisPage: React.FC = () => {
       setEnrollForm({ memberId: '', waiveBaptism: false, overrideCapacity: false, unbaptized: false });
       refreshDetail();
     } catch (error) {
-      const message = getErrorMessage(error, 'Erro ao matricular');
-      // Nascimento só com dia/mês e sem responsável: idade desconhecida — a
-      // equipe confirma a maioridade conscientemente (fica na auditoria)
+      const message = getErrorMessage(error, 'Não foi possível matricular');
+      // Nascimento sem o ano (ou sem data) e sem responsável: idade
+      // desconhecida — a equipe confirma a maioridade conscientemente (auditado)
       if (!confirmAdult && /sem o ano/.test(message)) {
-        if (
-          window.confirm(
-            'O nascimento deste catequizando está sem o ano e não há responsável vinculado.\n\n' +
-              'Se ele for MENOR de idade, cancele, vincule o pai/mãe no cadastro (ou informe o ano) e matricule de novo.\n\n' +
-              'Confirmar que ele é MAIOR de idade e matricular?',
-          )
-        ) {
-          await handleEnroll(e, true);
-        }
+        const ok = await confirmAction({
+          title: 'Confirmar que é maior de idade?',
+          text:
+            'O cadastro está sem a data de nascimento (ou sem o ano) e não há responsável vinculado. ' +
+            'Se for MENOR de idade, cancele, vincule o pai ou a mãe no cadastro (ou informe a data) e matricule de novo.',
+          confirmLabel: 'É maior de idade — matricular',
+        });
+        if (ok) await enrollSelected(true);
         return;
       }
       notify.error(message);
     }
+  };
+
+  const handleEnroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!enrollForm.memberId) {
+      notify.warning('Escolha o catequizando');
+      return;
+    }
+    await enrollLock.run(() => enrollSelected(false));
   };
 
   const openCatechistModal = async () => {
@@ -1097,7 +1631,7 @@ const CatechesisPage: React.FC = () => {
       const res = await api.get(`/catechesis/classes/${selectedClass.id}/eligible-catechists`);
       setEligibleCatechists(res.data ?? []);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar os membros da pastoral'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar os membros da pastoral'));
       setEligibleCatechists([]);
     }
   };
@@ -1105,47 +1639,81 @@ const CatechesisPage: React.FC = () => {
   const handleAddCatechist = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClass) return;
-    try {
-      await api.post(`/catechesis/classes/${selectedClass.id}/catechists`, {
-        memberId: catechistForm.memberId,
-        role: catechistForm.role || undefined,
-      });
-      notify.success('Catequista adicionado à turma!');
-      setShowCatechistModal(false);
-      setCatechistForm({ memberId: '', role: 'Catequista' });
-      refreshDetail();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao adicionar catequista'));
-    }
+    await catechistLock.run(async () => {
+      try {
+        await api.post(`/catechesis/classes/${selectedClass.id}/catechists`, {
+          memberId: catechistForm.memberId,
+          role: catechistForm.role || undefined,
+        });
+        notify.success('Catequista adicionado à turma!');
+        setShowCatechistModal(false);
+        setCatechistForm({ memberId: '', role: 'Catequista' });
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível adicionar catequista'));
+      }
+    });
   };
 
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClass) return;
-    try {
-      const res = await api.post(`/catechesis/classes/${selectedClass.id}/sessions`, {
-        // Date-only (00:00Z), como o app — toISOString() de datetime-local
-        // deslocava encontros noturnos para o dia seguinte
-        date: sessionForm.date,
-        topic: sessionForm.topic || undefined,
-      });
-      notify.success('Encontro registrado! Agora faça a chamada.');
-      setShowSessionModal(false);
-      setSessionForm({ date: '', topic: '' });
-      // Abre a chamada com todos presentes por padrão
-      const initial: Record<string, Mark> = {};
-      (report?.students ?? [])
-        .filter((s) => s.status === 'ACTIVE')
-        .forEach((s) => {
-          initial[s.enrollmentId] = 'present';
+    await sessionLock.run(async () => {
+      try {
+        const res = await api.post(`/catechesis/classes/${selectedClass.id}/sessions`, {
+          // Date-only (00:00Z), como o app — toISOString() de datetime-local
+          // deslocava encontros noturnos para o dia seguinte
+          date: sessionForm.date,
+          topic: sessionForm.topic || undefined,
         });
-      setAttendance(initial);
-      setAttendanceMeta({ date: sessionForm.date, topic: undefined });
-      setLastMarked(null);
-      setAttendanceSessionId(res.data.id);
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao registrar encontro'));
-    }
+        setShowSessionModal(false);
+        setSessionForm({ date: '', topic: '' });
+        // A lista de encontros ganha o novo já — fechar a chamada sem salvar
+        // não pode esconder o encontro criado
+        void refreshDetail();
+        // Encontro futuro só fica agendado: abrir a chamada com todos
+        // presentes gravaria presença num encontro que não aconteceu
+        if (sessionForm.date > brasiliaDay(new Date().toISOString())) {
+          notify.success('Encontro agendado! A chamada fica disponível no dia.');
+          return;
+        }
+        notify.success('Encontro registrado! Agora faça a chamada.');
+        // Abre a chamada com todos presentes por padrão
+        const initial: Record<string, Mark> = {};
+        (report?.students ?? [])
+          .filter((s) => s.status === 'ACTIVE')
+          .forEach((s) => {
+            initial[s.enrollmentId] = 'present';
+          });
+        setAttendance(initial);
+        setAttendanceInitial({});
+        setAttendanceCertificates({});
+        setAttendanceMeta({ date: sessionForm.date, topic: sessionForm.topic || null });
+        setLastMarked(null);
+        setAttendanceSessionId(res.data.id);
+      } catch (error) {
+        // Data já agendada (agenda do ano gerada): abre a chamada desse
+        // encontro em vez de parar num erro
+        const response = (error as { response?: { status?: number; data?: { code?: string; sessionId?: string } } })?.response;
+        const existingId = response?.status === 409 && response.data?.code === 'SESSION_EXISTS' ? response.data.sessionId : undefined;
+        if (existingId) {
+          const existing = sessions.find((s) => s.id === existingId) ?? {
+            id: existingId,
+            date: sessionForm.date,
+            topic: null,
+            marked: 0,
+            present: 0,
+            late: 0,
+          };
+          notify.info('Já existe um encontro nesta data — abrimos a chamada dele.');
+          setShowSessionModal(false);
+          setSessionForm({ date: '', topic: '' });
+          await openSessionAttendance(existing);
+          return;
+        }
+        notify.error(getErrorMessage(error, 'Não foi possível registrar encontro'));
+      }
+    });
   };
 
   const closeAttendance = () => {
@@ -1156,22 +1724,47 @@ const CatechesisPage: React.FC = () => {
 
   const handleSaveAttendance = async () => {
     if (!attendanceSessionId) return;
-    try {
-      await api.post(`/catechesis/sessions/${attendanceSessionId}/attendance`, {
-        entries: Object.entries(attendance)
-          .filter(([, mark]) => mark !== 'unset')
-          .map(([enrollmentId, mark]) => ({
+    // Só o que mudou desde que a chamada abriu: reenviar a linha inteira
+    // apagava a justificativa e o atestado de quem nem foi tocado
+    const changed = Object.entries(attendance).filter(
+      ([enrollmentId, mark]) => mark !== 'unset' && mark !== (attendanceInitial[enrollmentId] ?? 'unset'),
+    );
+    if (changed.length === 0) {
+      notify.info('Nenhuma alteração na chamada.');
+      closeAttendance();
+      return;
+    }
+    const losesCertificate = changed.some(
+      ([enrollmentId, mark]) => attendanceCertificates[enrollmentId] && attendanceInitial[enrollmentId] === 'justified' && mark !== 'justified',
+    );
+    if (
+      losesCertificate &&
+      !(await confirmAction({
+        title: 'Remover o atestado?',
+        text: 'Alguma falta com atestado anexado deixou de ser "falta justificada". Ao salvar, o atestado é apagado.',
+        confirmLabel: 'Salvar e remover',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    await attendanceLock.run(async () => {
+      try {
+        await api.post(`/catechesis/sessions/${attendanceSessionId}/attendance`, {
+          entries: changed.map(([enrollmentId, mark]) => ({
             enrollmentId,
             present: mark === 'present' || mark === 'late',
             late: mark === 'late',
+            justified: mark === 'justified',
           })),
-      });
-      notify.success('Chamada registrada!');
-      closeAttendance();
-      refreshDetail();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar a chamada'));
-    }
+        });
+        notify.success('Chamada registrada!');
+        closeAttendance();
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a chamada'));
+      }
+    });
   };
 
   // O select executava no primeiro clique, sem volta — o modal nomeando aluno,
@@ -1194,7 +1787,7 @@ const CatechesisPage: React.FC = () => {
       setTransferConfirm(null);
       refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao transferir matrícula'));
+      notify.error(getErrorMessage(error, 'Não foi possível transferir matrícula'));
     } finally {
       setTransferring(false);
     }
@@ -1244,17 +1837,83 @@ const CatechesisPage: React.FC = () => {
       : null;
     // Um clique criava sacramento permanente sem confirmação (e não há
     // exclusão no módulo) — confirmar explicitando o efeito
-    const message = generatesSacrament
-      ? `Concluir a etapa para ${fullName}? O sacramento ${generatesSacrament} será registrado na ficha (data de hoje — para outra data, use "Concluir turma").`
-      : `Concluir a etapa para ${fullName}?`;
-    if (!window.confirm(message)) return;
+    const ok = await confirmAction({
+      title: `Concluir a etapa para ${fullName}?`,
+      text: generatesSacrament
+        ? `O sacramento ${generatesSacrament} será registrado na ficha (data de hoje — para outra data, use "Concluir turma").`
+        : undefined,
+      confirmLabel: 'Concluir',
+    });
+    if (!ok) return;
     try {
       await api.patch(`/catechesis/enrollments/${enrollmentId}/complete`, {});
       notify.success('Etapa concluída — sacramento registrado quando aplicável!');
       applyCompletionLocally([enrollmentId]);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao concluir matrícula'));
+      notify.error(getErrorMessage(error, 'Não foi possível concluir matrícula'));
     }
+  };
+
+  /** Desistência (ou matrícula feita por engano): sai da turma, da chamada e
+   * dos avisos; presenças, pagamentos e documentos ficam no histórico. Uma
+   * nova matrícula na turma reativa o registro. */
+  const handleDropOut = (enrollmentId: string, fullName: string, status: string) => {
+    openTextPrompt({
+      title: `Registrar desistência de ${fullName}`,
+      description:
+        (status === 'ACTIVE'
+          ? 'O catequizando sai da turma: deixa de aparecer na chamada e de receber os avisos da turma. '
+          : 'A inscrição deixa de aguardar e sai da fila desta turma. ') +
+        'Presenças, pagamentos e documentos continuam no histórico ("Todas"). A família não é avisada. ' +
+        'Se foi engano, basta matricular de novo.',
+      label: 'Motivo (opcional — fica no histórico da matrícula)',
+      kind: 'textarea',
+      maxLength: 300,
+      confirmLabel: 'Registrar desistência',
+      busyLabel: 'Registrando…',
+      danger: true,
+      onConfirm: async (reason) => {
+        try {
+          await api.patch(`/catechesis/enrollments/${enrollmentId}/drop-out`, { reason: reason.trim() || undefined });
+          notify.success(`Desistência de ${fullName} registrada.`);
+          refreshDetail();
+          return true;
+        } catch (error) {
+          notify.error(getErrorMessage(error, 'Não foi possível registrar a desistência'));
+          return false;
+        }
+      },
+    });
+  };
+
+  /** Desfaz uma conclusão feita por engano: a matrícula volta a ativa e o
+   * sacramento "informado" que a conclusão criou é apagado (o assento lavrado
+   * pela secretaria nunca é tocado). */
+  const handleReopenCompletion = async (enrollmentId: string, fullName: string) => {
+    const ok = await confirmAction({
+      title: `Desfazer a conclusão de ${fullName}?`,
+      text:
+        'O catequizando volta a ficar ativo na turma (chamada e avisos). Se a conclusão registrou um sacramento ' +
+        'na ficha, esse registro é apagado — o assento lavrado pela secretaria não é alterado.',
+      confirmLabel: 'Desfazer conclusão',
+      danger: true,
+    });
+    if (!ok) return;
+    await runBusy(`reopen:${enrollmentId}`, async () => {
+      try {
+        const res = await api.patch(`/catechesis/enrollments/${enrollmentId}/reopen`, {});
+        const removedSacramentId = (res.data as { removedSacramentId?: string | null })?.removedSacramentId ?? null;
+        notify.success(`Conclusão de ${fullName} desfeita — voltou a ficar ativo na turma.`);
+        if (!removedSacramentId && selectedClass?.stage.sacramentType) {
+          notify.info(
+            'Nenhum sacramento foi apagado da ficha: o assento já foi lavrado pela secretaria ou o registro é anterior à conclusão. Se precisar corrigir, fale com a secretaria.',
+          );
+        }
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível desfazer a conclusão'));
+      }
+    });
   };
 
   const openBatchComplete = (reportArg?: ClassReport | null) => {
@@ -1324,20 +1983,22 @@ const CatechesisPage: React.FC = () => {
       // fetchData completo — a ocupação vem do refreshClassesOnly
       await refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao concluir a turma'));
+      notify.error(getErrorMessage(error, 'Não foi possível concluir a turma'));
     } finally {
       setSavingBatchComplete(false);
     }
   };
 
-  const openAssessments = async (enrollmentId: string, fullName: string) => {
+  const openAssessments = (enrollmentId: string, fullName: string) =>
+    runBusy(`assess:${enrollmentId}`, () => loadAssessments(enrollmentId, fullName));
+  const loadAssessments = async (enrollmentId: string, fullName: string) => {
     try {
       const res = await api.get(`/catechesis/enrollments/${enrollmentId}/assessments`);
       setAssessments(res.data ?? []);
       setAssessmentForm({ period: '', rating: '', notes: '' });
       setAssessmentTarget({ enrollmentId, fullName });
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar os pareceres'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar os pareceres'));
     }
   };
 
@@ -1356,7 +2017,7 @@ const CatechesisPage: React.FC = () => {
       setAssessments(res.data ?? []);
       setAssessmentForm({ period: '', rating: '', notes: '' });
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar o parecer'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar o parecer'));
     } finally {
       setSavingAssessment(false);
     }
@@ -1367,7 +2028,7 @@ const CatechesisPage: React.FC = () => {
       const res = await api.get(`/catechesis/enrollments/${enrollmentId}/documents`);
       setDocList(res.data ?? []);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar os documentos'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar os documentos'));
       setDocList([]);
     }
   };
@@ -1403,45 +2064,66 @@ const CatechesisPage: React.FC = () => {
     if (doc.extractedBirthDate) {
       parts.push(`Nascimento: ${new Date(doc.extractedBirthDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })} (conforme o documento)`);
     }
-    if (!window.confirm(`Corrigir o cadastro conforme o documento?\n\n${parts.join('\n')}\n\nA alteração fica registrada em auditoria e o documento é conferido de novo.`)) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: 'Corrigir o cadastro conforme o documento?',
+      text: `${parts.join(' · ')}. A alteração fica registrada em auditoria e o documento é conferido de novo.`,
+      confirmLabel: 'Corrigir cadastro',
+    });
+    if (!ok) return;
     try {
       await api.post(`/catechesis/documents/${doc.id}/apply-correction`, {});
       notify.success('Cadastro corrigido — o documento será conferido de novo em instantes (↻).');
       void refreshDocList(docTarget.enrollmentId);
       void refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao corrigir o cadastro'));
+      notify.error(getErrorMessage(error, 'Não foi possível corrigir o cadastro'));
     }
   };
 
   /** Balcão: a secretaria registra a declaração em nome da família. */
   const handleDeclare = async (kind: string, declaration: 'NOT_HAVE' | 'OTHER_DENOMINATION') => {
     if (!docTarget) return;
-    let denomination: string | undefined;
-    if (declaration === 'OTHER_DENOMINATION') {
-      const typed = window.prompt('Batismo realizado em qual denominação? (ex.: Assembleia de Deus)');
-      if (typed === null) return;
-      denomination = typed.trim();
-      if (denomination.length < 2) {
-        notify.error('Informe a denominação');
-        return;
+    const target = docTarget;
+    const send = async (denomination?: string): Promise<boolean> => {
+      try {
+        await api.post(`/catechesis/enrollments/${target.enrollmentId}/documents/declaration`, {
+          kind,
+          declaration,
+          ...(denomination ? { denomination } : {}),
+        });
+        notify.success('Declaração registrada — aceite ou recuse na lista abaixo.');
+        void refreshDocList(target.enrollmentId);
+        return true;
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível registrar a declaração'));
+        return false;
       }
-    } else if (!window.confirm(`Registrar que ${docTarget.fullName} NÃO TEM "${kind}"? A equipe ainda precisa aceitar a declaração.`)) {
+    };
+    if (declaration === 'OTHER_DENOMINATION') {
+      openTextPrompt({
+        title: `${kind}: batismo em outra denominação`,
+        label: 'Em qual denominação foi o Batismo? (ex.: Assembleia de Deus)',
+        kind: 'text',
+        maxLength: 120,
+        required: true,
+        confirmLabel: 'Registrar declaração',
+        onConfirm: async (typed) => {
+          const denomination = typed.trim();
+          if (denomination.length < 2) {
+            notify.warning('Informe a denominação');
+            return false;
+          }
+          return send(denomination);
+        },
+      });
       return;
     }
-    try {
-      await api.post(`/catechesis/enrollments/${docTarget.enrollmentId}/documents/declaration`, {
-        kind,
-        declaration,
-        ...(denomination ? { denomination } : {}),
-      });
-      notify.success('Declaração registrada — aceite ou recuse na lista abaixo.');
-      void refreshDocList(docTarget.enrollmentId);
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao registrar a declaração'));
-    }
+    const ok = await confirmAction({
+      title: `Registrar que ${target.fullName} não tem "${kind}"?`,
+      text: 'A equipe ainda precisa aceitar a declaração.',
+      confirmLabel: 'Registrar',
+    });
+    if (ok) await send();
   };
 
   /** Balcão: upload de arquivo pela equipe para um requisito da turma. */
@@ -1463,11 +2145,12 @@ const CatechesisPage: React.FC = () => {
       const form = new FormData();
       form.append('file', file);
       form.append('kind', docUploadKindRef.current);
-      await api.post(`/catechesis/enrollments/${docTarget.enrollmentId}/documents`, form);
+      // Envio de arquivo pode passar do prazo padrão de 30 s em conexão lenta
+      await api.post(`/catechesis/enrollments/${docTarget.enrollmentId}/documents`, form, { timeout: 120_000 });
       notify.success('Documento enviado — a conferência automática roda em segundos (use ↻ para atualizar).');
       void refreshDocList(docTarget.enrollmentId);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao enviar o documento'));
+      notify.error(getErrorMessage(error, 'Não foi possível enviar o documento'));
     } finally {
       setUploadingDoc(false);
     }
@@ -1477,20 +2160,21 @@ const CatechesisPage: React.FC = () => {
   const openDocReqModal = async () => {
     if (!selectedClass) return;
     setDocReqItems([]);
+    setDocReqSnapshot('[]');
     setLoadingDocReq(true);
     setShowDocReqModal(true);
     try {
       const res = await api.get(`/catechesis/classes/${selectedClass.id}/doc-requirements`);
-      setDocReqItems(
-        (res.data ?? []).map((r: DocRequirement) => ({
-          kind: r.kind,
-          required: !!r.required,
-          allowNotHave: !!r.allowNotHave,
-          allowOtherDenomination: !!r.allowOtherDenomination,
-        })),
-      );
+      const items: DocRequirement[] = (res.data ?? []).map((r: DocRequirement) => ({
+        kind: r.kind,
+        required: !!r.required,
+        allowNotHave: !!r.allowNotHave,
+        allowOtherDenomination: !!r.allowOtherDenomination,
+      }));
+      setDocReqItems(items);
+      setDocReqSnapshot(JSON.stringify(items));
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar os documentos da turma'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar os documentos da turma'));
       setShowDocReqModal(false);
     } finally {
       setLoadingDocReq(false);
@@ -1507,7 +2191,7 @@ const CatechesisPage: React.FC = () => {
       setDocReqs(res.data ?? null);
       setShowDocReqModal(false);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar os documentos da turma'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar os documentos da turma'));
     } finally {
       setSavingDocReq(false);
     }
@@ -1517,7 +2201,7 @@ const CatechesisPage: React.FC = () => {
     // A aba abre SINCRONAMENTE no clique (popup blocker); o conteúdo chega depois
     const win = window.open('', '_blank');
     try {
-      const res = await api.get(`/catechesis/documents/${documentId}/file`, { responseType: 'blob' });
+      const res = await api.get(`/catechesis/documents/${documentId}/file`, { responseType: 'blob', timeout: 120_000 });
       const url = URL.createObjectURL(res.data);
       if (win) {
         win.location.href = url;
@@ -1541,103 +2225,155 @@ const CatechesisPage: React.FC = () => {
       } catch {
         // segue para o genérico
       }
-      notify.error(getErrorMessage(error, 'Erro ao abrir o arquivo'));
+      notify.error(getErrorMessage(error, 'Não foi possível abrir o arquivo'));
     }
   };
 
-  const handleReviewDocument = async (documentId: string, approve: boolean) => {
-    let notes: string | undefined;
-    if (!approve) {
-      const typed = window.prompt('Motivo da recusa (a família será avisada e poderá reenviar):');
-      if (typed === null) return;
-      notes = typed.trim() || undefined;
-    }
+  const reviewDocument = async (documentId: string, approve: boolean, notes?: string): Promise<boolean> => {
     setReviewingDoc(documentId);
     try {
       await api.patch(`/catechesis/documents/${documentId}/review`, { approve, notes });
-      notify.success(approve ? 'Documento conferido — pendência baixada e arquivo removido.' : 'Documento recusado — a família foi avisada.');
+      notify.success(
+        approve
+          ? 'Documento conferido — pendência baixada. O arquivo fica guardado na matrícula.'
+          : 'Documento recusado — arquivo apagado e família avisada.',
+      );
       if (docTarget) {
         const res = await api.get(`/catechesis/enrollments/${docTarget.enrollmentId}/documents`);
         setDocList(res.data ?? []);
       }
       refreshDetail();
+      return true;
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao conferir o documento'));
+      notify.error(getErrorMessage(error, 'Não foi possível conferir o documento'));
+      return false;
     } finally {
       setReviewingDoc(null);
     }
   };
 
-  const handleEditSession = async (session: SessionSummary) => {
-    const currentDate = new Date(session.date).toISOString().slice(0, 10);
-    const date = window.prompt('Data do encontro (AAAA-MM-DD):', currentDate);
-    if (date === null) return;
-    const topic = window.prompt('Tema (vazio remove):', session.topic ?? '');
-    if (topic === null) return;
-    try {
-      await api.patch(`/catechesis/sessions/${session.id}`, {
-        date: date.trim() || undefined,
-        topic,
-      });
-      notify.success('Encontro atualizado!');
-      refreshDetail();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao atualizar o encontro'));
+  const handleReviewDocument = (documentId: string, approve: boolean) => {
+    if (approve) {
+      void reviewDocument(documentId, true);
+      return;
     }
+    openTextPrompt({
+      title: 'Recusar documento',
+      description: 'A família será avisada e poderá enviar de novo.',
+      label: 'Motivo da recusa (opcional)',
+      kind: 'textarea',
+      maxLength: 300,
+      confirmLabel: 'Recusar documento',
+      busyLabel: 'Recusando…',
+      danger: true,
+      onConfirm: (typed) => reviewDocument(documentId, false, typed.trim() || undefined),
+    });
+  };
+
+  const handleEditSession = (session: SessionSummary) => {
+    setEditSessionForm({ date: new Date(session.date).toISOString().slice(0, 10), topic: session.topic ?? '' });
+    setEditSessionTarget(session);
+  };
+
+  const closeEditSession = () => setEditSessionTarget(null);
+
+  const submitEditSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editSessionTarget) return;
+    if (!editSessionForm.date) {
+      notify.warning('Informe a data do encontro');
+      return;
+    }
+    const session = editSessionTarget;
+    await editSessionLock.run(async () => {
+      try {
+        await api.patch(`/catechesis/sessions/${session.id}`, {
+          date: editSessionForm.date,
+          topic: editSessionForm.topic,
+        });
+        notify.success('Encontro atualizado!');
+        setEditSessionTarget(null);
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível atualizar o encontro'));
+      }
+    });
   };
 
   const handleDeleteSession = async (session: SessionSummary) => {
     const when = new Date(session.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' });
-    if (!window.confirm(`Excluir o encontro de ${when}? A chamada dele será apagada junto.`)) return;
+    const ok = await confirmAction({
+      title: `Excluir o encontro de ${when}?`,
+      text: 'A chamada dele será apagada junto.',
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.delete(`/catechesis/sessions/${session.id}`);
       notify.success('Encontro excluído.');
       refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao excluir o encontro'));
+      notify.error(getErrorMessage(error, 'Não foi possível excluir o encontro'));
     }
   };
 
   /** Lança o termo LGPD assinado em papel (e o uso de imagem que veio nele). */
-  const handlePaperConsent = async (enrollmentId: string, fullName: string) => {
-    const today = new Date().toLocaleDateString('en-CA');
-    const date = window.prompt(`Termo LGPD de ${fullName}: data em que o responsável assinou (AAAA-MM-DD):`, today);
-    if (date === null) return;
-    const image = window.prompt(
-      'Uso de imagem no termo: digite S (autoriza), N (não autoriza) ou deixe vazio se o termo não diz:',
-      '',
-    );
-    if (image === null) return;
-    const answer = image.trim().toUpperCase();
-    if (answer && answer !== 'S' && answer !== 'N') {
-      notify.error('Responda S, N ou deixe vazio');
-      return;
-    }
-    try {
-      await api.patch(`/catechesis/enrollments/${enrollmentId}/consent`, {
-        paperSignedAt: date.trim(),
-        ...(answer ? { imageConsent: answer === 'S' } : {}),
-      });
-      notify.success('Termo registrado!');
-      refreshDetail();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao registrar o termo'));
-    }
+  const handlePaperConsent = (enrollmentId: string, fullName: string) => {
+    setPaperConsentForm({ date: brasiliaDay(new Date().toISOString()), image: '' });
+    setPaperConsentTarget({ enrollmentId, fullName });
   };
 
-  const handleNotifyFamily = async (enrollmentId: string, fullName: string) => {
-    const message = window.prompt(`Aviso só para a família de ${fullName} (até 500 caracteres):`);
-    if (message === null || !message.trim()) return;
-    try {
-      const res = await api.post(`/catechesis/enrollments/${enrollmentId}/notify`, { message });
-      notify.success(
-        res.data.notified > 0
-          ? `Aviso enviado para ${res.data.notified} conta(s) da família.`
-          : 'A família não tem conta no app para receber o aviso.',
-      );
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao enviar o aviso'));
+  const closePaperConsent = () => setPaperConsentTarget(null);
+
+  const submitPaperConsent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paperConsentTarget) return;
+    if (!paperConsentForm.date) {
+      notify.warning('Informe a data em que o responsável assinou');
+      return;
     }
+    const target = paperConsentTarget;
+    await paperConsentLock.run(async () => {
+      try {
+        await api.patch(`/catechesis/enrollments/${target.enrollmentId}/consent`, {
+          paperSignedAt: paperConsentForm.date,
+          ...(paperConsentForm.image ? { imageConsent: paperConsentForm.image === 'yes' } : {}),
+        });
+        notify.success('Termo registrado!');
+        setPaperConsentTarget(null);
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível registrar o termo'));
+      }
+    });
+  };
+
+  const handleNotifyFamily = (enrollmentId: string, fullName: string) => {
+    openTextPrompt({
+      title: `Avisar a família de ${fullName}`,
+      description: 'O aviso vai só para as contas desta família no app.',
+      label: 'Aviso',
+      kind: 'textarea',
+      maxLength: 500,
+      required: true,
+      confirmLabel: 'Enviar aviso',
+      busyLabel: 'Enviando…',
+      onConfirm: async (message) => {
+        try {
+          const res = await api.post(`/catechesis/enrollments/${enrollmentId}/notify`, { message: message.trim() });
+          notify.success(
+            res.data.notified > 0
+              ? `Aviso enviado para ${res.data.notified} conta(s) da família.`
+              : 'A família não tem conta no app para receber o aviso.',
+          );
+          return true;
+        } catch (error) {
+          notify.error(getErrorMessage(error, 'Não foi possível enviar o aviso'));
+          return false;
+        }
+      },
+    });
   };
 
   const openBatchAssessment = () => {
@@ -1674,7 +2410,7 @@ const CatechesisPage: React.FC = () => {
       notify.success(`Parecer registrado para ${res.data.saved} catequizando(s) — as famílias foram avisadas!`);
       setShowBatchAssessment(false);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar os pareceres'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar os pareceres'));
     } finally {
       setSavingBatch(false);
     }
@@ -1682,41 +2418,109 @@ const CatechesisPage: React.FC = () => {
 
   const loadClassFees = async () => {
     if (!selectedClass) return;
+    setFeesLoadError(null);
     try {
       const res = await api.get(`/catechesis/classes/${selectedClass.id}/fees`);
       setClassFees(res.data ?? []);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar as taxas'));
+      setFeesLoadError(getErrorMessage(error, 'Não foi possível carregar as taxas'));
     }
+  };
+
+  const openFees = () => {
+    // Sempre abre limpo — a matriz da turma anterior não pode receber
+    // cliques (pagamento iria para a taxa errada)
+    setClassFees(null);
+    setEditingFeeId(null);
+    setFeeForm({ description: '', amount: '', dueDate: '' });
+    setShowFees(true);
+    void loadClassFees();
+  };
+
+  const cancelFeeEdit = () => {
+    setEditingFeeId(null);
+    setFeeForm({ description: '', amount: '', dueDate: '' });
+  };
+
+  const startFeeEdit = (fee: ClassFee) => {
+    setEditingFeeId(fee.id);
+    setFeeForm({
+      description: fee.description,
+      amount: String(fee.amount),
+      dueDate: fee.dueDate ? fee.dueDate.slice(0, 10) : '',
+    });
   };
 
   const handleCreateFee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClass) return;
-    try {
-      await api.post(`/catechesis/classes/${selectedClass.id}/fees`, {
-        description: feeForm.description,
-        amount: Number(feeForm.amount),
-        dueDate: feeForm.dueDate || undefined,
-      });
-      notify.success('Taxa criada — as famílias da turma foram avisadas!');
-      setFeeForm({ description: '', amount: '', dueDate: '' });
-      loadClassFees();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao criar a taxa'));
-    }
+    const amount = Number(feeForm.amount);
+    const families = report?.active ?? 0;
+    const editing = editingFeeId ? classFees?.find((fee) => fee.id === editingFeeId) ?? null : null;
+    // Valor errado vai por aviso para todas as famílias: confirmar com o resumo
+    const ok = await confirmAction(
+      editing
+        ? {
+            title: `Corrigir a taxa para "${feeForm.description.trim()}" de ${money(amount)}?`,
+            text: 'As famílias da turma recebem o aviso com a taxa corrigida.',
+            confirmLabel: 'Corrigir e avisar',
+          }
+        : {
+            title: `Criar a taxa "${feeForm.description.trim()}" de ${money(amount)}?`,
+            text:
+              families > 0
+                ? `As famílias de ${families} catequizando(s) ativo(s) recebem o aviso de cobrança.`
+                : 'As famílias da turma recebem o aviso de cobrança.',
+            confirmLabel: 'Criar e avisar',
+          },
+    );
+    if (!ok) return;
+    await feeLock.run(async () => {
+      try {
+        if (editing) {
+          await api.patch(`/catechesis/fees/${editing.id}`, {
+            description: feeForm.description,
+            amount,
+            dueDate: feeForm.dueDate || null,
+          });
+          notify.success('Taxa corrigida — as famílias da turma foram avisadas.');
+        } else {
+          await api.post(`/catechesis/classes/${selectedClass.id}/fees`, {
+            description: feeForm.description,
+            amount,
+            dueDate: feeForm.dueDate || undefined,
+          });
+          notify.success('Taxa criada — as famílias da turma foram avisadas!');
+        }
+        cancelFeeEdit();
+        void loadClassFees();
+      } catch (error) {
+        notify.error(getErrorMessage(error, editing ? 'Não foi possível corrigir a taxa' : 'Não foi possível criar a taxa'));
+      }
+    });
   };
 
-  const handleFeePayment = async (feeId: string, enrollmentId: string, waived: boolean) => {
-    if (waived) {
-      // Irreversível nesta fase (sem estorno) — confirmação obrigatória
-      const confirmed = window.confirm(
-        'Isentar este catequizando da taxa? A isenção não pode ser desfeita e impede registrar pagamento depois.',
-      );
-      if (!confirmed) return;
-    }
-    const method = waived ? undefined : window.prompt('Forma de pagamento (ex.: Dinheiro, Pix):', 'Dinheiro');
-    if (!waived && method === null) return; // cancelou
+  const handleDeleteFee = async (fee: ClassFee) => {
+    const ok = await confirmAction({
+      title: `Excluir a taxa "${fee.description}"?`,
+      text: 'As famílias da turma recebem o aviso de que a taxa foi cancelada.',
+      confirmLabel: 'Excluir taxa',
+      danger: true,
+    });
+    if (!ok) return;
+    await feeLock.run(async () => {
+      try {
+        await api.delete(`/catechesis/fees/${fee.id}`);
+        notify.success('Taxa excluída — as famílias da turma foram avisadas.');
+        if (editingFeeId === fee.id) cancelFeeEdit();
+        void loadClassFees();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível excluir a taxa'));
+      }
+    });
+  };
+
+  const registerFeePayment = async (feeId: string, enrollmentId: string, waived: boolean, method?: string): Promise<boolean> => {
     try {
       await api.post(`/catechesis/fees/${feeId}/payments`, {
         enrollmentId,
@@ -1725,9 +2529,60 @@ const CatechesisPage: React.FC = () => {
       });
       notify.success(waived ? 'Isenção registrada.' : 'Pagamento registrado no financeiro!');
       loadClassFees();
+      return true;
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao registrar'));
+      notify.error(getErrorMessage(error, 'Não foi possível registrar'));
+      return false;
     }
+  };
+
+  /** Desfaz pagamento ou isenção lançados por engano: o catequizando volta a
+   * "pendente"; o pagamento é estornado no financeiro (a receita original fica). */
+  const handleUndoFeePayment = async (paymentId: string, fullName: string, waived: boolean) => {
+    const ok = await confirmAction({
+      title: waived ? `Desfazer a isenção de ${fullName}?` : `Desfazer o pagamento de ${fullName}?`,
+      text: waived
+        ? 'A taxa volta a ficar pendente para este catequizando.'
+        : 'A taxa volta a ficar pendente e o valor é estornado no financeiro (entra uma saída no mesmo valor; o lançamento original continua no histórico).',
+      confirmLabel: waived ? 'Desfazer isenção' : 'Desfazer pagamento',
+      danger: true,
+    });
+    if (!ok) return;
+    await runBusy(`undo-payment:${paymentId}`, async () => {
+      try {
+        await api.delete(`/catechesis/fees/payments/${paymentId}`);
+        notify.success(waived ? 'Isenção desfeita — a taxa voltou a ficar pendente.' : 'Pagamento desfeito e estornado no financeiro.');
+      } catch (error) {
+        notify.error(getErrorMessage(error, waived ? 'Não foi possível desfazer a isenção' : 'Não foi possível desfazer o pagamento'));
+      }
+      // Recarrega mesmo no erro: o 404 do duplo clique quer dizer que já foi desfeito
+      await loadClassFees();
+    });
+  };
+
+  const handleFeePayment = async (feeId: string, enrollmentId: string, fullName: string, waived: boolean) => {
+    if (waived) {
+      const ok = await confirmAction({
+        title: `Isentar ${fullName} da taxa?`,
+        text: 'Para registrar pagamento desta taxa depois, será preciso desfazer a isenção.',
+        confirmLabel: 'Isentar',
+      });
+      if (ok) await registerFeePayment(feeId, enrollmentId, true);
+      return;
+    }
+    openTextPrompt(
+      {
+        title: `Registrar pagamento de ${fullName}`,
+        description: 'O valor entra no financeiro da paróquia.',
+        label: 'Forma de pagamento',
+        kind: 'select',
+        options: PAYMENT_METHODS,
+        confirmLabel: 'Registrar pagamento',
+        busyLabel: 'Registrando…',
+        onConfirm: (method) => registerFeePayment(feeId, enrollmentId, false, method),
+      },
+      PAYMENT_METHODS[0],
+    );
   };
 
   const loadDioceseOverview = async (selectedDioceseId?: string) => {
@@ -1743,7 +2598,7 @@ const CatechesisPage: React.FC = () => {
       });
       setDioceseOverview(res.data);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar a visão diocesana'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar a visão diocesana'));
       setDioceseOverview(null);
     } finally {
       setDioceseLoading(false);
@@ -1764,9 +2619,11 @@ const CatechesisPage: React.FC = () => {
     loadDioceseOverview(isSystemAdmin ? dioceseId || undefined : undefined);
   };
 
-  const downloadPdf = async (path: string, filename: string) => {
+  const downloadPdf = (path: string, filename: string) => runBusy(path, () => fetchPdfFile(path, filename));
+  const fetchPdfFile = async (path: string, filename: string) => {
     try {
-      const res = await api.get(path, { responseType: 'blob' });
+      // PDF em lote (certificados da turma) passa do prazo padrão de 30 s
+      const res = await api.get(path, { responseType: 'blob', timeout: 120_000 });
       const url = URL.createObjectURL(res.data);
       const link = document.createElement('a');
       link.href = url;
@@ -1787,25 +2644,24 @@ const CatechesisPage: React.FC = () => {
       } catch {
         // corpo não-JSON — segue para o genérico
       }
-      notify.error(getErrorMessage(error, 'Erro ao gerar o PDF'));
+      notify.error(getErrorMessage(error, 'Não foi possível gerar o PDF'));
     }
   };
 
   // ===== Folha de presença (grade alunos × encontros, como o formulário de papel) =====
-  const openAttendanceGrid = async () => {
+  const openAttendanceGrid = () => runBusy('grid', loadAttendanceGrid);
+  const loadAttendanceGrid = async () => {
     if (!selectedClass) return;
     try {
       const res = await api.get(`/catechesis/classes/${selectedClass.id}/attendance-grid`);
       setGridData(res.data);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao abrir a folha de presença'));
+      notify.error(getErrorMessage(error, 'Não foi possível abrir a folha de presença'));
     }
   };
 
+  // Fecha de fato; com rascunho, o "Fechar" e o Esc perguntam antes (gridDialog)
   const closeAttendanceGrid = () => {
-    if (Object.keys(gridDraft).length > 0 && !window.confirm('Descartar as alterações não salvas da chamada?')) {
-      return;
-    }
     setGridDraft({});
     setGridData(null);
     // Badges "sem chamada"/X/Y da lista de encontros mudaram com os lançamentos
@@ -1854,7 +2710,12 @@ const CatechesisPage: React.FC = () => {
     });
     if (
       losesCertificate &&
-      !window.confirm('Alguma falta com atestado anexado deixou de ser "falta justificada" — salvar remove o atestado. Continuar?')
+      !(await confirmAction({
+        title: 'Remover o atestado?',
+        text: 'Alguma falta com atestado anexado deixou de ser "falta justificada". Ao salvar, o atestado é apagado.',
+        confirmLabel: 'Salvar e remover',
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -1882,7 +2743,7 @@ const CatechesisPage: React.FC = () => {
       const res = await api.get(`/catechesis/classes/${gridData.classId}/attendance-grid`);
       setGridData(res.data);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar a chamada — os toques continuam em rascunho'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar a chamada — os toques continuam em rascunho'));
     } finally {
       setGridSaving(false);
     }
@@ -1893,6 +2754,7 @@ const CatechesisPage: React.FC = () => {
     try {
       const res = await api.get(`/catechesis/sessions/${sessionId}/attendance/${enrollmentId}/certificate`, {
         responseType: 'blob',
+        timeout: 120_000,
       });
       const url = URL.createObjectURL(res.data);
       const win = window.open(url, '_blank');
@@ -1912,7 +2774,7 @@ const CatechesisPage: React.FC = () => {
       } catch {
         // corpo não-JSON — segue para o genérico
       }
-      notify.error(getErrorMessage(error, 'Erro ao abrir o atestado'));
+      notify.error(getErrorMessage(error, 'Não foi possível abrir o atestado'));
     }
   };
 
@@ -1929,10 +2791,15 @@ const CatechesisPage: React.FC = () => {
     if (!file || !target) return;
     const formData = new FormData();
     formData.append('file', file);
+    await runBusy('cert', () => uploadGridCertificate(target, formData));
+  };
+
+  const uploadGridCertificate = async (target: { sessionId: string; enrollmentId: string }, formData: FormData) => {
     try {
       await api.post(
         `/catechesis/sessions/${target.sessionId}/attendance/${target.enrollmentId}/certificate`,
         formData,
+        { timeout: 120_000 },
       );
       notify.success('Atestado anexado — a falta ficou justificada.');
       // O anexo grava no servidor na hora: atualiza a marca e tira a célula do rascunho
@@ -1962,7 +2829,7 @@ const CatechesisPage: React.FC = () => {
         return next;
       });
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao anexar o atestado'));
+      notify.error(getErrorMessage(error, 'Não foi possível anexar o atestado'));
     }
   };
 
@@ -1985,7 +2852,7 @@ const CatechesisPage: React.FC = () => {
           : current,
       );
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao abrir a conversa'));
+      notify.error(getErrorMessage(error, 'Não foi possível abrir a conversa'));
       setChatTarget(null);
     }
   };
@@ -2025,7 +2892,7 @@ const CatechesisPage: React.FC = () => {
       setChatThread((current) => (current ? { ...current, messages: [...current.messages, res.data] } : current));
       setChatText('');
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao enviar a mensagem'));
+      notify.error(getErrorMessage(error, 'Não foi possível enviar a mensagem'));
     } finally {
       setSendingChat(false);
     }
@@ -2034,6 +2901,7 @@ const CatechesisPage: React.FC = () => {
   const loadCommunityOverview = async (communityId?: string) => {
     const seq = ++overviewSeq.current;
     setOverviewLoading(true);
+    setOverviewError(null);
     try {
       const res = await api.get('/catechesis/community-overview', {
         params: communityId ? { communityId } : undefined,
@@ -2042,7 +2910,7 @@ const CatechesisPage: React.FC = () => {
       setOverviewRows(res.data ?? []);
     } catch (error) {
       if (seq !== overviewSeq.current) return;
-      notify.error(getErrorMessage(error, 'Erro ao carregar o panorama'));
+      setOverviewError(getErrorMessage(error, 'Não foi possível carregar o panorama'));
       setOverviewRows(null);
     } finally {
       if (seq === overviewSeq.current) setOverviewLoading(false);
@@ -2057,7 +2925,8 @@ const CatechesisPage: React.FC = () => {
     if (communityId) loadCommunityOverview(communityId);
   };
 
-  const openTopicsModal = async () => {
+  const openTopicsModal = () => runBusy('topics', loadTopicsModal);
+  const loadTopicsModal = async () => {
     if (!selectedClass) return;
     // Recarrega os encontros: o draft parte do que está gravado AGORA
     let fresh: SessionSummary[] = sessions;
@@ -2104,7 +2973,7 @@ const CatechesisPage: React.FC = () => {
       setShowTopicsModal(false);
       await refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar os temas'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar os temas'));
     } finally {
       setSavingTopics(false);
     }
@@ -2118,14 +2987,14 @@ const CatechesisPage: React.FC = () => {
       const res = await api.get(`/catechesis/classes/${selectedClass.id}/sent-notices`);
       setSentNotices(res.data ?? []);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar os avisos enviados'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar os avisos enviados'));
       setShowSentNotices(false);
     }
   };
 
   const downloadCsv = async (path: string, filename: string) => {
     try {
-      const res = await api.get(path, { responseType: 'blob' });
+      const res = await api.get(path, { responseType: 'blob', timeout: 120_000 });
       const url = URL.createObjectURL(res.data);
       const link = document.createElement('a');
       link.href = url;
@@ -2133,7 +3002,7 @@ const CatechesisPage: React.FC = () => {
       link.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      notify.error(await blobErrorMessage(error, 'Erro ao exportar'));
+      notify.error(await blobErrorMessage(error, 'Não foi possível exportar'));
     }
   };
 
@@ -2191,49 +3060,72 @@ const CatechesisPage: React.FC = () => {
       setAgendaRange({ from: '', to: '' });
       refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao gerar a agenda'));
+      notify.error(getErrorMessage(error, 'Não foi possível gerar a agenda'));
     } finally {
       setGeneratingAgenda(false);
     }
   };
 
-  const handleApprove = async (enrollmentId: string) => {
-    try {
-      await api.patch(`/catechesis/enrollments/${enrollmentId}/approve`, {});
-      notify.success('Matrícula aprovada — a família foi avisada!');
-      refreshDetail();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao aprovar a inscrição'));
-    }
-  };
+  const handleApprove = (enrollmentId: string) =>
+    approveLock.run(async () => {
+      setApprovingId(enrollmentId);
+      try {
+        await api.patch(`/catechesis/enrollments/${enrollmentId}/approve`, {});
+        notify.success('Matrícula aprovada — a família foi avisada!');
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível aprovar a inscrição'));
+      } finally {
+        setApprovingId(null);
+      }
+    });
 
-  const handleReject = async (enrollmentId: string) => {
-    const reason = window.prompt('Motivo da recusa (opcional — a família será avisada):');
-    if (reason === null) return; // cancelou
-    try {
-      await api.patch(`/catechesis/enrollments/${enrollmentId}/reject`, {
-        reason: reason.trim() || undefined,
-      });
-      notify.success('Inscrição recusada — a família foi avisada.');
-      refreshDetail();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao recusar a inscrição'));
-    }
+  const handleReject = (enrollmentId: string, fullName: string) => {
+    openTextPrompt({
+      title: `Recusar a inscrição de ${fullName}`,
+      description: 'A família será avisada da recusa.',
+      label: 'Motivo da recusa (opcional — a família vê)',
+      kind: 'textarea',
+      maxLength: 300,
+      confirmLabel: 'Recusar inscrição',
+      busyLabel: 'Recusando…',
+      danger: true,
+      onConfirm: async (reason) => {
+        try {
+          await api.patch(`/catechesis/enrollments/${enrollmentId}/reject`, {
+            reason: reason.trim() || undefined,
+          });
+          notify.success('Inscrição recusada — a família foi avisada.');
+          refreshDetail();
+          return true;
+        } catch (error) {
+          notify.error(getErrorMessage(error, 'Não foi possível recusar a inscrição'));
+          return false;
+        }
+      },
+    });
   };
 
   const handleRemoveCatechist = async (memberId: string, fullName: string) => {
     if (!selectedClass) return;
-    if (!window.confirm(`Remover ${fullName} da equipe desta turma? O acesso operacional dele à turma é encerrado.`)) return;
+    const ok = await confirmAction({
+      title: `Remover ${fullName} da equipe desta turma?`,
+      text: 'O acesso dele à turma (chamada, catequizandos) é encerrado.',
+      confirmLabel: 'Remover',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.delete(`/catechesis/classes/${selectedClass.id}/catechists/${memberId}`);
       notify.success('Catequista removido da turma.');
       refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao remover o catequista'));
+      notify.error(getErrorMessage(error, 'Não foi possível remover o catequista'));
     }
   };
 
-  const openRenewal = async (classArg?: CatechesisClass) => {
+  const openRenewal = (classArg?: CatechesisClass) => runBusy('renewal', () => loadRenewal(classArg));
+  const loadRenewal = async (classArg?: CatechesisClass) => {
     const klass = classArg ?? selectedClass;
     if (!klass) return;
     try {
@@ -2259,12 +3151,23 @@ const CatechesisPage: React.FC = () => {
       setBoardYearFilter(klass.year + 1);
       setRenewal(preview);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao preparar a renovação'));
+      notify.error(getErrorMessage(error, 'Não foi possível preparar a renovação'));
     }
   };
 
-  const closeBoard = () => {
-    if (Object.keys(renewalDraft).length > 0 && !window.confirm('Descartar a distribuição em rascunho?')) return;
+  const closeBoard = async () => {
+    if (
+      Object.keys(renewalDraft).length > 0 &&
+      !(await confirmAction({
+        title: 'Descartar a distribuição em rascunho?',
+        text: 'Nada foi gravado ainda.',
+        confirmLabel: 'Descartar',
+        cancelLabel: 'Continuar distribuindo',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setRenewal(null);
   };
 
@@ -2274,7 +3177,7 @@ const CatechesisPage: React.FC = () => {
 
   /** Move ids para a coluna (rascunho) — serve à seleção e ao drag and drop.
    * Aceita cards vindos da origem OU de outra coluna destino (re-arrasto). */
-  const moveIdsTo = (target: RenewalTargetClass, ids: string[]) => {
+  const moveIdsTo = async (target: RenewalTargetClass, ids: string[]) => {
     if (renewing) return;
     const moving = ids.filter((id) => renewalDraft[id] !== target.id);
     if (!moving.length) return;
@@ -2283,9 +3186,11 @@ const CatechesisPage: React.FC = () => {
       if (moving.length > free && !overrideColumns[target.id]) {
         // Recusa explícita por padrão; a exceção é consciente e auditada
         const projected = target.occupied + draftCountFor(target.id) + moving.length;
-        const proceed = window.confirm(
-          `A ${target.name} ficará com ${projected}/${target.capacity} (acima do limite). Mover mesmo assim? A exceção fica registrada em auditoria.`,
-        );
+        const proceed = await confirmAction({
+          title: `Passar do limite da ${target.name}?`,
+          text: `A turma ficará com ${projected}/${target.capacity} (acima do limite). A exceção fica registrada em auditoria.`,
+          confirmLabel: 'Mover mesmo assim',
+        });
         if (!proceed) return;
         setOverrideColumns((prev) => ({ ...prev, [target.id]: true }));
       }
@@ -2331,7 +3236,7 @@ const CatechesisPage: React.FC = () => {
       notify.error('Selecione catequizandos na coluna de origem');
       return;
     }
-    moveIdsTo(target, moving);
+    void moveIdsTo(target, moving);
   };
 
   /** Devolve cards do destino para a origem (rascunho) — botão × ou drop na origem. */
@@ -2485,7 +3390,11 @@ const CatechesisPage: React.FC = () => {
       }).length;
       if (
         hiddenNow > 0 &&
-        !window.confirm(`${hiddenNow} catequizando(s) estão em colunas de outro ano (ocultas pelo filtro) e serão gravados juntos. Continuar?`)
+        !(await confirmAction({
+          title: 'Gravar também as colunas ocultas?',
+          text: `${hiddenNow} catequizando(s) estão em colunas de outro ano (ocultas pelo filtro) e serão gravados juntos.`,
+          confirmLabel: 'Gravar todos',
+        }))
       ) {
         return;
       }
@@ -2531,7 +3440,7 @@ const CatechesisPage: React.FC = () => {
       } catch (error) {
         setColumnStatus((prev) => ({ ...prev, [targetClassId]: 'error' }));
         failedColumns.push(targetClassId);
-        notify.error(getErrorMessage(error, 'Erro ao renovar para uma das turmas'));
+        notify.error(getErrorMessage(error, 'Não foi possível renovar para uma das turmas'));
       }
     }
     // Coluna que falhou está oculta pelo filtro de ano? Mostra todos — o
@@ -2599,6 +3508,7 @@ const CatechesisPage: React.FC = () => {
   const loadYearEnd = async (communityId?: string) => {
     const seq = ++yearEndSeq.current;
     setYearEndLoading(true);
+    setYearEndError(null);
     try {
       const res = await api.get('/catechesis/year-end-overview', {
         params: communityId ? { communityId } : undefined,
@@ -2607,7 +3517,7 @@ const CatechesisPage: React.FC = () => {
       setYearEndRows(res.data ?? []);
     } catch (error) {
       if (seq !== yearEndSeq.current) return;
-      notify.error(getErrorMessage(error, 'Erro ao carregar o encerramento'));
+      setYearEndError(getErrorMessage(error, 'Não foi possível carregar o encerramento do ano'));
       setYearEndRows(null);
     } finally {
       if (seq === yearEndSeq.current) setYearEndLoading(false);
@@ -2638,14 +3548,16 @@ const CatechesisPage: React.FC = () => {
    * seguinte), herdando dados e catequistas — mantidos ou desmarcados. */
   const openRollover = async (klass: CatechesisClass) => {
     setRolloverSource(klass);
-    setRolloverForm({
+    const form = {
       year: String(klass.year + 1),
       name: klass.name,
       weekday: klass.weekday === null || klass.weekday === undefined ? '' : String(klass.weekday),
       time: klass.time ?? '',
       room: klass.room ?? '',
       capacity: klass.capacity == null ? '' : String(klass.capacity),
-    });
+    };
+    setRolloverForm(form);
+    setRolloverSnapshot(JSON.stringify(form));
     // Catequistas atuais: reusa o report se é a turma aberta E já carregou —
     // durante o loading o `report` ainda seria o da turma anterior
     if (selectedClass?.id === klass.id && report && !reportLoading) {
@@ -2665,7 +3577,7 @@ const CatechesisPage: React.FC = () => {
       if (seq !== rolloverSeq.current) return;
       // Falha não pode se disfarçar de "turma sem catequistas" (liberaria o
       // submit criando a sucessora sem equipe) — fecha e avisa
-      notify.error(getErrorMessage(error, 'Erro ao carregar a equipe da turma'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar a equipe da turma'));
       setRolloverSource(null);
     }
   };
@@ -2698,7 +3610,7 @@ const CatechesisPage: React.FC = () => {
       void refreshClassesOnly();
       if (tab === 'encerramento' && yearEndCommunityId) loadYearEnd(yearEndCommunityId);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao criar a turma do ano seguinte'));
+      notify.error(getErrorMessage(error, 'Não foi possível criar a turma do ano seguinte'));
     } finally {
       setSavingRollover(false);
     }
@@ -2718,9 +3630,43 @@ const CatechesisPage: React.FC = () => {
     }
   };
 
+  // Aba da URL (?aba=): reaberta uma vez, quando turmas e comunidades chegaram
+  const tabRestored = useRef(false);
+  useEffect(() => {
+    if (loading || !communitiesReady || tabRestored.current) return;
+    tabRestored.current = true;
+    if (searchParams.get('turma')) return;
+    const aba = searchParams.get('aba');
+    if (aba === 'etapas' && isCoordinator) setTab('stages');
+    else if (aba === 'panorama' && isCoordinator) openPanoramaTab();
+    else if (aba === 'encerramento' && isCoordinator) openYearEndTab();
+    else if (aba === 'diocese' && isDiocesan) void openDioceseTab();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, communitiesReady]);
+  // Troca de aba fica na URL sem empilhar histórico (atualizar mantém a aba).
+  // Parte da URL do navegador: quando a aba muda no mesmo clique que abre uma
+  // turma (Panorama, Encerramento), o searchParams desta renderização ainda
+  // não tem o ?turma= e reescrevê-lo apagava a turma da URL
+  useEffect(() => {
+    if (!tabRestored.current) return;
+    const value = TAB_PARAM[tab];
+    const next = new URLSearchParams(window.location.search);
+    if ((next.get('aba') ?? null) === value) return;
+    if (value) next.set('aba', value);
+    else next.delete('aba');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
   // Filtro por ano da lista de turmas (na virada convivem 2026 e 2027)
   const classYears = [...new Set(classes.map((k) => k.year))].sort((a, b) => b - a);
   const classCommunityIds = [...new Set(classes.map((k) => k.communityId).filter((id): id is string => !!id))];
+  // Janela em lote: no escopo amplo as opções são as comunidades que têm turmas
+  const windowCommunities = wideCommunityScope
+    ? classCommunityIds
+        .map((id) => ({ id, name: communityNameOf(id) ?? '' }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+    : coordCommunities;
 
   const loadPresets = async (communityId: string) => {
     if (!communityId) {
@@ -2777,13 +3723,19 @@ const CatechesisPage: React.FC = () => {
   );
 
   const removePreset = async (preset: EnrollmentPreset) => {
-    if (!(await confirm.delete(`o padrão de ${preset.year}${preset.stage ? ` (${preset.stage.name})` : ''}`))) return;
+    const ok = await confirmAction({
+      title: `Remover o padrão de ${preset.year}${preset.stage ? ` (${preset.stage.name})` : ''}?`,
+      text: 'As turmas que já existem não mudam; as turmas novas deixam de herdar este padrão.',
+      confirmLabel: 'Remover padrão',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.delete(`/catechesis/enrollment-presets/${preset.id}`);
       notify.success('Padrão removido — turmas novas voltam ao comportamento de sempre.');
       await loadPresets(windowForm.communityId);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao remover o padrão'));
+      notify.error(getErrorMessage(error, 'Não foi possível remover o padrão'));
     }
   };
 
@@ -2857,7 +3809,7 @@ const CatechesisPage: React.FC = () => {
       setShowWindowModal(false);
       await refreshClassesOnly();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao aplicar a janela de inscrições'));
+      notify.error(getErrorMessage(error, 'Não foi possível aplicar a janela de inscrições'));
     } finally {
       setSavingWindow(false);
     }
@@ -2876,16 +3828,174 @@ const CatechesisPage: React.FC = () => {
       (!classesAttentionOnly || classAttention(k) > 0),
   );
 
+  // Modais: Esc fecha, Tab fica dentro, clique fora só fecha sem alterações
+  // (com alterações, Esc/× perguntam antes de descartar)
+  const editingStage = editingStageId ? stages.find((stage) => stage.id === editingStageId) ?? null : null;
+  // As turmas trazem a etapa só pelo nome
+  const editingStageHasClasses = !!editingStage && classes.some((klass) => klass.stage.name === editingStage.name);
+  const stageDialog = useDialog({
+    open: showStageModal,
+    onClose: closeStageModal,
+    isDirty: editingStage
+      ? stageForm.name !== editingStage.name ||
+        stageForm.description !== (editingStage.description ?? '') ||
+        Number(stageForm.ordering) !== editingStage.ordering ||
+        stageForm.sacramentType !== (editingStage.sacramentType ?? '') ||
+        stageForm.color !== (editingStage.color ?? '')
+      : !!(stageForm.name || stageForm.description || stageForm.sacramentType || stageForm.color),
+  });
+  const classDialog = useDialog({
+    open: showClassModal,
+    onClose: () => setShowClassModal(false),
+    isDirty: !!(classForm.name || classForm.stageId || classForm.weekday || classForm.time || classForm.room || classForm.capacity),
+  });
+  const enrollDialog = useDialog({
+    open: showEnrollModal && !!selectedClass,
+    onClose: () => setShowEnrollModal(false),
+    isDirty: !!enrollForm.memberId,
+  });
+  const editClassDialog = useDialog({
+    open: showEditClassModal && !!selectedClass,
+    onClose: () => setShowEditClassModal(false),
+    isDirty: JSON.stringify(editClassForm) !== editClassSnapshot,
+  });
+  const windowDialog = useDialog({
+    open: showWindowModal,
+    onClose: () => {
+      if (!savingWindow) setShowWindowModal(false);
+    },
+    isDirty:
+      windowForm.open !== 'keep' ||
+      !!windowForm.opensAt ||
+      !!windowForm.closesAt ||
+      !!windowForm.fullBehavior ||
+      windowForm.capacityMode !== 'keep',
+  });
+  const catechistDialog = useDialog({
+    open: showCatechistModal && !!selectedClass,
+    onClose: () => setShowCatechistModal(false),
+    isDirty: !!catechistForm.memberId,
+  });
+  const sessionDialog = useDialog({
+    open: showSessionModal && !!selectedClass,
+    onClose: () => setShowSessionModal(false),
+    isDirty: !!(sessionForm.date || sessionForm.topic),
+  });
+  const docDialog = useDialog({ open: !!docTarget, onClose: () => setDocTarget(null) });
+  const docReqDialog = useDialog({
+    open: showDocReqModal && !!selectedClass,
+    onClose: () => setShowDocReqModal(false),
+    isDirty: !loadingDocReq && JSON.stringify(docReqItems) !== docReqSnapshot,
+  });
+  const batchAssessmentDialog = useDialog({
+    open: showBatchAssessment && !!selectedClass && !!report,
+    onClose: () => setShowBatchAssessment(false),
+    isDirty: !!(batchForm.rating || batchForm.notes),
+  });
+  const assessmentDialog = useDialog({
+    open: !!assessmentTarget,
+    onClose: () => setAssessmentTarget(null),
+    isDirty: !!(assessmentForm.rating || assessmentForm.notes),
+  });
+  const feesDialog = useDialog({
+    open: showFees && !!selectedClass,
+    onClose: () => setShowFees(false),
+    isDirty: !!(feeForm.description || feeForm.amount || feeForm.dueDate),
+  });
+  const agendaDialog = useDialog({
+    open: showAgendaModal && !!selectedClass,
+    onClose: () => {
+      if (!generatingAgenda) setShowAgendaModal(false);
+    },
+  });
+  const gridDialog = useDialog({
+    open: !!gridData && !!selectedClass,
+    onClose: closeAttendanceGrid,
+    isDirty: Object.keys(gridDraft).length > 0,
+    discardTitle: 'Descartar as alterações não salvas da chamada?',
+  });
+  const renewalEmpty =
+    !!renewal && !!selectedClass && (!renewal.nextStage || renewal.targetClasses.length === 0 || renewal.students.length === 0);
+  const renewalEmptyDialog = useDialog({ open: renewalEmpty, onClose: () => setRenewal(null) });
+  const rolloverDialog = useDialog({
+    open: !!rolloverSource,
+    onClose: () => {
+      if (!savingRollover) closeRollover();
+    },
+    isDirty: JSON.stringify(rolloverForm) !== rolloverSnapshot,
+  });
+  const batchCompleteDialog = useDialog({
+    open: showBatchComplete && !!selectedClass && !!report,
+    onClose: () => {
+      if (!savingBatchComplete) setShowBatchComplete(false);
+    },
+    isDirty: !!batchCompleteForm.minister,
+  });
+  const transferDialog = useDialog({
+    open: !!transferConfirm && !!selectedClass,
+    onClose: () => {
+      if (!transferring) setTransferConfirm(null);
+    },
+  });
+  const chatDialog = useDialog({
+    open: !!chatTarget,
+    onClose: () => setChatTarget(null),
+    isDirty: !!chatText.trim(),
+    discardTitle: 'Descartar a mensagem não enviada?',
+  });
+  const topicsDialog = useDialog({
+    open: showTopicsModal && !!selectedClass,
+    onClose: () => setShowTopicsModal(false),
+    isDirty: Object.entries(topicsDraft).some(([sessionId, topic]) => (topicsBaseline[sessionId] ?? '') !== topic),
+  });
+  const sentNoticesDialog = useDialog({ open: showSentNotices && !!selectedClass, onClose: () => setShowSentNotices(false) });
+  const attendanceDialog = useDialog({
+    open: !!attendanceSessionId,
+    onClose: closeAttendance,
+    isDirty: Object.entries(attendance).some(([enrollmentId, mark]) => mark !== (attendanceInitial[enrollmentId] ?? 'unset')),
+    discardTitle: 'Descartar as marcações não salvas da chamada?',
+  });
+  const textPromptDialog = useDialog({
+    open: !!textPrompt,
+    onClose: () => {
+      if (!textPromptLock.busy) setTextPrompt(null);
+    },
+    isDirty: textPromptValue !== textPromptInitial,
+  });
+  const paperConsentDialog = useDialog({
+    open: !!paperConsentTarget,
+    onClose: closePaperConsent,
+    isDirty: !!paperConsentForm.image,
+  });
+  const editSessionDialog = useDialog({
+    open: !!editSessionTarget,
+    onClose: closeEditSession,
+    isDirty: !!editSessionTarget && editSessionForm.topic !== (editSessionTarget.topic ?? ''),
+  });
+
+  const submitTextPrompt = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!textPrompt) return;
+    const value = textPromptValue.trim();
+    if (textPrompt.required && !value) {
+      notify.warning('Preencha o campo para continuar.');
+      return;
+    }
+    void textPromptLock.run(async () => {
+      if (await textPrompt.onConfirm(value)) setTextPrompt(null);
+    });
+  };
+
   if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
 
   return (
     <div className="module-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="catequese" /> Catequese</h1>
-        {isCoordinator && (
+        {isCoordinator && (tab !== 'stages' || canManageStages) && (
           <div className="header-actions">
             {tab === 'stages' ? (
-              <button className="btn-primary" onClick={() => setShowStageModal(true)}>+ Nova Etapa</button>
+              <button className="btn-primary" onClick={openNewStage}>+ Nova Etapa</button>
             ) : (
               <>
                 {tab === 'classes' && classes.length > 0 && (
@@ -2905,26 +4015,28 @@ const CatechesisPage: React.FC = () => {
       </div>
 
       <div className="module-tabs">
-        <button className={`tab-btn ${tab === 'classes' ? 'active' : ''}`} onClick={() => setTab('classes')}>
+        <button type="button" aria-pressed={tab === 'classes'} className={`tab-btn ${tab === 'classes' ? 'active' : ''}`} onClick={() => setTab('classes')}>
           {isCoordinator ? `Turmas (${classes.length})` : `Minhas turmas (${classes.length})`}
         </button>
         {isCoordinator && (
-          <button className={`tab-btn ${tab === 'stages' ? 'active' : ''}`} onClick={() => setTab('stages')}>
+          <button type="button" aria-pressed={tab === 'stages'} className={`tab-btn ${tab === 'stages' ? 'active' : ''}`} onClick={() => setTab('stages')}>
             Etapas ({stages.length})
           </button>
         )}
         {isCoordinator && (
-          <button className={`tab-btn ${tab === 'panorama' ? 'active' : ''}`} onClick={openPanoramaTab}>
+          <button type="button" aria-pressed={tab === 'panorama'} className={`tab-btn ${tab === 'panorama' ? 'active' : ''}`} onClick={openPanoramaTab}>
             Panorama
           </button>
         )}
         {isCoordinator && (
-          <button className={`tab-btn ${tab === 'encerramento' ? 'active' : ''}`} onClick={openYearEndTab}>
+          <button type="button" aria-pressed={tab === 'encerramento'} className={`tab-btn ${tab === 'encerramento' ? 'active' : ''}`} onClick={openYearEndTab}>
             Encerramento do ano
           </button>
         )}
         {isDiocesan && (
           <button
+            type="button"
+            aria-pressed={tab === 'diocese'}
             className={`tab-btn ${tab === 'diocese' ? 'active' : ''}`}
             onClick={() => void openDioceseTab()}
           >
@@ -2935,10 +4047,25 @@ const CatechesisPage: React.FC = () => {
 
       {tab === 'panorama' && (
         <>
-          {coordCommunities.length > 1 && (
+          {wideCommunityScope && (
+            <div className="inline-form cate-community-pick" style={{ marginBottom: '1rem' }}>
+              <CommunitySearchSelect
+                value={overviewCommunityId}
+                selectedLabel={communityNameOf(overviewCommunityId)}
+                placeholder="Escolha a comunidade"
+                searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                onChange={(id) => {
+                  setOverviewCommunityId(id);
+                  if (id) loadCommunityOverview(id);
+                }}
+              />
+            </div>
+          )}
+          {!wideCommunityScope && coordCommunities.length > 1 && (
             <div className="inline-form" style={{ marginBottom: '1rem' }}>
               <select
                 className="filter-select"
+                aria-label="Comunidade do panorama"
                 value={overviewCommunityId}
                 onChange={(e) => {
                   setOverviewCommunityId(e.target.value);
@@ -2951,7 +4078,19 @@ const CatechesisPage: React.FC = () => {
               </select>
             </div>
           )}
+          {communitiesFailed && (
+            <ErrorState compact message="Não foi possível carregar as comunidades." onRetry={() => void loadCommunities()} />
+          )}
+          {wideCommunityScope && !overviewCommunityId && (
+            <div className="cate-empty">Escolha a comunidade para ver o panorama das turmas.</div>
+          )}
           {overviewLoading && <div className="loading">Carregando o panorama...</div>}
+          {!overviewLoading && overviewError && (
+            <ErrorState
+              message={overviewError}
+              onRetry={() => loadCommunityOverview(overviewCommunityId || defaultCoordCommunityId)}
+            />
+          )}
           {!overviewLoading && overviewRows && overviewRows.length === 0 && (
             <div className="cate-empty">Nenhuma turma ativa nesta comunidade.</div>
           )}
@@ -3008,10 +4147,32 @@ const CatechesisPage: React.FC = () => {
 
       {tab === 'encerramento' && (
         <>
-          {coordCommunities.length > 1 && (
+          {wideCommunityScope && (
+            <div className="inline-form cate-community-pick" style={{ marginBottom: '1rem' }}>
+              <CommunitySearchSelect
+                value={yearEndCommunityId}
+                selectedLabel={communityNameOf(yearEndCommunityId)}
+                placeholder="Escolha a comunidade"
+                searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                onChange={(id) => {
+                  setYearEndCommunityId(id);
+                  setYearEndYearFilter('all');
+                  if (id) loadYearEnd(id);
+                }}
+              />
+            </div>
+          )}
+          {communitiesFailed && (
+            <ErrorState compact message="Não foi possível carregar as comunidades." onRetry={() => void loadCommunities()} />
+          )}
+          {wideCommunityScope && !yearEndCommunityId && (
+            <div className="cate-empty">Escolha a comunidade para ver o encerramento do ano.</div>
+          )}
+          {!wideCommunityScope && coordCommunities.length > 1 && (
             <div className="inline-form" style={{ marginBottom: '1rem' }}>
               <select
                 className="filter-select"
+                aria-label="Comunidade do encerramento do ano"
                 value={yearEndCommunityId}
                 onChange={(e) => {
                   setYearEndCommunityId(e.target.value);
@@ -3028,6 +4189,9 @@ const CatechesisPage: React.FC = () => {
             </div>
           )}
           {yearEndLoading && <div className="loading">Carregando o encerramento...</div>}
+          {!yearEndLoading && yearEndError && (
+            <ErrorState message={yearEndError} onRetry={() => loadYearEnd(yearEndCommunityId || defaultCoordCommunityId)} />
+          )}
           {!yearEndLoading && yearEndRows && yearEndRows.length === 0 && (
             <div className="cate-empty">Nenhuma turma ativa nesta comunidade.</div>
           )}
@@ -3048,6 +4212,7 @@ const CatechesisPage: React.FC = () => {
                 <div className="cate-filter" role="group" aria-label="Filtro por ano do encerramento" style={{ marginBottom: '0.8rem' }}>
                   <button
                     type="button"
+                    aria-pressed={effectiveYearFilter === 'all'}
                     className={`cate-filter__opt${effectiveYearFilter === 'all' ? ' is-on' : ''}`}
                     onClick={() => setYearEndYearFilter('all')}
                   >
@@ -3057,6 +4222,7 @@ const CatechesisPage: React.FC = () => {
                     <button
                       key={year}
                       type="button"
+                      aria-pressed={effectiveYearFilter === year}
                       className={`cate-filter__opt${effectiveYearFilter === year ? ' is-on' : ''}`}
                       onClick={() => setYearEndYearFilter(year)}
                     >
@@ -3092,7 +4258,7 @@ const CatechesisPage: React.FC = () => {
                       return (
                         <tr key={row.classId}>
                           <td>
-                            <strong>{row.name}</strong> <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>{row.year}</span>
+                            <strong>{row.name}</strong> <span style={{ color: 'var(--parish-text-muted)', fontSize: '0.8rem' }}>{row.year}</span>
                           </td>
                           <td>
                             {row.stage.color && <span className="cate-stage-dot" style={{ background: row.stage.color }} />}
@@ -3172,6 +4338,7 @@ const CatechesisPage: React.FC = () => {
             <div className="inline-form" style={{ marginBottom: '1rem' }}>
               <select
                 className="filter-select"
+                aria-label="Diocese"
                 value={dioceseId}
                 onChange={(e) => {
                   setDioceseId(e.target.value);
@@ -3251,6 +4418,7 @@ const CatechesisPage: React.FC = () => {
                 <th>Cor</th>
                 <th>Sacramento gerado</th>
                 <th>Descrição</th>
+                {canManageStages && <th aria-label="Ações" />}
               </tr>
             </thead>
             <tbody>
@@ -3262,12 +4430,14 @@ const CatechesisPage: React.FC = () => {
                     <strong>{stage.name}</strong>
                   </td>
                   <td>
-                    <span className="cate-color-picker">
+                    <span className="cate-color-picker" role="group" aria-label={`Cor da etapa ${stage.name}`}>
                       {STAGE_COLORS.map((color) => (
                         <button
                           key={color}
                           type="button"
-                          title={color}
+                          title={STAGE_COLOR_NAMES[color] ?? color}
+                          aria-label={`Cor ${STAGE_COLOR_NAMES[color] ?? color}`}
+                          aria-pressed={stage.color === color}
                           className={`cate-color-swatch${stage.color === color ? ' is-on' : ''}`}
                           style={{ background: color }}
                           onClick={() => void handleStageColor(stage.id, color)}
@@ -3276,6 +4446,8 @@ const CatechesisPage: React.FC = () => {
                       <button
                         type="button"
                         title="Sem cor"
+                        aria-label="Sem cor"
+                        aria-pressed={!stage.color}
                         className={`cate-color-swatch cate-color-swatch--none${!stage.color ? ' is-on' : ''}`}
                         onClick={() => void handleStageColor(stage.id, null)}
                       >
@@ -3285,21 +4457,49 @@ const CatechesisPage: React.FC = () => {
                   </td>
                   <td>{stage.sacramentType ? SACRAMENT_LABELS[stage.sacramentType] ?? stage.sacramentType : '—'}</td>
                   <td>{stage.description || '—'}</td>
+                  {canManageStages && (
+                    <td>
+                      <button type="button" className="btn-small" aria-label={`Editar a etapa ${stage.name}`} onClick={() => openEditStage(stage)}>
+                        ✏️ Editar
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
-          {stages.length === 0 && <div className="empty-state">Nenhuma etapa cadastrada. Cadastre as etapas da paróquia (ex.: Pré-Eucaristia, Eucaristia, Crisma).</div>}
+          {stages.length === 0 && (
+            <div className="empty-state">
+              {canManageStages
+                ? 'Nenhuma etapa cadastrada. Cadastre as etapas da paróquia (ex.: Pré-Eucaristia, Eucaristia, Crisma).'
+                : 'Nenhuma etapa cadastrada. As etapas são cadastradas pela administração da paróquia — peça à secretaria ou ao pároco.'}
+            </div>
+          )}
         </div>
       )}
 
-      {tab === 'classes' && !selectedClass && (
+      {tab === 'stages' && canManageStages && (
+        <AiDocCheckSetting wideScope={wideCommunityScope} hasOwnParish={!!user?.parishId} />
+      )}
+
+      {tab === 'classes' && !selectedClass && loadError && classes.length === 0 && (
+        <ErrorState
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchData();
+          }}
+        />
+      )}
+
+      {tab === 'classes' && !selectedClass && !(loadError && classes.length === 0) && (
         <div className="cate-root">
-          {classes.length > 0 && (
+          {(classes.length > 0 || showClosedClasses) && (
             <div className="cate-viewbar">
               <div className="cate-filter" role="group" aria-label="Modo de exibição das turmas">
                 <button
                   type="button"
+                  aria-pressed={classesView === 'cards'}
                   className={`cate-filter__opt${classesView === 'cards' ? ' is-on' : ''}`}
                   onClick={() => setClassesView('cards')}
                 >
@@ -3307,6 +4507,7 @@ const CatechesisPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={classesView === 'list'}
                   className={`cate-filter__opt${classesView === 'list' ? ' is-on' : ''}`}
                   onClick={() => setClassesView('list')}
                 >
@@ -3317,6 +4518,7 @@ const CatechesisPage: React.FC = () => {
                 <div className="cate-filter" role="group" aria-label="Filtro de pendências">
                   <button
                     type="button"
+                    aria-pressed={classesAttentionOnly}
                     className={`cate-filter__opt${classesAttentionOnly ? ' is-on' : ''}`}
                     title="Só as turmas com inscrições aguardando ou documentos para conferir"
                     onClick={() => setClassesAttentionOnly((v) => !v)}
@@ -3329,6 +4531,7 @@ const CatechesisPage: React.FC = () => {
                 <div className="cate-filter" role="group" aria-label="Filtro por etapa">
                   <button
                     type="button"
+                    aria-pressed={classesStageFilter === 'all'}
                     className={`cate-filter__opt${classesStageFilter === 'all' ? ' is-on' : ''}`}
                     onClick={() => setClassesStageFilter('all')}
                   >
@@ -3338,6 +4541,7 @@ const CatechesisPage: React.FC = () => {
                     <button
                       key={stageName}
                       type="button"
+                      aria-pressed={classesStageFilter === stageName}
                       className={`cate-filter__opt${classesStageFilter === stageName ? ' is-on' : ''}`}
                       onClick={() => setClassesStageFilter(stageName)}
                     >
@@ -3353,6 +4557,7 @@ const CatechesisPage: React.FC = () => {
                 <div className="cate-filter" role="group" aria-label="Filtro por ano">
                   <button
                     type="button"
+                    aria-pressed={classesYearFilter === 'all'}
                     className={`cate-filter__opt${classesYearFilter === 'all' ? ' is-on' : ''}`}
                     onClick={() => setClassesYearFilter('all')}
                   >
@@ -3362,12 +4567,26 @@ const CatechesisPage: React.FC = () => {
                     <button
                       key={year}
                       type="button"
+                      aria-pressed={classesYearFilter === year}
                       className={`cate-filter__opt${classesYearFilter === year ? ' is-on' : ''}`}
                       onClick={() => setClassesYearFilter(year)}
                     >
                       {year} ({classes.filter((k) => k.year === year).length})
                     </button>
                   ))}
+                </div>
+              )}
+              {isCoordinator && (
+                <div className="cate-filter" role="group" aria-label="Turmas encerradas">
+                  <button
+                    type="button"
+                    aria-pressed={showClosedClasses}
+                    className={`cate-filter__opt${showClosedClasses ? ' is-on' : ''}`}
+                    title="Mostrar também as turmas encerradas (histórico)"
+                    onClick={toggleShowClosedClasses}
+                  >
+                    Ver encerradas
+                  </button>
                 </div>
               )}
             </div>
@@ -3400,6 +4619,14 @@ const CatechesisPage: React.FC = () => {
                       >
                         <td>
                           <strong>{klass.name}</strong> <span className="cate-list-year">{klass.year}</span>
+                          {klass.status === 'INACTIVE' && (
+                            <span className="cate-badge cate-badge--moved" style={{ marginLeft: 6 }}>Encerrada</span>
+                          )}
+                          {klass.planLocked && (
+                            <span className="cate-badge cate-badge--waiting" style={{ marginLeft: 6 }}>
+                              🔒 Plano não ativo nesta comunidade
+                            </span>
+                          )}
                           {(klass.occupied ?? klass._count.enrollments) === 0 && (klass.completedCount ?? 0) > 0 && (
                             <span className="cate-badge cate-badge--done" style={{ marginLeft: 6 }} title={`${klass.completedCount} concluído(s) — pronta para distribuir`}>
                               ✓ Concluída
@@ -3450,7 +4677,19 @@ const CatechesisPage: React.FC = () => {
                             <span className="cate-seats is-open">Sem limite</span>
                           )}
                         </td>
-                        <td className="cate-card__open">Abrir →</td>
+                        <td className="cate-card__open">
+                          <button
+                            type="button"
+                            className="ui-link-button"
+                            aria-label={`Abrir turma ${klass.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openClassDetail(klass);
+                            }}
+                          >
+                            Abrir →
+                          </button>
+                        </td>
                       </tr>
                     ))}
                 </tbody>
@@ -3476,6 +4715,14 @@ const CatechesisPage: React.FC = () => {
                   </div>
                   <span className="cate-year">
                     {klass.year}
+                    {klass.status === 'INACTIVE' && (
+                      <span className="cate-badge cate-badge--moved" style={{ display: 'block', marginTop: 4 }}>Encerrada</span>
+                    )}
+                    {klass.planLocked && (
+                      <span className="cate-badge cate-badge--waiting" style={{ display: 'block', marginTop: 4 }}>
+                        🔒 Plano não ativo
+                      </span>
+                    )}
                     {(klass.occupied ?? klass._count.enrollments) === 0 && (klass.completedCount ?? 0) > 0 && (
                       <span className="cate-badge cate-badge--done" style={{ display: 'block', marginTop: 4 }}>✓ Concluída</span>
                     )}
@@ -3527,7 +4774,17 @@ const CatechesisPage: React.FC = () => {
                       <span className="cate-seats is-open">Sem limite</span>
                     )}
                   </div>
-                  <span className="cate-card__open">Abrir turma →</span>
+                  <button
+                    type="button"
+                    className="cate-card__open ui-link-button"
+                    aria-label={`Abrir turma ${klass.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openClassDetail(klass);
+                    }}
+                  >
+                    Abrir turma →
+                  </button>
                 </div>
               </div>
             ))}
@@ -3535,9 +4792,31 @@ const CatechesisPage: React.FC = () => {
           )}
           {classes.length === 0 && (
             <div className="cate-empty">
-              {isCoordinator
-                ? 'Nenhuma turma cadastrada — crie a primeira em “+ Nova Turma”.'
-                : 'Você ainda não está vinculado a nenhuma turma como catequista — fale com a coordenação da catequese.'}
+              {!isCoordinator ? (
+                'Você ainda não está vinculado a nenhuma turma como catequista — fale com a coordenação da catequese.'
+              ) : showClosedClasses ? (
+                'Nenhuma turma cadastrada, nem ativa nem encerrada.'
+              ) : stages.length === 0 ? (
+                // Primeiro uso: a turma exige a etapa — orientar a começar por ela
+                canManageStages ? (
+                  <>
+                    Comece cadastrando as etapas da catequese (ex.: Pré-Eucaristia, Eucaristia, Crisma). Depois crie as
+                    turmas de cada etapa.{' '}
+                    <button type="button" className="ui-link-button" onClick={() => setTab('stages')}>
+                      Ir para Etapas
+                    </button>
+                  </>
+                ) : (
+                  'A paróquia ainda não tem etapas da catequese cadastradas. Peça à secretaria ou ao pároco para cadastrar as etapas; depois você cria as turmas aqui.'
+                )
+              ) : (
+                <>
+                  Nenhuma turma ativa — crie a primeira em “+ Nova Turma”.{' '}
+                  <button type="button" className="ui-link-button" onClick={toggleShowClosedClasses}>
+                    Ver turmas encerradas
+                  </button>
+                </>
+              )}
             </div>
           )}
           {classes.length > 0 && classesForView.length === 0 && (
@@ -3552,13 +4831,18 @@ const CatechesisPage: React.FC = () => {
 
       {tab === 'classes' && selectedClass && (
         <div className="cate-root">
-          <button className="cate-back" onClick={() => setSelectedClass(null)}>← Todas as turmas</button>
+          <button type="button" className="cate-back" onClick={closeClassDetail}>← Todas as turmas</button>
 
           <div className="cate-detail">
             <div className="cate-detail__head">
               <div className="cate-detail__title-row">
                 <div>
-                  <h2 className="cate-detail__title">{selectedClass.name} · {selectedClass.year}</h2>
+                  <h2 className="cate-detail__title">
+                    {selectedClass.name} · {selectedClass.year}
+                    {selectedClass.status === 'INACTIVE' && (
+                      <span className="cate-badge cate-badge--moved" style={{ marginLeft: 8, verticalAlign: 'middle' }}>Encerrada</span>
+                    )}
+                  </h2>
                   <p className="cate-detail__sub">
                     <strong>{selectedClass.stage.name}</strong>
                     {' · '}{selectedClass.community.name}
@@ -3587,11 +4871,13 @@ const CatechesisPage: React.FC = () => {
                       <span className="cate-chip__role">{catechist.role}</span>
                       {canManageSelected && (
                         <button
+                          type="button"
                           className="cate-chip__remove"
                           title="Remover da turma"
+                          aria-label={`Remover ${catechist.fullName} da turma`}
                           onClick={() => handleRemoveCatechist(catechist.memberId, catechist.fullName)}
                         >
-                          ×
+                          <span aria-hidden="true">×</span>
                         </button>
                       )}
                     </span>
@@ -3605,6 +4891,8 @@ const CatechesisPage: React.FC = () => {
               )}
             </div>
 
+            {/* Turma que não abriu: sem a barra de ações (todas falhariam) */}
+            {!reportError && (
             <div className="cate-toolbar">
               <div className="cate-toolbar__primary">
                 {canManageSelected && (
@@ -3651,8 +4939,8 @@ const CatechesisPage: React.FC = () => {
                     >
                       📅 Gerar agenda
                     </button>
-                    <button className="cate-btn" onClick={() => void openTopicsModal()}>
-                      📝 Planejar temas
+                    <button className="cate-btn" disabled={isBusy('topics')} onClick={() => void openTopicsModal()}>
+                      {isBusy('topics') ? 'Abrindo…' : '📝 Planejar temas'}
                     </button>
                     {canManageSelected && (
                       <button className="cate-btn" title="Quais documentos a turma pede na inscrição e se são obrigatórios" onClick={() => void openDocReqModal()}>
@@ -3669,11 +4957,37 @@ const CatechesisPage: React.FC = () => {
                       <button className="cate-btn" onClick={() => openBatchComplete()}>🎓 Concluir turma</button>
                     )}
                     {report && report.completed > 0 && (
-                      <button className="cate-btn" onClick={() => void openRenewal()}>↻ Renovar / distribuir</button>
+                      <button className="cate-btn" disabled={isBusy('renewal')} onClick={() => void openRenewal()}>
+                        {isBusy('renewal') ? 'Abrindo…' : '↻ Renovar / distribuir'}
+                      </button>
                     )}
                     <button className="cate-btn" title="Criar a turma do ano seguinte, mantendo ou ajustando os catequistas" onClick={() => void openRollover(selectedClass)}>
                       📆 Turma de {selectedClass.year + 1}
                     </button>
+                    {selectedClass.status === 'INACTIVE' ? (
+                      <button className="cate-btn" disabled={classStatusLock.busy} onClick={() => void handleReopenClass()}>
+                        ↺ Reabrir turma
+                      </button>
+                    ) : (
+                      <button
+                        className="cate-btn"
+                        title="Tira a turma da lista e da inscrição online; o histórico fica guardado"
+                        disabled={classStatusLock.busy}
+                        onClick={() => void handleCloseClass()}
+                      >
+                        🔒 Encerrar turma
+                      </button>
+                    )}
+                    {report && report.total === 0 && (
+                      <button
+                        className="cate-btn cate-btn--danger"
+                        title="Só para turma criada por engano, sem nenhuma matrícula"
+                        disabled={classStatusLock.busy}
+                        onClick={() => void handleDeleteClass()}
+                      >
+                        🗑 Excluir turma
+                      </button>
+                    )}
                   </div>
                 </div>
                 )}
@@ -3684,39 +4998,36 @@ const CatechesisPage: React.FC = () => {
                       ✉ Avisos enviados
                     </button>
                     {canManageSelected && (
-                      <button
-                        className="cate-btn"
-                        onClick={() => {
-                          // Sempre abre limpo — a matriz da turma anterior não pode
-                          // receber cliques (pagamento iria para a taxa errada)
-                          setClassFees([]);
-                          setShowFees(true);
-                          loadClassFees();
-                        }}
-                      >
+                      <button className="cate-btn" onClick={openFees}>
                         💰 Taxas
                       </button>
                     )}
                     <button
                       className="cate-btn"
+                      disabled={isBusy(`/catechesis/classes/${selectedClass.id}/roster.pdf`)}
                       onClick={() => downloadPdf(`/catechesis/classes/${selectedClass.id}/roster.pdf`, `lista_${selectedClass.name.replace(/\s+/g, '_').toLowerCase()}.pdf`)}
                     >
-                      🖨 Lista da turma
+                      {isBusy(`/catechesis/classes/${selectedClass.id}/roster.pdf`) ? 'Gerando…' : '🖨 Lista da turma'}
                     </button>
                     {report && report.completed > 0 && (
                       <button
                         className="cate-btn"
+                        disabled={isBusy(`/catechesis/classes/${selectedClass.id}/certificates.pdf`)}
                         onClick={() => downloadPdf(`/catechesis/classes/${selectedClass.id}/certificates.pdf`, `certificados_${selectedClass.name.replace(/\s+/g, '_').toLowerCase()}.pdf`)}
                       >
-                        🎓 Certificados (lote)
+                        {isBusy(`/catechesis/classes/${selectedClass.id}/certificates.pdf`) ? 'Gerando…' : '🎓 Certificados (lote)'}
                       </button>
                     )}
                   </div>
                 </div>
               </div>
             </div>
+            )}
 
             {reportLoading && <div className="loading">Carregando a turma...</div>}
+            {reportError && !reportLoading && (
+              <ErrorState message={reportError} onRetry={() => void openClassDetail(selectedClass)} />
+            )}
 
             {report && !reportLoading && (
               <>
@@ -3759,13 +5070,14 @@ const CatechesisPage: React.FC = () => {
                   <section className="cate-sessioncard">
                     <div className="cate-section__head">
                       <h3 className="cate-section__title">Encontros</h3>
-                      <button className="cate-btn" onClick={() => void openAttendanceGrid()}>
-                        🗒 Folha de presença
+                      <button className="cate-btn" disabled={isBusy('grid')} onClick={() => void openAttendanceGrid()}>
+                        {isBusy('grid') ? 'Abrindo…' : '🗒 Folha de presença'}
                       </button>
                       {sessions.length > 0 && (
                         <div className="cate-filter" role="group" aria-label="Filtro de encontros">
                           <button
                             type="button"
+                            aria-pressed={sessionsFilter === 'all'}
                             className={`cate-filter__opt${sessionsFilter === 'all' ? ' is-on' : ''}`}
                             onClick={() => setSessionsFilter('all')}
                           >
@@ -3773,6 +5085,7 @@ const CatechesisPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            aria-pressed={sessionsFilter === 'open'}
                             className={`cate-filter__opt${sessionsFilter === 'open' ? ' is-on' : ''}`}
                             onClick={() => setSessionsFilter('open')}
                           >
@@ -3780,6 +5093,7 @@ const CatechesisPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            aria-pressed={sessionsFilter === 'done'}
                             className={`cate-filter__opt${sessionsFilter === 'done' ? ' is-on' : ''}`}
                             onClick={() => setSessionsFilter('done')}
                           >
@@ -3809,8 +5123,16 @@ const CatechesisPage: React.FC = () => {
                           </div>
                         );
                       }
+                      // Recolhido mostra a linha em volta de HOJE (o encontro anterior e os
+                      // próximos) — antes eram sempre os primeiros do ano, já passados
+                      const todayKey = brasiliaDay(new Date().toISOString());
+                      const nextIndex = visibleSessions.findIndex((s) => s.date.slice(0, 10) >= todayKey);
+                      const windowStart =
+                        nextIndex === -1
+                          ? Math.max(0, visibleSessions.length - sessionsPerRow)
+                          : Math.max(0, Math.min(nextIndex - 1, visibleSessions.length - sessionsPerRow));
                       const shownSessions = sessionsCollapsed
-                        ? visibleSessions.slice(0, sessionsPerRow)
+                        ? visibleSessions.slice(windowStart, windowStart + sessionsPerRow)
                         : visibleSessions;
                       return (
                       <>
@@ -3822,9 +5144,11 @@ const CatechesisPage: React.FC = () => {
                           return (
                             <div
                               key={session.id}
-                              className="cate-session"
+                              className={`cate-session${session.date.slice(0, 10) === todayKey ? ' is-today' : ''}${isBusy(`session:${session.id}`) ? ' is-busy' : ''}`}
                               role="button"
                               tabIndex={0}
+                              aria-busy={isBusy(`session:${session.id}`) || undefined}
+                              aria-label={`Encontro de ${fmt({ day: '2-digit', month: '2-digit', year: 'numeric' })}${session.date.slice(0, 10) === todayKey ? ' (hoje)' : ''} — abrir a chamada`}
                               title={fmt({ weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })}
                               onClick={() => void openSessionAttendance(session)}
                               onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && void openSessionAttendance(session)}
@@ -3853,7 +5177,7 @@ const CatechesisPage: React.FC = () => {
                                   className="cate-session__action"
                                   title="Editar encontro"
                                   aria-label="Editar encontro"
-                                  onClick={(e) => { e.stopPropagation(); void handleEditSession(session); }}
+                                  onClick={(e) => { e.stopPropagation(); handleEditSession(session); }}
                                 >
                                   ✏️
                                 </button>
@@ -3898,6 +5222,7 @@ const CatechesisPage: React.FC = () => {
                         <div className="cate-filter" role="group" aria-label="Filtro de catequizandos">
                           <button
                             type="button"
+                            aria-pressed={studentsFilter === 'current'}
                             className={`cate-filter__opt${studentsFilter === 'current' ? ' is-on' : ''}`}
                             onClick={() => setStudentsFilter('current')}
                           >
@@ -3905,6 +5230,7 @@ const CatechesisPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            aria-pressed={studentsFilter === 'active'}
                             className={`cate-filter__opt${studentsFilter === 'active' ? ' is-on' : ''}`}
                             onClick={() => setStudentsFilter('active')}
                           >
@@ -3912,6 +5238,7 @@ const CatechesisPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            aria-pressed={studentsFilter === 'completed'}
                             className={`cate-filter__opt${studentsFilter === 'completed' ? ' is-on' : ''}`}
                             onClick={() => setStudentsFilter('completed')}
                           >
@@ -3919,6 +5246,7 @@ const CatechesisPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            aria-pressed={studentsFilter === 'all'}
                             className={`cate-filter__opt${studentsFilter === 'all' ? ' is-on' : ''}`}
                             onClick={() => setStudentsFilter('all')}
                           >
@@ -3969,8 +5297,14 @@ const CatechesisPage: React.FC = () => {
                                 );
                               }
                               return visibleStudents.map((student) => {
-                              const st = ENROLLMENT_STATUS[student.status] ?? { label: student.status, color: 'gray' };
-                              const badgeClass = STATUS_BADGE[student.status] ?? 'cate-badge--moved';
+                              // Desistência de quem nunca chegou a ser matrícula (pendente/fila) = inscrição cancelada
+                              const applicationCancelled = student.status === 'DROPPED_OUT' && !!student.cancelledBeforeApproval;
+                              const st = applicationCancelled
+                                ? { label: 'Inscrição cancelada', color: 'gray' }
+                                : ENROLLMENT_STATUS[student.status] ?? { label: student.status, color: 'gray' };
+                              const badgeClass = applicationCancelled
+                                ? 'cate-badge--moved'
+                                : STATUS_BADGE[student.status] ?? 'cate-badge--moved';
                               return (
                                 <tr key={student.enrollmentId}>
                                   <td>
@@ -3983,16 +5317,25 @@ const CatechesisPage: React.FC = () => {
                                         🚫📷 sem uso de imagem
                                       </span>
                                     )}
-                                    {!student.guardianConsentAt && CURRENT_ENROLLMENT_STATUSES.includes(student.status) && (
-                                      <button
-                                        type="button"
-                                        className="cate-noimage cate-noconsent"
-                                        title="Sem termo LGPD do responsável registrado — clique para lançar o termo assinado em papel (o responsável também pode aceitar pelo app)"
-                                        onClick={() => handlePaperConsent(student.enrollmentId, student.member.fullName)}
-                                      >
-                                        📝 termo LGPD pendente
-                                      </button>
-                                    )}
+                                    {!student.guardianConsentAt && CURRENT_ENROLLMENT_STATUSES.includes(student.status) &&
+                                      (canManageSelected ? (
+                                        <button
+                                          type="button"
+                                          className="cate-noimage cate-noconsent"
+                                          title="Sem termo LGPD do responsável registrado — clique para lançar o termo assinado em papel (o responsável também pode aceitar pelo app)"
+                                          onClick={() => handlePaperConsent(student.enrollmentId, student.member.fullName)}
+                                        >
+                                          📝 termo LGPD pendente
+                                        </button>
+                                      ) : (
+                                        // Lançar o termo em papel é da coordenação: para o catequista, só o aviso
+                                        <span
+                                          className="cate-noimage cate-noconsent"
+                                          title="Sem termo LGPD do responsável registrado — o responsável aceita pelo app ou a coordenação lança o termo assinado em papel"
+                                        >
+                                          📝 termo LGPD pendente
+                                        </span>
+                                      ))}
                                     {student.contact && (
                                       <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
                                         {student.contact.name ? `Resp.: ${student.contact.name}` : 'Contato próprio'}
@@ -4005,15 +5348,15 @@ const CatechesisPage: React.FC = () => {
                                       {st.label}
                                       {student.status === 'WAITLISTED' && student.waitlistPosition ? ` · nº ${student.waitlistPosition}` : ''}
                                     </span>
-                                    {student.status === 'REJECTED' && student.rejectionReason && (
+                                    {(student.status === 'REJECTED' || student.status === 'DROPPED_OUT') && student.rejectionReason && (
                                       <div style={{ fontSize: '0.74rem', color: '#b91c1c', marginTop: 2 }}>
-                                        {student.rejectionReason}
+                                        Motivo: {student.rejectionReason}
                                       </div>
                                     )}
                                   </td>
                                   <td>
                                     {student.attendanceRate === null ? (
-                                      <span style={{ color: '#94a3b8' }}>—</span>
+                                      <span style={{ color: 'var(--parish-text-muted)' }}>—</span>
                                     ) : (
                                       <span className="cate-freq">
                                         <span className="cate-freq__bar">
@@ -4051,7 +5394,7 @@ const CatechesisPage: React.FC = () => {
                                         {student.pendingDocuments ? (
                                           <span className="cate-doc-pending">📄 {student.pendingDocuments}</span>
                                         ) : student.docsCount === 0 && !student.unbaptized ? (
-                                          <span style={{ color: '#94a3b8' }}>—</span>
+                                          <span style={{ color: 'var(--parish-text-muted)' }}>—</span>
                                         ) : null}
                                         {student.docsCount > 0 && (
                                           <button
@@ -4070,24 +5413,39 @@ const CatechesisPage: React.FC = () => {
                                       {(student.status === 'PENDING_APPROVAL' || student.status === 'WAITLISTED') && (
                                         <>
                                           <button
+                                            type="button"
                                             className="cate-mini cate-mini--ok"
-                                            onClick={() => {
+                                            disabled={approveLock.busy}
+                                            onClick={async () => {
                                               // Aceite da fila é consciente: entra mesmo com a turma
                                               // cheia (+1 vaga acima do limite, auditado)
                                               if (
                                                 student.status === 'WAITLISTED' &&
-                                                !window.confirm(
-                                                  `Aceitar ${student.member.fullName} da fila de espera${student.waitlistPosition ? ` (posição nº ${student.waitlistPosition})` : ''}? Se a turma estiver cheia, entra mesmo assim (+1 vaga acima do limite).`,
-                                                )
+                                                !(await confirmAction({
+                                                  title: `Aceitar ${student.member.fullName} da fila de espera${student.waitlistPosition ? ` (posição nº ${student.waitlistPosition})` : ''}?`,
+                                                  text: 'Se a turma estiver cheia, entra mesmo assim (+1 vaga acima do limite).',
+                                                  confirmLabel: 'Aceitar',
+                                                }))
                                               ) {
                                                 return;
                                               }
                                               void handleApprove(student.enrollmentId);
                                             }}
                                           >
-                                            {student.status === 'WAITLISTED' ? '✓ Aceitar da fila' : '✓ Aprovar'}
+                                            {approvingId === student.enrollmentId
+                                              ? 'Aprovando…'
+                                              : student.status === 'WAITLISTED'
+                                                ? '✓ Aceitar da fila'
+                                                : '✓ Aprovar'}
                                           </button>
-                                          <button className="cate-mini cate-mini--danger" onClick={() => handleReject(student.enrollmentId)}>Recusar</button>
+                                          <button
+                                            type="button"
+                                            className="cate-mini cate-mini--danger"
+                                            disabled={approveLock.busy}
+                                            onClick={() => handleReject(student.enrollmentId, student.member.fullName)}
+                                          >
+                                            Recusar
+                                          </button>
                                           <button
                                             className="cate-mini"
                                             title="Conversa com a família"
@@ -4099,8 +5457,12 @@ const CatechesisPage: React.FC = () => {
                                       )}
                                       {(student.status === 'ACTIVE' || student.status === 'COMPLETED') && (
                                         <>
-                                          <button className="cate-mini" onClick={() => openAssessments(student.enrollmentId, student.member.fullName)}>
-                                            📝 Parecer
+                                          <button
+                                            className="cate-mini"
+                                            disabled={isBusy(`assess:${student.enrollmentId}`)}
+                                            onClick={() => void openAssessments(student.enrollmentId, student.member.fullName)}
+                                          >
+                                            {isBusy(`assess:${student.enrollmentId}`) ? 'Abrindo…' : '📝 Parecer'}
                                           </button>
                                           <button className="cate-mini" onClick={() => handleNotifyFamily(student.enrollmentId, student.member.fullName)}>
                                             ✉ Avisar
@@ -4117,18 +5479,31 @@ const CatechesisPage: React.FC = () => {
                                       {student.status === 'COMPLETED' && (
                                         <button
                                           className="cate-mini"
+                                          disabled={isBusy(`/catechesis/enrollments/${student.enrollmentId}/certificate.pdf`)}
                                           onClick={() => downloadPdf(`/catechesis/enrollments/${student.enrollmentId}/certificate.pdf`, `certificado_${student.member.fullName.replace(/\s+/g, '_').toLowerCase()}.pdf`)}
                                         >
-                                          🎓 Certificado
+                                          {isBusy(`/catechesis/enrollments/${student.enrollmentId}/certificate.pdf`) ? 'Gerando…' : '🎓 Certificado'}
+                                        </button>
+                                      )}
+                                      {student.status === 'COMPLETED' && canManageSelected && (
+                                        <button
+                                          type="button"
+                                          className="cate-mini"
+                                          title="Concluído por engano? Volta a matrícula para ativa"
+                                          disabled={isBusy(`reopen:${student.enrollmentId}`)}
+                                          onClick={() => void handleReopenCompletion(student.enrollmentId, student.member.fullName)}
+                                        >
+                                          {isBusy(`reopen:${student.enrollmentId}`) ? 'Desfazendo…' : '↺ Desfazer conclusão'}
                                         </button>
                                       )}
                                       {student.status === 'ACTIVE' && (
                                         <>
                                           <button
                                             className="cate-mini"
+                                            disabled={isBusy(`/catechesis/enrollments/${student.enrollmentId}/declaration.pdf`)}
                                             onClick={() => downloadPdf(`/catechesis/enrollments/${student.enrollmentId}/declaration.pdf`, `declaracao_${student.member.fullName.replace(/\s+/g, '_').toLowerCase()}.pdf`)}
                                           >
-                                            📄 Declaração
+                                            {isBusy(`/catechesis/enrollments/${student.enrollmentId}/declaration.pdf`) ? 'Gerando…' : '📄 Declaração'}
                                           </button>
                                           {canManageSelected && (
                                           <button
@@ -4141,6 +5516,7 @@ const CatechesisPage: React.FC = () => {
                                           {canManageSelected && (
                                           <select
                                             className="cate-select"
+                                            aria-label={`Transferir ${student.member.fullName} para outra turma`}
                                             // Controlado em "": o valor não fica preso após erro e a
                                             // mesma opção pode ser escolhida de novo
                                             value=""
@@ -4172,6 +5548,19 @@ const CatechesisPage: React.FC = () => {
                                           )}
                                         </>
                                       )}
+                                      {canManageSelected &&
+                                        (student.status === 'ACTIVE' ||
+                                          student.status === 'PENDING_APPROVAL' ||
+                                          student.status === 'WAITLISTED') && (
+                                          <button
+                                            type="button"
+                                            className="cate-mini cate-mini--danger"
+                                            title="Registrar que o catequizando saiu da turma"
+                                            onClick={() => handleDropOut(student.enrollmentId, student.member.fullName, student.status)}
+                                          >
+                                            Desistência
+                                          </button>
+                                        )}
                                     </div>
                                   </td>
                                 </tr>
@@ -4191,22 +5580,29 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showStageModal && (
-        <div className="module-modal-overlay" onClick={() => setShowStageModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Nova Etapa de Catequese</h2>
+        <div className="module-modal-overlay" {...stageDialog.overlayProps}>
+          <div className="module-modal" {...stageDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void stageDialog.requestClose()} />
+            <h2 {...stageDialog.titleProps}>{editingStageId ? 'Editar etapa' : 'Nova Etapa de Catequese'}</h2>
             <form onSubmit={handleCreateStage}>
+              {editingStageId && editingStageHasClasses && (
+                <p className="cate-modal-note">
+                  Esta etapa já tem turmas. Mudar o sacramento vale para as próximas conclusões — quem já concluiu
+                  continua com o que foi registrado.
+                </p>
+              )}
               <div className="form-group">
-                <label>Nome *</label>
-                <input type="text" required value={stageForm.name} onChange={(e) => setStageForm({ ...stageForm, name: e.target.value })} />
+                <label htmlFor="etapa-nome">Nome *</label>
+                <input id="etapa-nome" type="text" required value={stageForm.name} onChange={(e) => setStageForm({ ...stageForm, name: e.target.value })} />
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Ordem</label>
-                  <input type="number" value={stageForm.ordering} onChange={(e) => setStageForm({ ...stageForm, ordering: Number(e.target.value) })} />
+                  <label htmlFor="etapa-ordem">Ordem</label>
+                  <input id="etapa-ordem" type="number" value={stageForm.ordering} onChange={(e) => setStageForm({ ...stageForm, ordering: Number(e.target.value) })} />
                 </div>
                 <div className="form-group">
-                  <label>Sacramento gerado</label>
-                  <select value={stageForm.sacramentType} onChange={(e) => setStageForm({ ...stageForm, sacramentType: e.target.value })}>
+                  <label htmlFor="etapa-sacramento">Sacramento gerado</label>
+                  <select id="etapa-sacramento" value={stageForm.sacramentType} onChange={(e) => setStageForm({ ...stageForm, sacramentType: e.target.value })}>
                     <option value="">Nenhum</option>
                     {Object.entries(SACRAMENT_LABELS).map(([value, label]) => (
                       <option key={value} value={value}>{label}</option>
@@ -4215,13 +5611,15 @@ const CatechesisPage: React.FC = () => {
                 </div>
               </div>
               <div className="form-group">
-                <label>Cor do tempo (cards e listas)</label>
-                <span className="cate-color-picker">
+                <span id="etapa-cor-rotulo" className="cate-field-label">Cor do tempo (cards e listas)</span>
+                <span className="cate-color-picker" role="group" aria-labelledby="etapa-cor-rotulo">
                   {STAGE_COLORS.map((color) => (
                     <button
                       key={color}
                       type="button"
-                      title={color}
+                      title={STAGE_COLOR_NAMES[color] ?? color}
+                      aria-label={`Cor ${STAGE_COLOR_NAMES[color] ?? color}`}
+                      aria-pressed={stageForm.color === color}
                       className={`cate-color-swatch${stageForm.color === color ? ' is-on' : ''}`}
                       style={{ background: color }}
                       onClick={() => setStageForm({ ...stageForm, color })}
@@ -4230,6 +5628,8 @@ const CatechesisPage: React.FC = () => {
                   <button
                     type="button"
                     title="Sem cor"
+                    aria-label="Sem cor"
+                    aria-pressed={!stageForm.color}
                     className={`cate-color-swatch cate-color-swatch--none${!stageForm.color ? ' is-on' : ''}`}
                     onClick={() => setStageForm({ ...stageForm, color: '' })}
                   >
@@ -4238,12 +5638,14 @@ const CatechesisPage: React.FC = () => {
                 </span>
               </div>
               <div className="form-group">
-                <label>Descrição</label>
-                <textarea rows={3} value={stageForm.description} onChange={(e) => setStageForm({ ...stageForm, description: e.target.value })} />
+                <label htmlFor="etapa-descricao">Descrição</label>
+                <textarea id="etapa-descricao" rows={3} value={stageForm.description} onChange={(e) => setStageForm({ ...stageForm, description: e.target.value })} />
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowStageModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Criar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void stageDialog.requestClose()}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={stageLock.busy} busyLabel={editingStageId ? 'Salvando…' : 'Criando…'}>
+                  {editingStageId ? 'Salvar' : 'Criar'}
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -4251,59 +5653,100 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showClassModal && (
-        <div className="module-modal-overlay" onClick={() => setShowClassModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Nova Turma</h2>
+        <div className="module-modal-overlay" {...classDialog.overlayProps}>
+          <div className="module-modal" {...classDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void classDialog.requestClose()} />
+            <h2 {...classDialog.titleProps}>Nova Turma</h2>
+            {stages.length === 0 && (
+              <p className="cate-modal-note">
+                {canManageStages
+                  ? 'A turma precisa de uma etapa. Cadastre primeiro as etapas da catequese (ex.: Pré-Eucaristia, Eucaristia, Crisma) na aba Etapas.'
+                  : 'A turma precisa de uma etapa, e a paróquia ainda não tem nenhuma. Peça à secretaria ou ao pároco para cadastrar as etapas da catequese.'}
+                {canManageStages && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="ui-link-button"
+                      onClick={() => {
+                        setShowClassModal(false);
+                        setTab('stages');
+                      }}
+                    >
+                      Ir para Etapas
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
             <form onSubmit={handleCreateClass}>
               <div className="form-group">
-                <label>Nome da turma *</label>
-                <input type="text" required value={classForm.name} onChange={(e) => setClassForm({ ...classForm, name: e.target.value })} />
+                <label htmlFor="turma-nome">Nome da turma *</label>
+                <input id="turma-nome" type="text" required value={classForm.name} onChange={(e) => setClassForm({ ...classForm, name: e.target.value })} />
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Ano *</label>
-                  <input type="number" required value={classForm.year} onChange={(e) => setClassForm({ ...classForm, year: Number(e.target.value) })} />
+                  <label htmlFor="turma-ano">Ano *</label>
+                  <input id="turma-ano" type="number" required value={classForm.year} onChange={(e) => setClassForm({ ...classForm, year: Number(e.target.value) })} />
                 </div>
                 <div className="form-group">
-                  <label>Etapa *</label>
-                  <select required value={classForm.stageId} onChange={(e) => setClassForm({ ...classForm, stageId: e.target.value })}>
+                  <label htmlFor="turma-etapa">Etapa *</label>
+                  <select id="turma-etapa" required value={classForm.stageId} onChange={(e) => setClassForm({ ...classForm, stageId: e.target.value })}>
                     <option value="">Selecione</option>
                     {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                   </select>
                 </div>
               </div>
-              <div className="form-group">
-                <label>Comunidade *</label>
-                <select required value={classForm.communityId} onChange={(e) => setClassForm({ ...classForm, communityId: e.target.value })}>
-                  <option value="">Selecione</option>
-                  {coordCommunities.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-              </div>
+              {wideCommunityScope ? (
+                <div className="form-group">
+                  <label className="cate-field-label" htmlFor="turma-comunidade-busca">Comunidade *</label>
+                  <CommunitySearchSelect
+                    id="turma-comunidade-busca"
+                    value={classForm.communityId}
+                    placeholder="Escolha a comunidade"
+                    searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                    onChange={(id) => setClassForm({ ...classForm, communityId: id, room: '' })}
+                  />
+                </div>
+              ) : (
+                <div className="form-group">
+                  <label htmlFor="turma-comunidade">Comunidade *</label>
+                  <select id="turma-comunidade" required value={classForm.communityId} onChange={(e) => setClassForm({ ...classForm, communityId: e.target.value })}>
+                    <option value="">Selecione</option>
+                    {coordCommunities.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                  {communitiesFailed && (
+                    <ErrorState compact message="Não foi possível carregar as comunidades." onRetry={() => void loadCommunities()} />
+                  )}
+                </div>
+              )}
               <div className="form-row">
                 <div className="form-group">
-                  <label>Dia da semana</label>
-                  <select value={classForm.weekday} onChange={(e) => setClassForm({ ...classForm, weekday: e.target.value })}>
+                  <label htmlFor="turma-dia">Dia da semana</label>
+                  <select id="turma-dia" value={classForm.weekday} onChange={(e) => setClassForm({ ...classForm, weekday: e.target.value })}>
                     <option value="">A definir</option>
                     {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Horário</label>
-                  <TimeInput value={classForm.time} onChange={(value) => setClassForm({ ...classForm, time: value })} />
+                  <label htmlFor="turma-horario">Horário</label>
+                  <TimeInput id="turma-horario" value={classForm.time} onChange={(value) => setClassForm({ ...classForm, time: value })} />
                 </div>
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Sala/local</label>
+                  <label className="cate-field-label" htmlFor="turma-sala">Sala/local</label>
                   <RoomSelect
+                    id="turma-sala"
                     communityId={classForm.communityId || undefined}
                     value={classForm.room}
                     onChange={(room) => setClassForm({ ...classForm, room })}
                   />
                 </div>
                 <div className="form-group">
-                  <label>Vagas (inscrição online)</label>
+                  <label htmlFor="turma-vagas">Vagas (inscrição online)</label>
                   <input
+                    id="turma-vagas"
                     type="number"
                     min={1}
                     placeholder="Sem limite"
@@ -4312,9 +5755,11 @@ const CatechesisPage: React.FC = () => {
                   />
                 </div>
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowClassModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Criar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void classDialog.requestClose()}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={classLock.busy} busyLabel="Criando…" disabled={stages.length === 0}>
+                  Criar
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -4322,9 +5767,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showEnrollModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowEnrollModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Matricular em {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...enrollDialog.overlayProps}>
+          <div className="module-modal" {...enrollDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void enrollDialog.requestClose()} />
+            <h2 {...enrollDialog.titleProps}>Matricular em {selectedClass.name}</h2>
             {selectedClass.capacity != null && (
               <p className={`cate-seats-note ${selectedClass.isFull ? 'is-full' : ''}`}>
                 {selectedClass.isFull
@@ -4334,11 +5780,16 @@ const CatechesisPage: React.FC = () => {
             )}
             <form onSubmit={handleEnroll}>
               <div className="form-group">
-                <label>Catequizando (membro) *</label>
-                <select required value={enrollForm.memberId} onChange={(e) => setEnrollForm({ ...enrollForm, memberId: e.target.value })}>
-                  <option value="">Selecione</option>
-                  {members.map((m) => <option key={m.id} value={m.id}>{m.fullName}</option>)}
-                </select>
+                <label className="cate-field-label" htmlFor="matricula-catequizando">Catequizando (membro) *</label>
+                <MemberPickerSelect
+                  id="matricula-catequizando"
+                  serverSearch
+                  localOptions={[]}
+                  value={enrollForm.memberId}
+                  onChange={(memberId) => setEnrollForm({ ...enrollForm, memberId })}
+                  placeholder="Busque o catequizando pelo nome"
+                  showBirthAndGuardian
+                />
               </div>
               <label className="form-check">
                 <input
@@ -4368,11 +5819,16 @@ const CatechesisPage: React.FC = () => {
                   Matricular mesmo assim, acima do limite de vagas
                 </label>
               )}
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowEnrollModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit" disabled={!!selectedClass.isFull && !enrollForm.overrideCapacity}>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void enrollDialog.requestClose()}>Cancelar</button>
+                <SubmitButton
+                  className="btn-submit"
+                  busy={enrollLock.busy}
+                  busyLabel="Matriculando…"
+                  disabled={!!selectedClass.isFull && !enrollForm.overrideCapacity}
+                >
                   Matricular
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -4380,25 +5836,27 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showEditClassModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowEditClassModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Editar {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...editClassDialog.overlayProps}>
+          <div className="module-modal" {...editClassDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void editClassDialog.requestClose()} />
+            <h2 {...editClassDialog.titleProps}>Editar {selectedClass.name}</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               Etapa e comunidade não mudam aqui (para trocar a etapa, use transferência/renovação).
             </p>
             <form onSubmit={handleUpdateClass}>
               <div className="form-group">
-                <label>Nome da turma *</label>
-                <input type="text" required value={editClassForm.name} onChange={(e) => setEditClassForm({ ...editClassForm, name: e.target.value })} />
+                <label htmlFor="editar-turma-nome">Nome da turma *</label>
+                <input id="editar-turma-nome" type="text" required value={editClassForm.name} onChange={(e) => setEditClassForm({ ...editClassForm, name: e.target.value })} />
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Ano *</label>
-                  <input type="number" required value={editClassForm.year} onChange={(e) => setEditClassForm({ ...editClassForm, year: Number(e.target.value) })} />
+                  <label htmlFor="editar-turma-ano">Ano *</label>
+                  <input id="editar-turma-ano" type="number" required value={editClassForm.year} onChange={(e) => setEditClassForm({ ...editClassForm, year: Number(e.target.value) })} />
                 </div>
                 <div className="form-group">
-                  <label>Vagas</label>
+                  <label htmlFor="editar-turma-vagas">Vagas</label>
                   <input
+                    id="editar-turma-vagas"
                     type="number"
                     min={1}
                     placeholder="Sem limite"
@@ -4409,20 +5867,21 @@ const CatechesisPage: React.FC = () => {
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Dia da semana</label>
-                  <select value={editClassForm.weekday} onChange={(e) => setEditClassForm({ ...editClassForm, weekday: e.target.value })}>
+                  <label htmlFor="editar-turma-dia">Dia da semana</label>
+                  <select id="editar-turma-dia" value={editClassForm.weekday} onChange={(e) => setEditClassForm({ ...editClassForm, weekday: e.target.value })}>
                     <option value="">A definir</option>
                     {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Horário</label>
-                  <TimeInput value={editClassForm.time} onChange={(value) => setEditClassForm({ ...editClassForm, time: value })} />
+                  <label htmlFor="editar-turma-horario">Horário</label>
+                  <TimeInput id="editar-turma-horario" value={editClassForm.time} onChange={(value) => setEditClassForm({ ...editClassForm, time: value })} />
                 </div>
               </div>
               <div className="form-group">
-                <label>Sala/local</label>
+                <label className="cate-field-label" htmlFor="editar-turma-sala">Sala/local</label>
                 <RoomSelect
+                  id="editar-turma-sala"
                   communityId={selectedClass.communityId}
                   value={editClassForm.room}
                   onChange={(room) => setEditClassForm({ ...editClassForm, room })}
@@ -4444,23 +5903,26 @@ const CatechesisPage: React.FC = () => {
                 </label>
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Abrem em (opcional)</label>
+                    <label htmlFor="editar-turma-abertura">Abrem em (opcional)</label>
                     <DateInput
+                      id="editar-turma-abertura"
                       value={editClassForm.enrollmentOpensAt}
                       onChange={(value) => setEditClassForm({ ...editClassForm, enrollmentOpensAt: value })}
                     />
                   </div>
                   <div className="form-group">
-                    <label>Encerram em (opcional)</label>
+                    <label htmlFor="editar-turma-encerramento">Encerram em (opcional)</label>
                     <DateInput
+                      id="editar-turma-encerramento"
                       value={editClassForm.enrollmentClosesAt}
                       onChange={(value) => setEditClassForm({ ...editClassForm, enrollmentClosesAt: value })}
                     />
                   </div>
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label>Quando a turma estiver cheia</label>
+                  <label htmlFor="editar-turma-lotada">Quando a turma estiver cheia</label>
                   <select
+                    id="editar-turma-lotada"
                     value={editClassForm.fullBehavior}
                     onChange={(e) => setEditClassForm({ ...editClassForm, fullBehavior: e.target.value as 'WAITLIST' | 'BLOCK' })}
                   >
@@ -4470,8 +5932,8 @@ const CatechesisPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowEditClassModal(false)}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void editClassDialog.requestClose()}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={savingClass}>{savingClass ? 'Salvando…' : 'Salvar'}</button>
               </div>
             </form>
@@ -4480,33 +5942,36 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showWindowModal && (
-        <div className="module-modal-overlay" onClick={() => !savingWindow && setShowWindowModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Janela de inscrições em lote</h2>
+        <div className="module-modal-overlay" {...windowDialog.overlayProps}>
+          <div className="module-modal" {...windowDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void windowDialog.requestClose()} />
+            <h2 {...windowDialog.titleProps}>Janela de inscrições em lote</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.9rem' }}>
               Aplica de uma vez a todas as turmas ativas do recorte. Campos deixados em branco ou em “não alterar” não mexem no
               que cada turma já tem.
             </p>
             <form onSubmit={submitWindow}>
               <div className="form-row">
-                {coordCommunities.length > 1 && (
+                {windowCommunities.length > 1 && (
                   <div className="form-group">
-                    <label>Comunidade</label>
+                    <label htmlFor="janela-comunidade">Comunidade</label>
                     <select
+                      id="janela-comunidade"
                       value={windowForm.communityId}
                       onChange={(e) => setWindowForm({ ...windowForm, communityId: e.target.value })}
                       required
                     >
                       <option value="">Selecione</option>
-                      {coordCommunities.map((c) => (
+                      {windowCommunities.map((c) => (
                         <option key={c.id} value={c.id}>{c.name}</option>
                       ))}
                     </select>
                   </div>
                 )}
                 <div className="form-group">
-                  <label>Ano das turmas</label>
+                  <label htmlFor="janela-ano">Ano das turmas</label>
                   <select
+                    id="janela-ano"
                     value={windowForm.year}
                     onChange={(e) => setWindowForm({ ...windowForm, year: Number(e.target.value) })}
                   >
@@ -4519,8 +5984,8 @@ const CatechesisPage: React.FC = () => {
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Etapa</label>
-                  <select value={windowForm.stageId} onChange={(e) => setWindowForm({ ...windowForm, stageId: e.target.value })}>
+                  <label htmlFor="janela-etapa">Etapa</label>
+                  <select id="janela-etapa" value={windowForm.stageId} onChange={(e) => setWindowForm({ ...windowForm, stageId: e.target.value })}>
                     <option value="">Todas as etapas</option>
                     {stages.map((s) => (
                       <option key={s.id} value={s.id}>{s.name}</option>
@@ -4552,8 +6017,9 @@ const CatechesisPage: React.FC = () => {
                 <strong style={{ fontSize: '0.85rem' }}>Inscrições online</strong>
                 <div className="form-row" style={{ marginTop: 6 }}>
                   <div className="form-group">
-                    <label>Situação</label>
+                    <label htmlFor="janela-situacao">Situação</label>
                     <select
+                      id="janela-situacao"
                       value={windowForm.open}
                       onChange={(e) => setWindowForm({ ...windowForm, open: e.target.value as 'keep' | 'open' | 'closed' })}
                     >
@@ -4563,17 +6029,18 @@ const CatechesisPage: React.FC = () => {
                     </select>
                   </div>
                   <div className="form-group">
-                    <label>Abrem em</label>
-                    <DateInput value={windowForm.opensAt} onChange={(value) => setWindowForm({ ...windowForm, opensAt: value })} />
+                    <label htmlFor="janela-abertura">Abrem em</label>
+                    <DateInput id="janela-abertura" value={windowForm.opensAt} onChange={(value) => setWindowForm({ ...windowForm, opensAt: value })} />
                   </div>
                   <div className="form-group">
-                    <label>Encerram em</label>
-                    <DateInput value={windowForm.closesAt} onChange={(value) => setWindowForm({ ...windowForm, closesAt: value })} />
+                    <label htmlFor="janela-encerramento">Encerram em</label>
+                    <DateInput id="janela-encerramento" value={windowForm.closesAt} onChange={(value) => setWindowForm({ ...windowForm, closesAt: value })} />
                   </div>
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label>Quando a turma estiver cheia</label>
+                  <label htmlFor="janela-lotada">Quando a turma estiver cheia</label>
                   <select
+                    id="janela-lotada"
                     value={windowForm.fullBehavior}
                     onChange={(e) => setWindowForm({ ...windowForm, fullBehavior: e.target.value as '' | 'WAITLIST' | 'BLOCK' })}
                   >
@@ -4588,8 +6055,9 @@ const CatechesisPage: React.FC = () => {
                 <strong style={{ fontSize: '0.85rem' }}>Vagas por turma</strong>
                 <div className="form-row" style={{ marginTop: 6 }}>
                   <div className="form-group">
-                    <label>Como definir</label>
+                    <label htmlFor="janela-vagas-modo">Como definir</label>
                     <select
+                      id="janela-vagas-modo"
                       value={windowForm.capacityMode}
                       onChange={(e) => setWindowForm({ ...windowForm, capacityMode: e.target.value as 'keep' | 'fixed' | 'current' })}
                     >
@@ -4600,8 +6068,9 @@ const CatechesisPage: React.FC = () => {
                   </div>
                   {windowForm.capacityMode === 'fixed' && (
                     <div className="form-group">
-                      <label>Limite de vagas</label>
+                      <label htmlFor="janela-vagas">Limite de vagas</label>
                       <input
+                        id="janela-vagas"
                         type="number"
                         min={1}
                         placeholder="Ex.: 20"
@@ -4636,8 +6105,8 @@ const CatechesisPage: React.FC = () => {
                 editável)
               </label>
 
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowWindowModal(false)} disabled={savingWindow}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void windowDialog.requestClose()} disabled={savingWindow}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={savingWindow || !windowForm.communityId}>
                   {savingWindow
                     ? 'Aplicando…'
@@ -4654,15 +6123,16 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showCatechistModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowCatechistModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Adicionar catequista</h2>
+        <div className="module-modal-overlay" {...catechistDialog.overlayProps}>
+          <div className="module-modal" {...catechistDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void catechistDialog.requestClose()} />
+            <h2 {...catechistDialog.titleProps}>Adicionar catequista</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               Só aparecem membros vinculados à pastoral da Catequese desta comunidade.
             </p>
             <form onSubmit={handleAddCatechist}>
               <div className="form-group">
-                <label>Membro *</label>
+                <label htmlFor="catequista-membro">Membro *</label>
                 {eligibleCatechists === null ? (
                   <p style={{ color: '#64748b', fontSize: '0.9rem' }}>Carregando membros da pastoral...</p>
                 ) : eligibleCatechists.length === 0 ? (
@@ -4670,21 +6140,26 @@ const CatechesisPage: React.FC = () => {
                     Nenhum membro disponível — vincule os catequistas à pastoral da Catequese na aba Pastorais.
                   </p>
                 ) : (
-                  <select required value={catechistForm.memberId} onChange={(e) => setCatechistForm({ ...catechistForm, memberId: e.target.value })}>
+                  <select id="catequista-membro" required value={catechistForm.memberId} onChange={(e) => setCatechistForm({ ...catechistForm, memberId: e.target.value })}>
                     <option value="">Selecione</option>
                     {eligibleCatechists.map((m) => <option key={m.id} value={m.id}>{m.fullName}</option>)}
                   </select>
                 )}
               </div>
               <div className="form-group">
-                <label>Função</label>
-                <input type="text" value={catechistForm.role} onChange={(e) => setCatechistForm({ ...catechistForm, role: e.target.value })} />
+                <label htmlFor="catequista-funcao">Função</label>
+                <input id="catequista-funcao" type="text" value={catechistForm.role} onChange={(e) => setCatechistForm({ ...catechistForm, role: e.target.value })} />
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowCatechistModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit" disabled={!eligibleCatechists || eligibleCatechists.length === 0}>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void catechistDialog.requestClose()}>Cancelar</button>
+                <SubmitButton
+                  className="btn-submit"
+                  busy={catechistLock.busy}
+                  busyLabel="Adicionando…"
+                  disabled={!eligibleCatechists || eligibleCatechists.length === 0}
+                >
                   Adicionar
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -4692,21 +6167,24 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showSessionModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowSessionModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Novo encontro</h2>
+        <div className="module-modal-overlay" {...sessionDialog.overlayProps}>
+          <div className="module-modal" {...sessionDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void sessionDialog.requestClose()} />
+            <h2 {...sessionDialog.titleProps}>Novo encontro</h2>
             <form onSubmit={handleCreateSession}>
               <div className="form-group">
-                <label>Data *</label>
-                <DateInput required value={sessionForm.date} onChange={(value) => setSessionForm({ ...sessionForm, date: value })} />
+                <label htmlFor="encontro-data">Data *</label>
+                <DateInput id="encontro-data" required value={sessionForm.date} onChange={(value) => setSessionForm({ ...sessionForm, date: value })} />
               </div>
               <div className="form-group">
-                <label>Tema</label>
-                <input type="text" value={sessionForm.topic} onChange={(e) => setSessionForm({ ...sessionForm, topic: e.target.value })} />
+                <label htmlFor="encontro-tema">Tema</label>
+                <input id="encontro-tema" type="text" value={sessionForm.topic} onChange={(e) => setSessionForm({ ...sessionForm, topic: e.target.value })} />
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowSessionModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Registrar e abrir chamada</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void sessionDialog.requestClose()}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={sessionLock.busy} busyLabel="Registrando…">
+                  {sessionForm.date > brasiliaDay(new Date().toISOString()) ? 'Agendar encontro' : 'Registrar e abrir chamada'}
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -4714,10 +6192,11 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {docTarget && (
-        <div className="module-modal-overlay" onClick={() => setDocTarget(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 680 }}>
+        <div className="module-modal-overlay" {...docDialog.overlayProps}>
+          <div className="module-modal" {...docDialog.dialogProps} style={{ maxWidth: 680 }}>
+            <ModalCloseButton onClick={() => void docDialog.requestClose()} />
             <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              Documentos · {docTarget.fullName}
+              <span {...docDialog.titleProps}>Documentos · {docTarget.fullName}</span>
               <button
                 type="button"
                 className="cate-mini"
@@ -4733,9 +6212,9 @@ const CatechesisPage: React.FC = () => {
             </h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               Documento <strong>aceito fica armazenado</strong> no prontuário da matrícula (e some junto dela);
-              documento <strong>recusado é apagado</strong> na hora. A <strong>conferência automática 🤖</strong> envia
-              o arquivo para leitura por IA de provedor externo (Anthropic — que não o retém) e compara nome e
-              nascimento com o cadastro; a decisão final é <strong>sempre da equipe</strong> — trate o resultado
+              documento <strong>recusado é apagado</strong> na hora. A <strong>conferência automática 🤖</strong>, quando
+              ligada na paróquia e autorizada pela família, envia o arquivo para leitura por IA de provedor externo (Anthropic, nos EUA), usada só
+              para esta conferência e conforme os termos do provedor, e compara nome e nascimento com o cadastro; a decisão final é <strong>sempre da equipe</strong> — trate o resultado
               como sugestão.
             </p>
             <input
@@ -4849,10 +6328,10 @@ const CatechesisPage: React.FC = () => {
                       <span style={{ fontSize: '0.78rem', color: '#64748b' }}>🤖 {doc.autoCheckNotes}</span>
                     )}
                     {doc.autoCheckStatus === 'SKIPPED' && (
-                      <span style={{ fontSize: '0.78rem', color: '#94a3b8' }} title={doc.autoCheckNotes ?? undefined}>🤖 sem conferência automática</span>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--parish-text-muted)' }} title={doc.autoCheckNotes ?? undefined}>🤖 sem conferência automática</span>
                     )}
                     {!doc.autoCheckStatus && (
-                      <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>🤖 conferindo automaticamente… (↻ para atualizar)</span>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--parish-text-muted)' }}>🤖 conferindo automaticamente… (↻ para atualizar)</span>
                     )}
                   </div>
                 )}
@@ -4899,17 +6378,18 @@ const CatechesisPage: React.FC = () => {
                 </div>
               </div>
             ))}
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setDocTarget(null)}>Fechar</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void docDialog.requestClose()}>Fechar</button>
             </div>
           </div>
         </div>
       )}
 
       {showDocReqModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowDocReqModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
-            <h2>📎 Documentos da inscrição · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...docReqDialog.overlayProps}>
+          <div className="module-modal" {...docReqDialog.dialogProps} style={{ maxWidth: 640 }}>
+            <ModalCloseButton onClick={() => void docReqDialog.requestClose()} />
+            <h2 {...docReqDialog.titleProps}>📎 Documentos da inscrição · {selectedClass.name}</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               O que a turma pede na matrícula. <strong>Obrigatório</strong> = precisa ser resolvido;{' '}
               <strong>“não tenho”</strong> = a família pode declarar que o catequizando não tem o documento;{' '}
@@ -4924,6 +6404,7 @@ const CatechesisPage: React.FC = () => {
                       required
                       maxLength={80}
                       placeholder="Nome do documento"
+                      aria-label={`Nome do documento ${index + 1}`}
                       value={item.kind}
                       style={{ flex: '1 1 180px', minWidth: 140 }}
                       onChange={(e) => setDocReqItems(docReqItems.map((it, i) => (i === index ? { ...it, kind: e.target.value } : it)))}
@@ -4976,12 +6457,12 @@ const CatechesisPage: React.FC = () => {
               >
                 + Adicionar documento
               </button>
-              <p style={{ fontSize: '0.78rem', color: '#94a3b8', margin: '8px 0 0' }}>
+              <p style={{ fontSize: '0.78rem', color: 'var(--parish-text-muted)', margin: '8px 0 0' }}>
                 Padrão sugerido: Certidão de nascimento (obrigatório) · CPF (aceita “não tenho”) · Certidão de
                 Batismo (aceita “não tenho” e outra denominação).
               </p>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowDocReqModal(false)}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void docReqDialog.requestClose()}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={savingDocReq || loadingDocReq || docReqItems.length === 0}>
                   {loadingDocReq ? 'Carregando…' : savingDocReq ? 'Salvando…' : 'Salvar documentos'}
                 </button>
@@ -4992,9 +6473,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showBatchAssessment && selectedClass && report && (
-        <div className="module-modal-overlay" onClick={() => setShowBatchAssessment(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
-            <h2>Parecer em lote · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...batchAssessmentDialog.overlayProps}>
+          <div className="module-modal" {...batchAssessmentDialog.dialogProps} style={{ maxWidth: 640 }}>
+            <ModalCloseButton onClick={() => void batchAssessmentDialog.requestClose()} />
+            <h2 {...batchAssessmentDialog.titleProps}>Parecer em lote · {selectedClass.name}</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               O mesmo período, conceito e texto valem para todos os selecionados. Quem já tem parecer
               neste período terá o texto <strong>substituído</strong>. Cada família recebe o aviso do
@@ -5020,8 +6502,9 @@ const CatechesisPage: React.FC = () => {
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Período *</label>
+                  <label htmlFor="parecer-lote-periodo">Período *</label>
                   <input
+                    id="parecer-lote-periodo"
                     type="text"
                     required
                     placeholder="1º semestre 2026"
@@ -5030,8 +6513,8 @@ const CatechesisPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Conceito</label>
-                  <select value={batchForm.rating} onChange={(e) => setBatchForm({ ...batchForm, rating: e.target.value })}>
+                  <label htmlFor="parecer-lote-conceito">Conceito</label>
+                  <select id="parecer-lote-conceito" value={batchForm.rating} onChange={(e) => setBatchForm({ ...batchForm, rating: e.target.value })}>
                     <option value="">Sem conceito</option>
                     {Object.entries(RATING_LABELS).map(([value, label]) => (
                       <option key={value} value={value}>{label}</option>
@@ -5040,8 +6523,9 @@ const CatechesisPage: React.FC = () => {
                 </div>
               </div>
               <div className="form-group">
-                <label>Parecer * (o mesmo texto para todos — as famílias veem no app)</label>
+                <label htmlFor="parecer-lote-texto">Parecer * (o mesmo texto para todos — as famílias veem no app)</label>
                 <textarea
+                  id="parecer-lote-texto"
                   rows={4}
                   required
                   maxLength={2000}
@@ -5049,8 +6533,8 @@ const CatechesisPage: React.FC = () => {
                   onChange={(e) => setBatchForm({ ...batchForm, notes: e.target.value })}
                 />
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowBatchAssessment(false)}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void batchAssessmentDialog.requestClose()}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={savingBatch}>
                   {savingBatch
                     ? 'Salvando...'
@@ -5063,9 +6547,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {assessmentTarget && (
-        <div className="module-modal-overlay" onClick={() => setAssessmentTarget(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Pareceres · {assessmentTarget.fullName}</h2>
+        <div className="module-modal-overlay" {...assessmentDialog.overlayProps}>
+          <div className="module-modal" {...assessmentDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void assessmentDialog.requestClose()} />
+            <h2 {...assessmentDialog.titleProps}>Pareceres · {assessmentTarget.fullName}</h2>
             {assessments.length === 0 && <p style={{ color: '#666' }}>Nenhum parecer registrado ainda.</p>}
             {assessments.map((assessment) => (
               <div key={assessment.id} style={{ borderLeft: '3px solid #0a5cab', padding: '0.4rem 0.8rem', marginBottom: '0.6rem' }}>
@@ -5077,8 +6562,9 @@ const CatechesisPage: React.FC = () => {
             <form onSubmit={handleSaveAssessment}>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Período *</label>
+                  <label htmlFor="parecer-periodo">Período *</label>
                   <input
+                    id="parecer-periodo"
                     type="text"
                     required
                     placeholder="1º semestre 2026"
@@ -5087,8 +6573,8 @@ const CatechesisPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Conceito</label>
-                  <select value={assessmentForm.rating} onChange={(e) => setAssessmentForm({ ...assessmentForm, rating: e.target.value })}>
+                  <label htmlFor="parecer-conceito">Conceito</label>
+                  <select id="parecer-conceito" value={assessmentForm.rating} onChange={(e) => setAssessmentForm({ ...assessmentForm, rating: e.target.value })}>
                     <option value="">Sem conceito</option>
                     {Object.entries(RATING_LABELS).map(([value, label]) => (
                       <option key={value} value={value}>{label}</option>
@@ -5097,8 +6583,9 @@ const CatechesisPage: React.FC = () => {
                 </div>
               </div>
               <div className="form-group">
-                <label>Parecer do catequista * (a família vê no app)</label>
+                <label htmlFor="parecer-texto">Parecer do catequista * (a família vê no app)</label>
                 <textarea
+                  id="parecer-texto"
                   rows={4}
                   required
                   maxLength={2000}
@@ -5106,8 +6593,8 @@ const CatechesisPage: React.FC = () => {
                   onChange={(e) => setAssessmentForm({ ...assessmentForm, notes: e.target.value })}
                 />
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setAssessmentTarget(null)}>Fechar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void assessmentDialog.requestClose()}>Fechar</button>
                 <button type="submit" className="btn-submit" disabled={savingAssessment}>
                   {savingAssessment ? 'Salvando...' : 'Salvar parecer'}
                 </button>
@@ -5118,14 +6605,16 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showFees && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowFees(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 720 }}>
-            <h2>Taxas de material · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...feesDialog.overlayProps}>
+          <div className="module-modal" {...feesDialog.dialogProps} style={{ maxWidth: 720 }}>
+            <ModalCloseButton onClick={() => void feesDialog.requestClose()} />
+            <h2 {...feesDialog.titleProps}>Taxas de material · {selectedClass.name}</h2>
             <form onSubmit={handleCreateFee}>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Descrição *</label>
+                  <label htmlFor="taxa-descricao">Descrição *</label>
                   <input
+                    id="taxa-descricao"
                     type="text"
                     required
                     placeholder="Material 2026"
@@ -5134,8 +6623,9 @@ const CatechesisPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Valor (R$) *</label>
+                  <label htmlFor="taxa-valor">Valor (R$) *</label>
                   <input
+                    id="taxa-valor"
                     type="number"
                     min={1}
                     step="0.01"
@@ -5145,13 +6635,30 @@ const CatechesisPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Vencimento</label>
-                  <DateInput value={feeForm.dueDate} onChange={(value) => setFeeForm({ ...feeForm, dueDate: value })} />
+                  <label htmlFor="taxa-vencimento">Vencimento</label>
+                  <DateInput id="taxa-vencimento" value={feeForm.dueDate} onChange={(value) => setFeeForm({ ...feeForm, dueDate: value })} />
                 </div>
               </div>
-              <button type="submit" className="btn-small success">+ Criar taxa (avisa as famílias)</button>
+              {editingFeeId ? (
+                <div className="cate-fee-edit-actions">
+                  <SubmitButton className="btn-small success" busy={feeLock.busy}>
+                    Salvar correção (avisa as famílias)
+                  </SubmitButton>
+                  <button type="button" className="btn-small" disabled={feeLock.busy} onClick={cancelFeeEdit}>
+                    Cancelar correção
+                  </button>
+                </div>
+              ) : (
+                <SubmitButton className="btn-small success" busy={feeLock.busy} busyLabel="Criando…">
+                  + Criar taxa (avisa as famílias)
+                </SubmitButton>
+              )}
             </form>
-            {classFees.length > 0 && (
+            {classFees === null && !feesLoadError && <LoadingState compact label="Carregando as taxas…" />}
+            {feesLoadError && (
+              <ErrorState compact message={feesLoadError} onRetry={() => void loadClassFees()} />
+            )}
+            {classFees && classFees.length > 0 && (
               <button
                 type="button"
                 className="btn-small"
@@ -5161,17 +6668,28 @@ const CatechesisPage: React.FC = () => {
                 ⬇ Exportar CSV
               </button>
             )}
-            {classFees.length === 0 && (
+            {classFees && classFees.length === 0 && (
               <p style={{ color: '#666', marginTop: '0.8rem' }}>
                 Nenhuma taxa nesta turma — o recurso é opcional e só aparece para as famílias se você criar.
               </p>
             )}
-            {classFees.map((fee) => (
+            {(classFees ?? []).map((fee) => (
               <div key={fee.id} style={{ marginTop: '1rem' }}>
                 <h3 style={{ margin: '0 0 0.3rem' }}>
                   {fee.description} · {money(fee.amount)}
                   {fee.dueDate ? ` · vence ${new Date(fee.dueDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}` : ''}
                 </h3>
+                {/* Corrigir/excluir só sem nenhum pagamento ou isenção (a API recusa depois) */}
+                {fee.paidCount === 0 && fee.waivedCount === 0 && fee.othersCount === 0 && (
+                  <div className="cate-fee-edit-actions">
+                    <button type="button" className="btn-small" disabled={feeLock.busy} onClick={() => startFeeEdit(fee)}>
+                      Corrigir taxa
+                    </button>
+                    <button type="button" className="btn-small danger" disabled={feeLock.busy} onClick={() => void handleDeleteFee(fee)}>
+                      Excluir taxa
+                    </button>
+                  </div>
+                )}
                 <p style={{ fontSize: '0.85rem', color: '#666', margin: '0 0 0.4rem' }}>
                   Arrecadado: <strong>{money(fee.collected)}</strong> · {fee.paidCount} pago(s) ·{' '}
                   {fee.waivedCount} isento(s) · {fee.pendingCount} pendente(s)
@@ -5204,10 +6722,10 @@ const CatechesisPage: React.FC = () => {
                           <td className="actions-cell">
                             {student.status === 'PENDING' && (
                               <>
-                                <button className="btn-small success" onClick={() => handleFeePayment(fee.id, student.enrollmentId, false)}>
+                                <button className="btn-small success" onClick={() => void handleFeePayment(fee.id, student.enrollmentId, student.fullName, false)}>
                                   Registrar pagamento
                                 </button>
-                                <button className="btn-small" onClick={() => handleFeePayment(fee.id, student.enrollmentId, true)}>
+                                <button className="btn-small" onClick={() => void handleFeePayment(fee.id, student.enrollmentId, student.fullName, true)}>
                                   Isentar
                                 </button>
                               </>
@@ -5215,9 +6733,24 @@ const CatechesisPage: React.FC = () => {
                             {student.status === 'PAID' && student.paymentId && (
                               <button
                                 className="btn-small"
+                                disabled={isBusy(`/catechesis/fees/payments/${student.paymentId}/receipt.pdf`)}
                                 onClick={() => downloadPdf(`/catechesis/fees/payments/${student.paymentId}/receipt.pdf`, `recibo_${student.fullName.replace(/\s+/g, '_').toLowerCase()}.pdf`)}
                               >
-                                🧾 Recibo
+                                {isBusy(`/catechesis/fees/payments/${student.paymentId}/receipt.pdf`) ? 'Gerando…' : '🧾 Recibo'}
+                              </button>
+                            )}
+                            {canManageSelected && student.paymentId && (student.status === 'PAID' || student.status === 'WAIVED') && (
+                              <button
+                                type="button"
+                                className="btn-small danger"
+                                disabled={isBusy(`undo-payment:${student.paymentId}`)}
+                                onClick={() => void handleUndoFeePayment(student.paymentId!, student.fullName, student.status === 'WAIVED')}
+                              >
+                                {isBusy(`undo-payment:${student.paymentId}`)
+                                  ? 'Desfazendo…'
+                                  : student.status === 'WAIVED'
+                                    ? 'Desfazer isenção'
+                                    : 'Desfazer pagamento'}
                               </button>
                             )}
                           </td>
@@ -5228,17 +6761,18 @@ const CatechesisPage: React.FC = () => {
                 </div>
               </div>
             ))}
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setShowFees(false)}>Fechar</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void feesDialog.requestClose()}>Fechar</button>
             </div>
           </div>
         </div>
       )}
 
       {showAgendaModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowAgendaModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Gerar agenda do ano · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...agendaDialog.overlayProps}>
+          <div className="module-modal" {...agendaDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void agendaDialog.requestClose()} />
+            <h2 {...agendaDialog.titleProps}>Gerar agenda do ano · {selectedClass.name}</h2>
             <p style={{ fontSize: '0.9rem', color: '#666' }}>
               Todos os encontros de{' '}
               <strong>
@@ -5252,12 +6786,12 @@ const CatechesisPage: React.FC = () => {
             </p>
             <div className="form-row">
               <div className="form-group">
-                <label>Início *</label>
-                <DateInput value={agendaRange.from} onChange={(value) => { setAgendaRange({ ...agendaRange, from: value }); setAgendaDates({}); }} />
+                <label htmlFor="agenda-inicio">Início *</label>
+                <DateInput id="agenda-inicio" value={agendaRange.from} onChange={(value) => { setAgendaRange({ ...agendaRange, from: value }); setAgendaDates({}); }} />
               </div>
               <div className="form-group">
-                <label>Fim *</label>
-                <DateInput value={agendaRange.to} onChange={(value) => { setAgendaRange({ ...agendaRange, to: value }); setAgendaDates({}); }} />
+                <label htmlFor="agenda-fim">Fim *</label>
+                <DateInput id="agenda-fim" value={agendaRange.to} onChange={(value) => { setAgendaRange({ ...agendaRange, to: value }); setAgendaDates({}); }} />
               </div>
             </div>
             <button type="button" className="btn-small" onClick={buildAgendaPreview}>Gerar prévia</button>
@@ -5281,8 +6815,8 @@ const CatechesisPage: React.FC = () => {
                 })}
               </div>
             )}
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setShowAgendaModal(false)}>Cancelar</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void agendaDialog.requestClose()}>Cancelar</button>
               {Object.keys(agendaDates).length > 0 && (
                 <button type="button" className="btn-submit" disabled={generatingAgenda} onClick={handleGenerateAgenda}>
                   {generatingAgenda
@@ -5302,10 +6836,10 @@ const CatechesisPage: React.FC = () => {
         const effectiveState = (sessionId: string, enrollmentId: string): GridCellState =>
           gridDraft[`${sessionId}:${enrollmentId}`] ?? gridStateOf(markMap.get(`${sessionId}:${enrollmentId}`));
         return (
-          <div className="cate-board-overlay" role="dialog" aria-modal="true" aria-label="Folha de presença">
+          <div className="cate-board-overlay" {...gridDialog.dialogProps}>
             <div className="cate-board__top">
               <div>
-                <strong className="cate-board__title">
+                <strong className="cate-board__title" {...gridDialog.titleProps}>
                   🗒 Folha de presença · {selectedClass.name} ({selectedClass.year})
                 </strong>
                 <span className="cate-board__count">
@@ -5318,7 +6852,7 @@ const CatechesisPage: React.FC = () => {
                     ⌫ Descartar
                   </button>
                 )}
-                <button type="button" className="cate-btn" disabled={gridSaving} onClick={closeAttendanceGrid}>
+                <button type="button" className="cate-btn" disabled={gridSaving} onClick={() => void gridDialog.requestClose()}>
                   Fechar
                 </button>
                 <button
@@ -5446,6 +6980,7 @@ const CatechesisPage: React.FC = () => {
               <span className="cate-cell__clip has-file cate-cell--legend">📎</span> atestado
               <span className="cate-cell is-dirty cate-cell--legend">·</span> não salvo
             </p>
+            {isBusy('cert') && <LoadingState compact label="Enviando o atestado…" />}
             <input
               type="file"
               hidden
@@ -5457,10 +6992,11 @@ const CatechesisPage: React.FC = () => {
         );
       })()}
 
-      {renewal && selectedClass && (!renewal.nextStage || renewal.targetClasses.length === 0 || renewal.students.length === 0) && (
-        <div className="module-modal-overlay" onClick={() => setRenewal(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Renovar turma · {selectedClass.name}</h2>
+      {renewalEmpty && renewal && selectedClass && (
+        <div className="module-modal-overlay" {...renewalEmptyDialog.overlayProps}>
+          <div className="module-modal" {...renewalEmptyDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void renewalEmptyDialog.requestClose()} />
+            <h2 {...renewalEmptyDialog.titleProps}>Renovar turma · {selectedClass.name}</h2>
             {!renewal.nextStage ? (
               <p>
                 Esta é a última etapa do itinerário ({renewal.stage.name}) — não há próxima etapa
@@ -5476,8 +7012,8 @@ const CatechesisPage: React.FC = () => {
             ) : (
               <p>Nenhum catequizando concluído nesta turma para renovar.</p>
             )}
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setRenewal(null)}>Fechar</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void renewalEmptyDialog.requestClose()}>Fechar</button>
             </div>
           </div>
         </div>
@@ -5508,7 +7044,7 @@ const CatechesisPage: React.FC = () => {
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.stopPropagation();
-                if (!renewing) closeBoard();
+                if (!renewing) void closeBoard();
               } else if (e.key === 'Tab') {
                 // Trap simples: Tab circula dentro do overlay
                 const focusables = boardRef.current?.querySelectorAll<HTMLElement>(
@@ -5545,6 +7081,7 @@ const CatechesisPage: React.FC = () => {
                   <button
                     key={year}
                     type="button"
+                    aria-pressed={boardYearFilter === year}
                     className={`cate-filter__opt${boardYearFilter === year ? ' is-on' : ''}`}
                     onClick={() => setBoardYearFilter(year)}
                   >
@@ -5553,6 +7090,7 @@ const CatechesisPage: React.FC = () => {
                 ))}
                 <button
                   type="button"
+                  aria-pressed={boardYearFilter === 'all'}
                   className={`cate-filter__opt${boardYearFilter === 'all' ? ' is-on' : ''}`}
                   onClick={() => setBoardYearFilter('all')}
                 >
@@ -5563,7 +7101,7 @@ const CatechesisPage: React.FC = () => {
                 <button type="button" className="cate-btn" disabled={!draftMoves.length || renewing} onClick={undoLastMove}>
                   ⌫ Desfazer
                 </button>
-                <button type="button" className="cate-btn" disabled={renewing} onClick={closeBoard}>
+                <button type="button" className="cate-btn" disabled={renewing} onClick={() => void closeBoard()}>
                   Fechar
                 </button>
                 <button
@@ -5695,7 +7233,7 @@ const CatechesisPage: React.FC = () => {
                       e.preventDefault();
                       const ids = dragIdsRef.current;
                       endDrag();
-                      moveIdsTo(t, ids);
+                      void moveIdsTo(t, ids);
                     }}
                   >
                     <div className="cate-board__colhead">
@@ -5744,10 +7282,11 @@ const CatechesisPage: React.FC = () => {
                             type="button"
                             className="cate-chip__remove"
                             title="Voltar para a origem"
+                            aria-label={`Voltar ${s.member.fullName} para a origem`}
                             disabled={renewing}
                             onClick={() => returnToOrigin([s.enrollmentId])}
                           >
-                            ×
+                            <span aria-hidden="true">×</span>
                           </button>
                         </div>
                       ))}
@@ -5772,9 +7311,10 @@ const CatechesisPage: React.FC = () => {
       })()}
 
       {rolloverSource && (
-        <div className="module-modal-overlay" onClick={closeRollover}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>📆 Criar turma de {rolloverForm.year || rolloverSource.year + 1}</h2>
+        <div className="module-modal-overlay" {...rolloverDialog.overlayProps}>
+          <div className="module-modal" {...rolloverDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void rolloverDialog.requestClose()} />
+            <h2 {...rolloverDialog.titleProps}>📆 Criar turma de {rolloverForm.year || rolloverSource.year + 1}</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               A partir da <strong>{rolloverSource.name} ({rolloverSource.year})</strong> — mesma etapa
               ({rolloverSource.stage.name}) e comunidade. Dia, horário, sala, vagas e catequistas vêm
@@ -5783,12 +7323,13 @@ const CatechesisPage: React.FC = () => {
             <form onSubmit={handleRollover}>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Nome da turma *</label>
-                  <input type="text" required value={rolloverForm.name} onChange={(e) => setRolloverForm({ ...rolloverForm, name: e.target.value })} />
+                  <label htmlFor="virada-nome">Nome da turma *</label>
+                  <input id="virada-nome" type="text" required value={rolloverForm.name} onChange={(e) => setRolloverForm({ ...rolloverForm, name: e.target.value })} />
                 </div>
                 <div className="form-group">
-                  <label>Ano *</label>
+                  <label htmlFor="virada-ano">Ano *</label>
                   <input
+                    id="virada-ano"
                     type="number"
                     required
                     min={rolloverSource.year + 1}
@@ -5799,29 +7340,31 @@ const CatechesisPage: React.FC = () => {
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Dia da semana</label>
-                  <select value={rolloverForm.weekday} onChange={(e) => setRolloverForm({ ...rolloverForm, weekday: e.target.value })}>
+                  <label htmlFor="virada-dia">Dia da semana</label>
+                  <select id="virada-dia" value={rolloverForm.weekday} onChange={(e) => setRolloverForm({ ...rolloverForm, weekday: e.target.value })}>
                     <option value="">A definir</option>
                     {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Horário</label>
-                  <TimeInput value={rolloverForm.time} onChange={(value) => setRolloverForm({ ...rolloverForm, time: value })} />
+                  <label htmlFor="virada-horario">Horário</label>
+                  <TimeInput id="virada-horario" value={rolloverForm.time} onChange={(value) => setRolloverForm({ ...rolloverForm, time: value })} />
                 </div>
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Sala/local</label>
+                  <label className="cate-field-label" htmlFor="virada-sala">Sala/local</label>
                   <RoomSelect
+                    id="virada-sala"
                     communityId={rolloverSource.communityId}
                     value={rolloverForm.room}
                     onChange={(room) => setRolloverForm({ ...rolloverForm, room })}
                   />
                 </div>
                 <div className="form-group">
-                  <label>Vagas</label>
+                  <label htmlFor="virada-vagas">Vagas</label>
                   <input
+                    id="virada-vagas"
                     type="number"
                     min={1}
                     placeholder="Sem limite"
@@ -5832,7 +7375,7 @@ const CatechesisPage: React.FC = () => {
               </div>
               <div className="form-group">
                 <div className="cate-team-pick__head">
-                  <label style={{ margin: 0 }}>Equipe no ano novo</label>
+                  <span className="cate-field-label" style={{ margin: 0 }}>Equipe no ano novo</span>
                   {rolloverCatechists && rolloverCatechists.length > 0 && (
                     <span className="cate-team-pick__count">
                       {rolloverCatechists.filter((c) => rolloverKeep[c.memberId]).length} de {rolloverCatechists.length} continuam
@@ -5868,13 +7411,13 @@ const CatechesisPage: React.FC = () => {
                     })}
                   </div>
                 )}
-                <p style={{ fontSize: '0.78rem', color: '#94a3b8', margin: '0.4rem 0 0' }}>
+                <p style={{ fontSize: '0.78rem', color: 'var(--parish-text-muted)', margin: '0.4rem 0 0' }}>
                   Toque no catequista para alternar. Para <strong>adicionar</strong> gente nova, abra a turma criada e
                   use “+ Catequista” (a regra da pastoral da Catequese continua valendo).
                 </p>
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={closeRollover}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void rolloverDialog.requestClose()}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={savingRollover || rolloverCatechists === null}>
                   {savingRollover ? 'Criando…' : 'Criar turma do ano novo'}
                 </button>
@@ -5885,9 +7428,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showBatchComplete && selectedClass && report && (
-        <div className="module-modal-overlay" onClick={() => setShowBatchComplete(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
-            <h2>🎓 Concluir turma · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...batchCompleteDialog.overlayProps}>
+          <div className="module-modal" {...batchCompleteDialog.dialogProps} style={{ maxWidth: 640 }}>
+            <ModalCloseButton onClick={() => void batchCompleteDialog.requestClose()} />
+            <h2 {...batchCompleteDialog.titleProps}>🎓 Concluir turma · {selectedClass.name}</h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
               A mesma data e ministro valem para todos os selecionados.
               {selectedClass.stage.sacramentType && (
@@ -5937,16 +7481,18 @@ const CatechesisPage: React.FC = () => {
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Data da conclusão *</label>
+                  <label htmlFor="conclusao-data">Data da conclusão *</label>
                   <DateInput
+                    id="conclusao-data"
                     required
                     value={batchCompleteForm.date}
                     onChange={(value) => setBatchCompleteForm({ ...batchCompleteForm, date: value })}
                   />
                 </div>
                 <div className="form-group">
-                  <label>Ministro {selectedClass.stage.sacramentType ? '(sai no registro do sacramento)' : '(opcional)'}</label>
+                  <label htmlFor="conclusao-ministro">Ministro {selectedClass.stage.sacramentType ? '(sai no registro do sacramento)' : '(opcional)'}</label>
                   <input
+                    id="conclusao-ministro"
                     type="text"
                     maxLength={120}
                     placeholder="Ex.: Pe. João"
@@ -5955,8 +7501,8 @@ const CatechesisPage: React.FC = () => {
                   />
                 </div>
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowBatchComplete(false)}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void batchCompleteDialog.requestClose()}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={savingBatchComplete}>
                   {savingBatchComplete
                     ? 'Concluindo…'
@@ -5969,9 +7515,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {transferConfirm && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => !transferring && setTransferConfirm(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
-            <h2>↔ Transferir catequizando</h2>
+        <div className="module-modal-overlay" {...transferDialog.overlayProps}>
+          <div className="module-modal" {...transferDialog.dialogProps} style={{ maxWidth: 480 }}>
+            <ModalCloseButton onClick={() => void transferDialog.requestClose()} />
+            <h2 {...transferDialog.titleProps}>↔ Transferir catequizando</h2>
             <p className="cate-transfer__who">
               <strong>{transferConfirm.fullName}</strong>
             </p>
@@ -6007,8 +7554,8 @@ const CatechesisPage: React.FC = () => {
               A matrícula atual fica como <strong>“Transferido”</strong> — presenças, pareceres e documentos
               continuam no histórico.
             </p>
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" disabled={transferring} onClick={() => setTransferConfirm(null)}>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" disabled={transferring} onClick={() => void transferDialog.requestClose()}>
                 Cancelar
               </button>
               <button type="button" className="btn-submit" disabled={transferring} onClick={() => void confirmTransfer()}>
@@ -6020,11 +7567,11 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {chatTarget && (
-        <div className="module-modal-overlay" onClick={() => setChatTarget(null)}>
-          <div className="module-modal cate-chat-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+        <div className="module-modal-overlay" {...chatDialog.overlayProps}>
+          <div className="module-modal cate-chat-modal" {...chatDialog.dialogProps} style={{ maxWidth: 560 }}>
             <div className="cate-chat__head">
               <div>
-                <h2>💬 {chatTarget.fullName}</h2>
+                <h2 {...chatDialog.titleProps}>💬 {chatTarget.fullName}</h2>
                 <span className="cate-chat__headsub">
                   {chatThread ? `${chatThread.className} · ` : ''}conversa entre a família e a equipe da turma
                 </span>
@@ -6033,7 +7580,7 @@ const CatechesisPage: React.FC = () => {
                 type="button"
                 className="cate-chat__close"
                 aria-label="Fechar conversa"
-                onClick={() => setChatTarget(null)}
+                onClick={() => void chatDialog.requestClose()}
               >
                 ✕
               </button>
@@ -6078,6 +7625,7 @@ const CatechesisPage: React.FC = () => {
                   <input
                     type="text"
                     maxLength={1000}
+                    aria-label="Mensagem"
                     placeholder={chatThread.isTeam ? 'Escreva para a família…' : 'Escreva para a equipe…'}
                     value={chatText}
                     onChange={(e) => setChatText(e.target.value)}
@@ -6109,9 +7657,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showTopicsModal && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowTopicsModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 680 }}>
-            <h2>Planejar temas · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...topicsDialog.overlayProps}>
+          <div className="module-modal" {...topicsDialog.dialogProps} style={{ maxWidth: 680 }}>
+            <ModalCloseButton onClick={() => void topicsDialog.requestClose()} />
+            <h2 {...topicsDialog.titleProps}>Planejar temas · {selectedClass.name}</h2>
             <div className="cate-topics__head">
               <p className="cate-topics__hint">
                 Defina o tema de cada encontro futuro — as famílias veem na agenda da turma.
@@ -6149,8 +7698,8 @@ const CatechesisPage: React.FC = () => {
                   );
                 })}
             </div>
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setShowTopicsModal(false)}>Cancelar</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void topicsDialog.requestClose()}>Cancelar</button>
               <button type="button" className="btn-submit" disabled={savingTopics} onClick={() => void handleSaveTopics()}>
                 {savingTopics ? 'Salvando...' : 'Salvar temas'}
               </button>
@@ -6160,9 +7709,10 @@ const CatechesisPage: React.FC = () => {
       )}
 
       {showSentNotices && selectedClass && (
-        <div className="module-modal-overlay" onClick={() => setShowSentNotices(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
-            <h2>Avisos enviados · {selectedClass.name}</h2>
+        <div className="module-modal-overlay" {...sentNoticesDialog.overlayProps}>
+          <div className="module-modal" {...sentNoticesDialog.dialogProps} style={{ maxWidth: 640 }}>
+            <ModalCloseButton onClick={() => void sentNoticesDialog.requestClose()} />
+            <h2 {...sentNoticesDialog.titleProps}>Avisos enviados · {selectedClass.name}</h2>
             {sentNotices === null && <div className="loading">Carregando...</div>}
             {sentNotices && sentNotices.length === 0 && (
               <p style={{ color: '#666' }}>Nenhum aviso enviado às famílias ainda.</p>
@@ -6173,29 +7723,30 @@ const CatechesisPage: React.FC = () => {
                   <div key={index} style={{ padding: '0.5rem 0', borderBottom: '1px solid #eee' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.6rem' }}>
                       <strong style={{ fontSize: '0.9rem' }}>{notice.title}</strong>
-                      <span style={{ fontSize: '0.78rem', color: '#888', whiteSpace: 'nowrap' }}>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--parish-text-muted)', whiteSpace: 'nowrap' }}>
                         {new Date(notice.sentAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
                     <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', whiteSpace: 'pre-wrap' }}>{notice.body}</p>
-                    <span style={{ fontSize: '0.75rem', color: '#999' }}>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--parish-text-muted)' }}>
                       {notice.kind === 'family-message' ? 'aviso individual' : notice.kind === 'agenda' ? 'agenda publicada' : notice.kind === 'session-moved' ? 'remarcação' : 'aviso da turma'}
                     </span>
                   </div>
                 ))}
               </div>
             )}
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setShowSentNotices(false)}>Fechar</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void sentNoticesDialog.requestClose()}>Fechar</button>
             </div>
           </div>
         </div>
       )}
 
       {attendanceSessionId && (
-        <div className="module-modal-overlay" onClick={closeAttendance}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>
+        <div className="module-modal-overlay" {...attendanceDialog.overlayProps}>
+          <div className="module-modal" {...attendanceDialog.dialogProps}>
+            <ModalCloseButton onClick={() => void attendanceDialog.requestClose()} />
+            <h2 {...attendanceDialog.titleProps}>
               Chamada
               {attendanceMeta
                 ? ` · ${new Date(attendanceMeta.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}${attendanceMeta.topic ? ` — ${attendanceMeta.topic}` : ''}`
@@ -6214,13 +7765,25 @@ const CatechesisPage: React.FC = () => {
                 .map((s) => {
                   const mark = attendance[s.enrollmentId];
                   const color =
-                    mark === 'present' ? '#15803d' : mark === 'late' ? '#b45309' : mark === 'absent' ? '#b91c1c' : '#64748b';
+                    mark === 'present'
+                      ? '#15803d'
+                      : mark === 'late'
+                        ? '#b45309'
+                        : mark === 'absent'
+                          ? '#b91c1c'
+                          : mark === 'justified'
+                            ? '#7c3aed'
+                            : '#64748b';
                   return (
                     <div key={s.enrollmentId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', padding: '0.3rem 0' }}>
-                      <span>{s.member.fullName}</span>
+                      <span>
+                        {s.member.fullName}
+                        {mark === 'justified' && attendanceCertificates[s.enrollmentId] ? ' 📎' : ''}
+                      </span>
                       <button
                         type="button"
                         className="cate-mini"
+                        aria-label={`${s.member.fullName}: ${MARK_LABEL[mark]} — tocar para trocar`}
                         style={{ color, borderColor: color, minWidth: 110 }}
                         onClick={() => setAttendance({ ...attendance, [s.enrollmentId]: nextMark(mark) })}
                       >
@@ -6230,10 +7793,162 @@ const CatechesisPage: React.FC = () => {
                   );
                 })}
             </div>
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={closeAttendance}>Fechar sem salvar</button>
-              <button type="button" className="btn-submit" onClick={handleSaveAttendance}>Salvar chamada</button>
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={() => void attendanceDialog.requestClose()}>Fechar sem salvar</button>
+              <SubmitButton type="button" className="btn-submit" busy={attendanceLock.busy} onClick={() => void handleSaveAttendance()}>
+                Salvar chamada
+              </SubmitButton>
             </div>
+          </div>
+        </div>
+      )}
+
+      {textPrompt && (
+        <div className="module-modal-overlay" {...textPromptDialog.overlayProps}>
+          <div className="module-modal" {...textPromptDialog.dialogProps} style={{ maxWidth: 520 }}>
+            <ModalCloseButton onClick={() => void textPromptDialog.requestClose()} />
+            <h2 {...textPromptDialog.titleProps}>{textPrompt.title}</h2>
+            {textPrompt.description && (
+              <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>{textPrompt.description}</p>
+            )}
+            <form onSubmit={submitTextPrompt}>
+              <div className="form-group">
+                <label htmlFor="pergunta-campo">{textPrompt.label}</label>
+                {textPrompt.kind === 'select' ? (
+                  <select id="pergunta-campo" value={textPromptValue} onChange={(e) => setTextPromptValue(e.target.value)}>
+                    {(textPrompt.options ?? []).map((option) => (
+                      <option key={option} value={option}>{option}</option>
+                    ))}
+                  </select>
+                ) : textPrompt.kind === 'text' ? (
+                  <input
+                    id="pergunta-campo"
+                    type="text"
+                    maxLength={textPrompt.maxLength}
+                    required={textPrompt.required}
+                    value={textPromptValue}
+                    onChange={(e) => setTextPromptValue(e.target.value)}
+                  />
+                ) : (
+                  <textarea
+                    id="pergunta-campo"
+                    rows={4}
+                    maxLength={textPrompt.maxLength}
+                    required={textPrompt.required}
+                    value={textPromptValue}
+                    onChange={(e) => setTextPromptValue(e.target.value)}
+                  />
+                )}
+                {textPrompt.kind !== 'select' && textPrompt.maxLength && (
+                  <small className="cate-field-hint">
+                    {textPromptValue.length}/{textPrompt.maxLength} caracteres
+                  </small>
+                )}
+              </div>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" disabled={textPromptLock.busy} onClick={() => void textPromptDialog.requestClose()}>
+                  Cancelar
+                </button>
+                <SubmitButton
+                  className={textPrompt.danger ? 'ui-btn ui-btn--danger' : 'btn-submit'}
+                  busy={textPromptLock.busy}
+                  busyLabel={textPrompt.busyLabel}
+                >
+                  {textPrompt.confirmLabel}
+                </SubmitButton>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {paperConsentTarget && (
+        <div className="module-modal-overlay" {...paperConsentDialog.overlayProps}>
+          <div className="module-modal" {...paperConsentDialog.dialogProps} style={{ maxWidth: 520 }}>
+            <ModalCloseButton onClick={() => void paperConsentDialog.requestClose()} />
+            <h2 {...paperConsentDialog.titleProps}>Termo assinado em papel · {paperConsentTarget.fullName}</h2>
+            <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '0 0 0.8rem' }}>
+              Registre a data em que o responsável assinou o termo de dados (LGPD) e o que ele respondeu sobre o uso de imagem.
+            </p>
+            <form onSubmit={submitPaperConsent}>
+              <div className="form-group">
+                <label htmlFor="termo-data">Data da assinatura *</label>
+                <DateInput
+                  id="termo-data"
+                  required
+                  value={paperConsentForm.date}
+                  onChange={(value) => setPaperConsentForm({ ...paperConsentForm, date: value })}
+                />
+              </div>
+              <fieldset className="cate-fieldset">
+                <legend className="cate-field-label">Uso de imagem (fotos e vídeos)</legend>
+                <label className="form-check">
+                  <input
+                    type="radio"
+                    name="termo-imagem"
+                    checked={paperConsentForm.image === 'yes'}
+                    onChange={() => setPaperConsentForm({ ...paperConsentForm, image: 'yes' })}
+                  />
+                  Autoriza
+                </label>
+                <label className="form-check">
+                  <input
+                    type="radio"
+                    name="termo-imagem"
+                    checked={paperConsentForm.image === 'no'}
+                    onChange={() => setPaperConsentForm({ ...paperConsentForm, image: 'no' })}
+                  />
+                  Não autoriza
+                </label>
+                <label className="form-check">
+                  <input
+                    type="radio"
+                    name="termo-imagem"
+                    checked={paperConsentForm.image === ''}
+                    onChange={() => setPaperConsentForm({ ...paperConsentForm, image: '' })}
+                  />
+                  Não consta no termo (mantém o que já estava)
+                </label>
+              </fieldset>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void paperConsentDialog.requestClose()}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={paperConsentLock.busy}>Registrar termo</SubmitButton>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editSessionTarget && (
+        <div className="module-modal-overlay" {...editSessionDialog.overlayProps}>
+          <div className="module-modal" {...editSessionDialog.dialogProps} style={{ maxWidth: 520 }}>
+            <ModalCloseButton onClick={() => void editSessionDialog.requestClose()} />
+            <h2 {...editSessionDialog.titleProps}>Editar encontro</h2>
+            <form onSubmit={submitEditSession}>
+              <div className="form-group">
+                <label htmlFor="editar-encontro-data">Data *</label>
+                <DateInput
+                  id="editar-encontro-data"
+                  required
+                  value={editSessionForm.date}
+                  onChange={(value) => setEditSessionForm({ ...editSessionForm, date: value })}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="editar-encontro-tema">Tema</label>
+                <input
+                  id="editar-encontro-tema"
+                  type="text"
+                  maxLength={120}
+                  value={editSessionForm.topic}
+                  onChange={(e) => setEditSessionForm({ ...editSessionForm, topic: e.target.value })}
+                />
+              </div>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => void editSessionDialog.requestClose()}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={editSessionLock.busy}>Salvar</SubmitButton>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -31,7 +31,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
     bullets: [
       'Ative as pastorais de cada comunidade e defina quem coordena.',
       'Cadastre os membros com a função de cada um (coordenador, secretário, catequista…).',
-      'Monte sub-grupos e equipes — o coral, a equipe do sábado — para escalar o grupo inteiro de uma vez.',
+      'Monte grupos e equipes — o coral, a equipe do sábado — para escalar o grupo inteiro de uma vez.',
       'Agende reuniões e atividades da pastoral.',
       'Receba pelo app os pedidos de "quero participar" e aprove com um toque.',
     ],
@@ -47,14 +47,14 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
       'Cada pessoa escalada recebe o aviso no celular e confirma ou recusa.',
       'Veja as vagas descobertas e quem está sobrecarregado antes do fim de semana.',
       'Escale grupos inteiros (coral, equipe de liturgia) e marque a presença no dia.',
-      'Cada voluntário acompanha a própria escala em "Minha Escala" e no app.',
+      'Cada voluntário acompanha a própria escala em "Minha escala" e no app.',
     ],
     icon: 'escala',
     routes: ['schedules'],
   },
   {
     key: 'swaps',
-    name: 'Trocas de Escala',
+    name: 'Trocas de escala',
     tagline: 'Quem não pode servir resolve a troca sem precisar ligar para a coordenação.',
     bullets: [
       'O voluntário pede a troca pelo app ou pelo painel.',
@@ -172,7 +172,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
   },
   {
     key: 'clergy-messages',
-    name: 'Palavra Pastoral',
+    name: 'Palavra pastoral',
     tagline: 'A palavra do padre e do bispo chegando a cada fiel, em texto ou em vídeo.',
     bullets: [
       'Publique mensagens em texto ou com vídeo do YouTube.',
@@ -212,7 +212,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
   },
   {
     key: 'sacrament-processes',
-    name: 'Processos de sacramentos',
+    name: 'Preparação de sacramentos',
     tagline: 'Batizados, casamentos e crismas acompanhados do pedido até a celebração.',
     bullets: [
       'Abra o processo e siga as etapas: solicitado, documentos, preparação, agendado, celebrado.',

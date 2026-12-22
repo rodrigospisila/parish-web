@@ -23,11 +23,52 @@ interface FreeNumbers {
   members: number | null;
   schedules: { total: number; mass: number; confession: number } | null;
   locations: { total: number; verified: number; missing: number } | null;
+  /** Contas da equipe no escopo (sem os fiéis do app), contando a própria (null = não carregou / sem acesso) */
+  users: number | null;
 }
 
-const EMPTY: FreeNumbers = { members: null, schedules: null, locations: null };
+const EMPTY: FreeNumbers = { members: null, schedules: null, locations: null, users: null };
+
+/** "Horários conferidos" fica marcado neste navegador quando a pessoa abre a Agenda fixa pelo passo. */
+const schedulesCheckedKey = (scope: string) => `parish.freeHome.schedulesChecked.${scope}`;
+
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string) {
+  try {
+    localStorage.setItem(key, '1');
+  } catch {
+    // sem armazenamento (aba privada): o passo volta a aparecer na próxima visita
+  }
+}
 
 const IMPORT_RULE: AccessRule = { roles: COMMUNITY_MANAGEMENT_ROLES, module: 'members' };
+
+const countUsers = (role?: string) =>
+  api
+    .get('/users', { params: { page: 1, pageSize: 1, ...(role ? { role } : {}) } })
+    .then((res) => (isPagedResponse(res.data) ? res.data.total : Array.isArray(res.data) ? res.data.length : null));
+
+/**
+ * Contas da EQUIPE no escopo (a própria incluída): o escopo de GET /users também traz os
+ * fiéis que se cadastraram pelo app, então desconta FAITHFUL e VOLUNTEER. Se a API não
+ * filtrar por papel, a conta dá ≤ 0 e o passo continua pendente (nunca um "feito" falso).
+ */
+const countTeam = async (): Promise<number | null> => {
+  try {
+    const [all, faithful, volunteers] = await Promise.all([countUsers(), countUsers('FAITHFUL'), countUsers('VOLUNTEER')]);
+    if (all === null || faithful === null || volunteers === null) return null;
+    return Math.max(0, all - faithful - volunteers);
+  } catch {
+    return null;
+  }
+};
 
 const greetingFor = (hour: number) => (hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite');
 const capitalize = (text: string) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
@@ -52,7 +93,7 @@ const FreeHome: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     // Cada número falha sozinho (o cartão mostra "—"); nenhuma destas rotas é do plano
-    const [members, schedules, locations] = await Promise.all([
+    const [members, schedules, locations, users] = await Promise.all([
       canMembers
         ? api
             .get('/members', { params: { page: 1, pageSize: 1 } })
@@ -88,10 +129,11 @@ const FreeHome: React.FC = () => {
             })
             .catch(() => null)
         : Promise.resolve(null),
+      canUsers ? countTeam() : Promise.resolve(null),
     ]);
-    setNumbers({ members, schedules, locations });
+    setNumbers({ members, schedules, locations, users });
     setLoading(false);
-  }, [canMembers, canSchedules, canLocation]);
+  }, [canMembers, canSchedules, canLocation, canUsers]);
 
   useEffect(() => {
     // Espera a matriz de módulos: sem ela os "can*" ainda são falsos
@@ -105,8 +147,42 @@ const FreeHome: React.FC = () => {
   const loc = numbers.locations;
   const sch = numbers.schedules;
 
+  // Horários que já vieram cadastrados (carga do território) só contam como feitos
+  // depois que alguém abriu a Agenda fixa por este passo para conferir
+  const checkedKey = schedulesCheckedKey(user?.parishId ?? user?.communityId ?? user?.id ?? '');
+  const [schedulesChecked, setSchedulesChecked] = useState(() => readFlag(checkedKey));
+  useEffect(() => setSchedulesChecked(readFlag(checkedKey)), [checkedKey]);
+  const markSchedulesChecked = () => {
+    if (!sch || sch.total === 0) return;
+    writeFlag(checkedKey);
+    setSchedulesChecked(true);
+  };
+  const schedulesTitle = !sch
+    ? 'Conferir os horários de missa e de confissão'
+    : sch.total === 0
+      ? 'Cadastrar os horários de missa e de confissão'
+      : schedulesChecked
+        ? 'Horários de missa e de confissão conferidos'
+        : sch.total === 1
+          ? 'Conferir o horário já cadastrado'
+          : `Conferir os ${fmtInt(sch.total)} horários já cadastrados`;
+
+  // Paróquia sem nenhuma comunidade: nada do resto funciona antes de cadastrar a primeira
+  const needsFirstCommunity = user?.role === 'PARISH_ADMIN' && !!loc && loc.total === 0 && canOpen(user, 'communities', modOn);
+
   // Próximos passos: o que falta fazer com o que é grátis (cada um leva à tela)
-  const steps: { key: string; title: string; text: string; to: string; done: boolean }[] = [
+  const steps: { key: string; title: string; text: string; to: string; done: boolean; onClick?: () => void }[] = [
+    ...(needsFirstCommunity
+      ? [
+          {
+            key: 'community',
+            title: 'Cadastrar a primeira comunidade (a igreja matriz)',
+            text: 'Sem comunidade cadastrada, os horários e a localização não aparecem para os fiéis.',
+            to: '/admin/communities',
+            done: false,
+          },
+        ]
+      : []),
     ...(canMembers
       ? [
           {
@@ -122,10 +198,11 @@ const FreeHome: React.FC = () => {
       ? [
           {
             key: 'schedules',
-            title: 'Conferir os horários de missa e de confissão',
-            text: 'É o que os fiéis veem no mapa e no app. Se um dia não houver, marque "não haverá".',
+            title: schedulesTitle,
+            text: 'Ficam na Agenda fixa e são o que os fiéis veem no mapa e no app. Se um dia não houver, marque "não haverá".',
             to: '/admin/fixed-schedule',
-            done: (sch?.total ?? 0) > 0,
+            done: !!sch && sch.total > 0 && schedulesChecked,
+            onClick: markSchedulesChecked,
           },
         ]
       : []),
@@ -144,10 +221,11 @@ const FreeHome: React.FC = () => {
       ? [
           {
             key: 'team',
-            title: 'Convidar a equipe',
+            // A própria conta já conta: feito quando há mais alguém com acesso
+            title: (numbers.users ?? 0) > 1 ? 'Equipe convidada' : 'Convidar a equipe',
             text: 'Secretaria e coordenadores entram com o próprio acesso.',
             to: '/admin/users',
-            done: false,
+            done: (numbers.users ?? 0) > 1,
           },
         ]
       : []),
@@ -189,7 +267,7 @@ const FreeHome: React.FC = () => {
             <StatTile
               label="Horários fixos"
               value={loading && !sch ? '…' : dash(sch?.total)}
-              hint={sch ? `${fmtInt(sch.mass)} de missa · ${fmtInt(sch.confession)} de confissão` : 'missas e confissões da semana'}
+              hint={sch ? `${fmtInt(sch.mass)} de missa · ${fmtInt(sch.confession)} de confissão` : 'missas e confissões da Agenda fixa'}
               onClick={() => navigate('/admin/fixed-schedule')}
             />
           )}
@@ -200,7 +278,9 @@ const FreeHome: React.FC = () => {
               hint={
                 !loc
                   ? 'comunidades com o pino conferido'
-                  : loc.missing > 0
+                  : loc.total === 0
+                    ? 'nenhuma comunidade cadastrada ainda'
+                    : loc.missing > 0
                     ? `${fmtInt(loc.missing)} sem pino no mapa`
                     : loc.verified >= loc.total
                       ? 'todas as comunidades conferidas'
@@ -224,7 +304,7 @@ const FreeHome: React.FC = () => {
           <ul className="planv-steps">
             {steps.map((step) => (
               <li key={step.key}>
-                <Link to={step.to} className={`planv-step${step.done ? ' is-done' : ''}`}>
+                <Link to={step.to} className={`planv-step${step.done ? ' is-done' : ''}`} onClick={step.onClick}>
                   <span className="planv-step__check" aria-hidden="true">
                     {step.done ? '✓' : ''}
                   </span>

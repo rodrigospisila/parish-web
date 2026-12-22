@@ -11,7 +11,7 @@ import { usePatronSaints } from '../components/PatronSaintsManager';
 import { useAuth } from '../contexts/AuthContext';
 import TempPasswordModal from '../components/TempPasswordModal';
 import api, { getErrorMessage } from '../services/api';
-import { civilDateInputValue, civilDateToIso, formatBirthDate } from '../utils/dateFormat';
+import { civilDateInputValue, civilDateParts, civilDateToIso, formatBirthDate } from '../utils/dateFormat';
 import { formatPhoneDisplay, maskBrPhone, phoneForApi, phoneForApiOnEdit, phoneInputValue } from '../utils/phone';
 import { canIssueTempPassword, USER_MANAGER_ROLES } from '../utils/userManagement';
 import {
@@ -26,12 +26,23 @@ import {
 import { isPagedResponse, useDebouncedValue } from '../utils/useDebouncedValue';
 import InviteModal, { type InvitePreset } from '../components/team/InviteModal';
 import QuickMemberModal from '../components/team/QuickMemberModal';
+import DeletedMembersPanel from '../components/team/DeletedMembersPanel';
 import MemberPickerSelect from '../components/team/MemberPickerSelect';
 import { dayMonth, invitableRoles } from '../components/team/teamApi';
 import '../components/team/team.css';
 import './MembersPage.css';
 import { usePlanEntitlements } from '../hooks/usePlanEntitlements';
 import { planFeaturePath } from '../services/planErrors';
+import {
+  CommunitySearchSelect,
+  confirmAction,
+  EmptyState,
+  ErrorState,
+  runEach,
+  SubmitButton,
+  useDialog,
+  useSubmitLock,
+} from '../components/ui';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -87,8 +98,30 @@ interface Member {
     isPrimary: boolean;
     community: { id: string; name: string };
   }[];
+  /** A pessoa revogou o consentimento de tratamento do cadastro (LGPD) — quando a API informa */
+  consentRevoked?: boolean;
+  /** Sem autorização de uso de imagem — quando a API informa */
+  imageUseDenied?: boolean;
   createdAt: string;
 }
+
+/** Linha do GET /members/export (CSV): só as colunas da planilha */
+type MemberExportRow = Pick<
+  Member,
+  'id' | 'fullName' | 'cpf' | 'birthDate' | 'gender' | 'maritalStatus' | 'email' | 'phone' | 'status' | 'memberType' | 'city' | 'state' | 'createdAt'
+> & { community?: { id: string; name: string } | null };
+
+const DELETE_MEMBER_TEXT =
+  'O cadastro sai das listas, mas os dados pessoais continuam guardados e ele pode ser restaurado em Membros › Excluídos. ' +
+  'A pessoa também deixa as pastorais, as comunidades secundárias e as escalas futuras (a restauração não as devolve). ' +
+  'Se ela pediu para apagar os dados (LGPD), use "Anonimizar" na ficha do membro.';
+
+/** Nomes para a confirmação em lote: os primeiros e "e mais N" */
+const namesPreview = (names: string[], max = 5): string =>
+  names.length <= max ? names.join(', ') : `${names.slice(0, max).join(', ')} e mais ${names.length - max}`;
+
+/** Palavra que libera o botão de anonimizar (confirmação forte: não tem volta) */
+const ANONYMIZE_WORD = 'ANONIMIZAR';
 
 type MemberStatus =
   | 'ACTIVE'
@@ -162,6 +195,25 @@ const accessChip = (member: Member) => {
   return <span className="team-pill tone-none">Sem conta</span>;
 };
 
+/** Menor de 18 com ano de nascimento conhecido (ano 1900 = só dia/mês: idade desconhecida) */
+const isKnownMinor = (birthDate?: string): boolean => {
+  const birth = civilDateParts(birthDate);
+  if (!birth || birth.year <= 1900) return false;
+  const today = new Date();
+  const adultAt = (birth.year + 18) * 10000 + birth.month * 100 + birth.day;
+  return adultAt > today.getFullYear() * 10000 + (today.getMonth() + 1) * 100 + today.getDate();
+};
+
+/**
+ * Por que o cadastro não recebe convite de acesso (a API recusa os mesmos casos):
+ * dependente/menor entra pelo responsável; falecido e anonimizado, nunca.
+ */
+const inviteBlock = (member: Member): 'dependent' | 'closed' | null => {
+  if (member.status === 'DECEASED' || member.status === 'ANONYMIZED') return 'closed';
+  if (member.responsibleId || member.responsible?.id || isKnownMinor(member.birthDate)) return 'dependent';
+  return null;
+};
+
 const MEMBER_TYPE_LABELS: Record<MemberType, string> = {
   MEMBER: 'Membro',
   AGENT: 'Agente de pastoral',
@@ -188,6 +240,12 @@ const MembersPage: React.FC = () => {
   const canDeleteMembers = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN', 'COMMUNITY_COORDINATOR'].includes(
     String(authUser?.role ?? ''),
   );
+  // Vínculos de comunidade (adicionar, remover, tornar principal) e as ações
+  // LGPD da ficha têm o mesmo piso da exclusão na API (coordenação de comunidade)
+  const canManageLinks = canDeleteMembers;
+  // Plataforma e diocese alcançam milhares de comunidades: nada de baixar a
+  // lista inteira — os seletores buscam no servidor (30 por vez)
+  const wideScope = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN'].includes(String(authUser?.role ?? ''));
   const [members, setMembers] = useState<Member[]>([]);
   const [communities, setCommunities] = useState<Community[]>([]);
   const [loading, setLoading] = useState(true);
@@ -213,6 +271,13 @@ const MembersPage: React.FC = () => {
   const [linkCommunityToAdd, setLinkCommunityToAdd] = useState('');
   const [linkConsent, setLinkConsent] = useState(false);
   const [linkBusy, setLinkBusy] = useState(false);
+  // Ficha completa sendo buscada (a lista não traz CPF, RG, endereço e observações)
+  const [openingMemberId, setOpeningMemberId] = useState<string | null>(null);
+  // Ações LGPD da ficha
+  const [lgpdBusy, setLgpdBusy] = useState(false);
+  const [anonymizeWord, setAnonymizeWord] = useState('');
+  // Membros › Excluídos (restaurar ou anonimizar)
+  const [showDeleted, setShowDeleted] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Estados para visualização híbrida (preferência persistida por página)
@@ -229,6 +294,8 @@ const MembersPage: React.FC = () => {
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
   const [filterCommunity, setFilterCommunity] = useState('');
+  // Nome da comunidade do filtro (busca no servidor): o cadastro rápido abre nela
+  const [filterCommunityName, setFilterCommunityName] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
 
   /**
@@ -241,6 +308,11 @@ const MembersPage: React.FC = () => {
   const serverPagedRef = useRef(false);
   const [serverTotal, setServerTotal] = useState(0);
   const [listLoading, setListLoading] = useState(false);
+  // Falha ao carregar a lista: aparece como erro, nunca como "nenhum membro"
+  const [membersLoadError, setMembersLoadError] = useState<string | null>(null);
+  // Ficha enviada sem comunidade: erro escrito no próprio campo
+  const [communityMissing, setCommunityMissing] = useState(false);
+  const communityFieldRef = useRef<HTMLDivElement>(null);
   const debouncedSearch = useDebouncedValue(searchTerm.trim(), 350);
   const requestSeq = useRef(0);
 
@@ -249,8 +321,14 @@ const MembersPage: React.FC = () => {
   const [invitePreset, setInvitePreset] = useState<InvitePreset | null>(null);
   const [showQuick, setShowQuick] = useState(false);
 
-  // Padroeiros das comunidades — avatar nas opções do seletor de comunidade
-  const { patronsByEntity: communityPatrons } = usePatronSaints('community');
+  // Padroeiros das comunidades — avatar nas opções do seletor de comunidade. Só
+  // pede os vínculos das comunidades da lista (uma consulta de até 200); acima
+  // disso (plataforma) fica sem o avatar em vez de baixar o país inteiro
+  const patronCommunityIds = useMemo(
+    () => (communities.length <= 200 ? communities.map((community) => community.id) : []),
+    [communities],
+  );
+  const { patronsByEntity: communityPatrons } = usePatronSaints('community', patronCommunityIds);
   const communityOptions = communities.map((community) => {
     const patron = communityPatrons[community.id]?.[0];
     return {
@@ -302,10 +380,34 @@ const MembersPage: React.FC = () => {
     fetchData();
   }, []);
 
+  // Comunidades: uma vez por montagem (não a cada gravação) e só no escopo da
+  // paróquia para baixo; no escopo amplo os seletores buscam no servidor
+  useEffect(() => {
+    if (wideScope) return;
+    let active = true;
+    api
+      .get<Community[]>('/communities')
+      .then(({ data }) => {
+        if (active) setCommunities(Array.isArray(data) ? data : []);
+      })
+      .catch((error) => {
+        if (active) notify.error(getErrorMessage(error, 'Não foi possível carregar as comunidades'));
+      });
+    return () => {
+      active = false;
+    };
+  }, [wideScope]);
+
   // Reset página quando filtros mudam
   useEffect(() => {
     setCurrentPage(1);
   }, [searchTerm, filterCommunity, filterStatus, sortField, sortDirection]);
+
+  // Seleção em lote vale só para a página que está na tela: trocar de página,
+  // busca, filtro, ordem ou visão desmarca tudo (nada fora da vista é excluído)
+  useEffect(() => {
+    setSelectedMembers([]);
+  }, [currentPage, itemsPerPage, searchTerm, filterCommunity, filterStatus, sortField, sortDirection, viewMode]);
 
   const fetchMembers = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -323,18 +425,26 @@ const MembersPage: React.FC = () => {
         },
       });
       if (seq !== requestSeq.current) return;
+      setMembersLoadError(null);
       if (isPagedResponse<Member>(data)) {
         serverPagedRef.current = true;
         setMembers(data.items);
         setServerTotal(data.total);
         setServerPaged(true);
+        // A página aberta deixou de existir (ex.: excluiu todos da última página)
+        const lastPage = Math.max(1, Math.ceil(data.total / itemsPerPage));
+        if (currentPage > lastPage) setCurrentPage(lastPage);
       } else {
         serverPagedRef.current = false;
         setMembers(Array.isArray(data) ? data : []);
         setServerPaged(false);
       }
     } catch (error) {
-      if (seq === requestSeq.current) notify.error(getErrorMessage(error, 'Erro ao carregar os membros'));
+      if (seq === requestSeq.current) {
+        const message = getErrorMessage(error, 'Não foi possível carregar os membros');
+        setMembersLoadError(message);
+        notify.error(message);
+      }
     } finally {
       if (seq === requestSeq.current) setListLoading(false);
     }
@@ -346,20 +456,27 @@ const MembersPage: React.FC = () => {
   }, [fetchMembers]);
 
   const fetchData = async () => {
-    const token = localStorage.getItem('token');
-    await Promise.all([
-      fetchMembers(),
-      axios
-        .get(`${API_URL}/communities`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-        .then((communitiesRes) => setCommunities(communitiesRes.data))
-        .catch((error) => {
-          console.error('Erro ao carregar comunidades:', error);
-          notify.error('Erro ao carregar as comunidades');
-        }),
-    ]);
+    await fetchMembers();
     setLoading(false);
+  };
+
+  /**
+   * Abre a ficha para edição SEMPRE a partir de GET /members/:id: a lista não
+   * traz (ou deixará de trazer) CPF, RG, endereço, filiação e observações, e
+   * salvar o formulário montado com a linha da lista apagaria esses campos.
+   * A linha da lista completa o que a ficha não traz (responsável, acesso ao app).
+   */
+  const openEdit = async (member: Member) => {
+    if (openingMemberId) return;
+    setOpeningMemberId(member.id);
+    try {
+      const { data } = await api.get<Member>(`/members/${member.id}`);
+      handleEdit({ ...member, ...data, community: { ...member.community, ...data.community } });
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível abrir a ficha'));
+    } finally {
+      setOpeningMemberId(null);
+    }
   };
 
   /** Abre a ficha de um membro (mesmo fora da página atual da lista). */
@@ -367,7 +484,7 @@ const MembersPage: React.FC = () => {
     setShowQuick(false);
     const local = members.find((member) => member.id === memberId);
     if (local) {
-      handleEdit(local);
+      await openEdit(local);
       return;
     }
     try {
@@ -397,54 +514,65 @@ const MembersPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.communityId) {
+      // Além do aviso, o erro fica escrito no campo e o foco vai para ele
+      setCommunityMissing(true);
       notify.warning('Selecione a comunidade do membro.');
+      communityFieldRef.current?.scrollIntoView({ block: 'center' });
+      document.getElementById('membro-comunidade')?.focus();
       return;
     }
 
-    try {
-      const token = localStorage.getItem('token');
-      const payload = {
-        ...formData,
-        gender: formData.gender || undefined,
-        maritalStatus: formData.maritalStatus || undefined,
-        memberType: formData.memberType || undefined,
-        // Data civil: meia-noite UTC do dia digitado (exibida sempre pela parte AAAA-MM-DD)
-        birthDate: civilDateToIso(formData.birthDate),
-        // +55DDNÚMERO (o backend normaliza de novo). Na edição, campo intocado não
-        // é enviado: telefone gravado fora do padrão não pode ser reescrito.
-        phone: editingMember
-          ? phoneForApiOnEdit(formData.phone, editingMember.phone)
-          : phoneForApi(formData.phone),
-        emergencyContactPhone: editingMember
-          ? phoneForApiOnEdit(formData.emergencyContactPhone, editingMember.emergencyContactPhone)
-          : phoneForApi(formData.emergencyContactPhone),
-        // Cônjuge: null remove o vínculo (o backend sincroniza os dois lados)
-        spouseId: formData.spouseId || null,
-        // Responsável (pai/mãe): obrigatório p/ menores na catequese
-        responsibleId: formData.responsibleId || null,
-      };
+    // Trava de envio: clique duplo (ou Enter + clique) não grava duas vezes
+    await salvarMembro.run(async () => {
+      try {
+        const token = localStorage.getItem('token');
+        // Na edição, campo esvaziado vai como null (apaga o valor gravado); omitido,
+        // o servidor manteria o antigo e a tela diria "atualizado" sem mudar nada
+        const cleared = editingMember ? null : undefined;
+        const payload = {
+          ...formData,
+          gender: formData.gender || cleared,
+          maritalStatus: formData.maritalStatus || cleared,
+          memberType: formData.memberType || cleared,
+          // Data civil: meia-noite UTC do dia digitado (exibida sempre pela parte AAAA-MM-DD)
+          birthDate: formData.birthDate.trim() ? civilDateToIso(formData.birthDate) : cleared,
+          // +55DDNÚMERO (o backend normaliza de novo). Na edição, campo intocado não
+          // é enviado: telefone gravado fora do padrão não pode ser reescrito.
+          phone: editingMember
+            ? phoneForApiOnEdit(formData.phone, editingMember.phone)
+            : phoneForApi(formData.phone),
+          emergencyContactPhone: editingMember
+            ? phoneForApiOnEdit(formData.emergencyContactPhone, editingMember.emergencyContactPhone)
+            : phoneForApi(formData.emergencyContactPhone),
+          // Cônjuge: null remove o vínculo (o backend sincroniza os dois lados)
+          spouseId: formData.spouseId || null,
+          // Responsável (pai/mãe): obrigatório p/ menores na catequese
+          responsibleId: formData.responsibleId || null,
+        };
 
-      if (editingMember) {
-        await axios.patch(
-          `${API_URL}/members/${editingMember.id}`,
-          payload,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        notify.success('Membro atualizado com sucesso!');
-      } else {
-        await axios.post(`${API_URL}/members`, payload, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        notify.success('Membro criado com sucesso!');
+        if (editingMember) {
+          await axios.patch(
+            `${API_URL}/members/${editingMember.id}`,
+            payload,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          notify.success('Membro atualizado com sucesso!');
+        } else {
+          await axios.post(`${API_URL}/members`, payload, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          notify.success('Membro criado com sucesso!');
+        }
+
+        setShowModal(false);
+        resetForm();
+        fetchData();
+      } catch (error) {
+        // Mensagem da API em português (ex.: trava de troca de comunidade); o
+        // formulário continua aberto com o que foi digitado
+        notify.error(getErrorMessage(error, 'Não foi possível salvar o membro'));
       }
-
-      setShowModal(false);
-      resetForm();
-      fetchData();
-    } catch (error: any) {
-      console.error('Erro ao salvar membro:', error);
-      notify.error(error.response?.data?.message || 'Erro ao salvar membro');
-    }
+    });
   };
 
   const handleEdit = (member: Member) => {
@@ -481,6 +609,7 @@ const MembersPage: React.FC = () => {
     setShowModal(true);
     setLinkCommunityToAdd('');
     setLinkConsent(false);
+    setAnonymizeWord('');
     void loadMemberLinks(member.id);
   };
 
@@ -503,6 +632,10 @@ const MembersPage: React.FC = () => {
       notify.warning('Selecione a comunidade para vincular');
       return;
     }
+    if ((memberLinks ?? []).some((link) => link.communityId === linkCommunityToAdd)) {
+      notify.warning('O membro já está ligado a esta comunidade.');
+      return;
+    }
     if (!linkConsent) {
       notify.warning('Confirme o consentimento do membro (LGPD) para criar o vínculo');
       return;
@@ -519,8 +652,8 @@ const MembersPage: React.FC = () => {
       setLinkConsent(false);
       await loadMemberLinks(editingMember.id);
       fetchData();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao criar vínculo');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível criar o vínculo'));
     } finally {
       setLinkBusy(false);
     }
@@ -543,8 +676,8 @@ const MembersPage: React.FC = () => {
       notify.success('Vínculo removido.');
       await loadMemberLinks(editingMember.id);
       fetchData();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao remover vínculo');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível remover o vínculo'));
     } finally {
       setLinkBusy(false);
     }
@@ -566,10 +699,19 @@ const MembersPage: React.FC = () => {
         authHeaders(),
       );
       notify.success(`${communityName} agora é a comunidade principal.`);
+      // A ficha aberta passa a ter a nova principal: o "Atualizar" depois não
+      // pode mandar a antiga (o servidor entenderia como troca de volta)
+      setEditingMember((current) =>
+        current
+          ? { ...current, community: communities.find((c) => c.id === communityId) ?? { id: communityId, name: communityName } }
+          : current,
+      );
+      setFormData((current) => ({ ...current, communityId }));
+      setFormBaseline((baseline) => (baseline ? JSON.stringify({ ...JSON.parse(baseline), communityId }) : baseline));
       await loadMemberLinks(editingMember.id);
       fetchData();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao trocar a comunidade principal');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível trocar a comunidade principal'));
     } finally {
       setLinkBusy(false);
     }
@@ -603,20 +745,76 @@ const MembersPage: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    const confirmed = await confirm.delete('este membro');
+  /** LGPD: cópia dos dados do cadastro (pedido do titular ou do responsável) */
+  const handleExportMemberData = async () => {
+    if (!editingMember || lgpdBusy) return;
+    setLgpdBusy(true);
+    try {
+      const { data } = await api.get(`/members/${editingMember.id}/export`);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const slug = editingMember.fullName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      link.download = `dados-${slug || 'membro'}-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      notify.success('Arquivo com os dados baixado. Entregue à pessoa por um canal seguro.');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível baixar os dados'));
+    } finally {
+      setLgpdBusy(false);
+    }
+  };
+
+  /** LGPD: eliminação dos dados pessoais (irreversível) */
+  const handleAnonymize = async () => {
+    if (!editingMember || lgpdBusy || anonymizeWord.trim().toUpperCase() !== ANONYMIZE_WORD) return;
+    const ok = await confirmAction({
+      title: `Anonimizar ${editingMember.fullName}?`,
+      text:
+        'Nome, CPF, RG, endereço, contatos e observações deste cadastro serão apagados de vez. ' +
+        'Os assentos de sacramento e os lançamentos financeiros continuam guardados. Não há como desfazer.',
+      confirmLabel: 'Anonimizar',
+      danger: true,
+    });
+    if (!ok) return;
+    setLgpdBusy(true);
+    try {
+      await api.post(`/members/${editingMember.id}/anonymize`);
+      notify.success('Cadastro anonimizado: os dados pessoais foram apagados.');
+      setShowModal(false);
+      resetForm();
+      fetchData();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível anonimizar o cadastro'));
+    } finally {
+      setLgpdBusy(false);
+    }
+  };
+
+  const handleDelete = async (member: Member) => {
+    const confirmed = await confirmAction({
+      title: `Excluir ${member.fullName}?`,
+      text: DELETE_MEMBER_TEXT,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/members/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      notify.success('Membro excluído com sucesso!');
+      await api.delete(`/members/${member.id}`);
+      notify.success(`${member.fullName} foi excluído(a) da lista de membros.`);
       fetchData();
-    } catch (error: any) {
-      console.error('Erro ao excluir membro:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir membro');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir o membro'));
     }
   };
 
@@ -651,6 +849,7 @@ const MembersPage: React.FC = () => {
       emergencyContactRelation: '',
     });
     setEditingMember(null);
+    setCommunityMissing(false);
   };
 
   const getMaritalStatusLabel = (status?: string) => {
@@ -679,11 +878,7 @@ const MembersPage: React.FC = () => {
 
   // Seleção múltipla
   const handleSelectAll = () => {
-    if (selectedMembers.length === paginatedMembers.length) {
-      setSelectedMembers([]);
-    } else {
-      setSelectedMembers(paginatedMembers.map(m => m.id));
-    }
+    setSelectedMembers(allOnPageSelected ? [] : paginatedMembers.map((member) => member.id));
   };
 
   const handleSelectMember = (memberId: string) => {
@@ -696,41 +891,48 @@ const MembersPage: React.FC = () => {
 
   // Ações em lote
   const handleBulkDelete = async () => {
-    if (selectedMembers.length === 0) return;
-    const confirmed = await confirm.delete(`${selectedMembers.length} membro(s)`);
+    const targets = selectedOnPage;
+    if (targets.length === 0) return;
+    const confirmed = await confirmAction({
+      title: targets.length === 1 ? `Excluir ${targets[0].fullName}?` : `Excluir ${targets.length} membros?`,
+      text: `${targets.length === 1 ? '' : `Serão excluídos: ${namesPreview(targets.map((member) => member.fullName))}. `}${DELETE_MEMBER_TEXT}`,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) return;
 
-    try {
-      const token = localStorage.getItem('token');
-      await Promise.all(
-        selectedMembers.map(id =>
-          axios.delete(`${API_URL}/members/${id}`, {
-            headers: { Authorization: `Bearer ${token}` },
-          })
-        )
+    // Um por vez, sem parar no primeiro erro: quem não pôde ser excluído
+    // aparece com o motivo (ex.: dízimo automático ativo)
+    const { done, failed } = await runEach(targets, (member) => api.delete(`/members/${member.id}`));
+    if (done.length > 0) notify.success(`${done.length} membro(s) excluído(s).`);
+    if (failed.length > 0) {
+      notify.error(
+        `${failed.length} não puderam ser excluídos (${namesPreview(failed.map(({ item }) => item.fullName), 3)}): ` +
+          getErrorMessage(failed[0].error, 'tente de novo'),
       );
-      notify.success('Membros excluídos com sucesso!');
-      setSelectedMembers([]);
-      fetchData();
-    } catch (error) {
-      console.error('Erro ao excluir membros:', error);
-      notify.error('Erro ao excluir alguns membros');
     }
+    setSelectedMembers([]);
+    fetchData();
   };
 
   // Exportar CSV
   const handleExportCSV = async () => {
-    // Paginado no servidor: a página atual não é tudo — busca a lista inteira do
-    // escopo (GET sem `page`) e aplica os mesmos filtros da tela
-    let rows = filteredAndSortedMembers;
-    if (serverPaged) {
-      try {
-        const { data } = await api.get('/members');
-        rows = applyLocalFilters(Array.isArray(data) ? data : isPagedResponse<Member>(data) ? data.items : []);
-      } catch (error) {
-        notify.error(getErrorMessage(error, 'Não foi possível exportar'));
-        return;
-      }
+    // Exportação própria do servidor (registrada na auditoria, só as colunas da
+    // planilha), com a mesma busca e os mesmos filtros da tela
+    let rows: MemberExportRow[];
+    try {
+      const { data } = await api.get<MemberExportRow[]>('/members/export', {
+        params: {
+          search: debouncedSearch || undefined,
+          communityId: filterCommunity || undefined,
+          status: filterStatus || undefined,
+        },
+        timeout: 120_000,
+      });
+      rows = Array.isArray(data) ? data : [];
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível exportar'));
+      return;
     }
     // Excel pt-BR: ';', BOM UTF-8, datas dd/mm/aaaa e rótulos em português
     downloadCsv(
@@ -758,7 +960,7 @@ const MembersPage: React.FC = () => {
         enumLabel(MARITAL_STATUS_CSV, member.maritalStatus),
         member.email || '',
         formatPhoneDisplay(member.phone),
-        member.community.name,
+        member.community?.name || '',
         enumLabel(MEMBER_STATUS_CSV, member.status),
         enumLabel(MEMBER_TYPE_CSV, member.memberType),
         member.city || '',
@@ -768,13 +970,12 @@ const MembersPage: React.FC = () => {
     );
   };
 
-  /** Filtros do modo local (servidor antigo e exportação). */
+  /** Filtros do modo local (servidor antigo). */
   const applyLocalFilters = (list: Member[]) =>
     list.filter((member) => {
       const matchesSearch =
         member.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
         member.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        member.cpf?.includes(searchTerm) ||
         member.community.name.toLowerCase().includes(searchTerm.toLowerCase());
 
       const matchesCommunity = filterCommunity ? member.community.id === filterCommunity : true;
@@ -818,6 +1019,13 @@ const MembersPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [members, serverPaged, searchTerm, filterCommunity, filterStatus, sortField, sortDirection]);
 
+  const hasMemberFilters = Boolean(searchTerm.trim() || filterCommunity || filterStatus);
+  const clearMemberFilters = () => {
+    setSearchTerm('');
+    setFilterCommunity('');
+    setFilterStatus('');
+  };
+
   // Paginação (no modo do servidor a lista já é a página pedida)
   const totalCount = serverPaged ? serverTotal : filteredAndSortedMembers.length;
   const totalPages = Math.ceil(totalCount / itemsPerPage);
@@ -827,6 +1035,26 @@ const MembersPage: React.FC = () => {
     return filteredAndSortedMembers.slice(start, start + itemsPerPage);
   }, [filteredAndSortedMembers, currentPage, itemsPerPage, serverPaged]);
 
+  // Seleção em lote: só conta quem está na página aberta (a seleção é zerada
+  // ao trocar de página, busca, filtro ou visão)
+  const selectedOnPage = paginatedMembers.filter((member) => selectedMembers.includes(member.id));
+  const allOnPageSelected = paginatedMembers.length > 0 && selectedOnPage.length === paginatedMembers.length;
+
+  // Ficha do membro: alterações não salvas (o fundo não fecha; Esc pergunta)
+  const [formBaseline, setFormBaseline] = useState<string | null>(null);
+  useEffect(() => {
+    setFormBaseline(showModal ? JSON.stringify(formData) : null);
+    // Só o retrato do formulário no momento em que o modal abre
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showModal]);
+  const formDirty = formBaseline !== null && JSON.stringify(formData) !== formBaseline;
+  const closeMemberModal = () => {
+    setShowModal(false);
+    resetForm();
+  };
+  const memberDialog = useDialog({ open: showModal, onClose: closeMemberModal, isDirty: formDirty });
+  const salvarMembro = useSubmitLock();
+
   if (loading) return <div className="loading">Carregando...</div>;
 
   return (
@@ -834,9 +1062,18 @@ const MembersPage: React.FC = () => {
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="membros" /> Membros</h1>
         <div className="header-actions">
-          <button className="btn-export" onClick={() => void handleExportCSV()} title="Exportar CSV">
-            📥 Exportar
-          </button>
+          {/* Ação principal primeiro: no celular ela ocupa a primeira linha inteira */}
+          {canManageMembers && (
+            <button className="btn-primary" onClick={() => setShowModal(true)}>
+              + Novo Membro
+            </button>
+          )}
+          {/* Mesmo piso de GET /members/export (coordenador de pastoral) */}
+          {canManageMembers && (
+            <button className="btn-export" onClick={() => void handleExportCSV()} title="Exportar CSV">
+              📥 Exportar
+            </button>
+          )}
           {canDeleteMembers && (
             <Link to="/admin/importar" className="btn-export" style={{ textDecoration: 'none' }}>
               Importar planilha
@@ -847,9 +1084,9 @@ const MembersPage: React.FC = () => {
               Cadastro rápido
             </button>
           )}
-          {canManageMembers && (
-            <button className="btn-primary" onClick={() => setShowModal(true)}>
-              + Novo Membro
+          {canDeleteMembers && (
+            <button className="btn-export" onClick={() => setShowDeleted(true)} title="Restaurar ou anonimizar cadastros excluídos">
+              Excluídos
             </button>
           )}
         </div>
@@ -860,20 +1097,35 @@ const MembersPage: React.FC = () => {
         <div className="filters-row">
           <input
             type="text"
-            placeholder={serverPaged ? 'Buscar por nome, telefone ou CPF...' : 'Buscar por nome, email, CPF ou comunidade...'}
+            placeholder={serverPaged ? 'Buscar por nome, telefone ou CPF...' : 'Buscar por nome, e-mail ou comunidade...'}
             aria-label="Buscar membros"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="search-input"
           />
-          <SearchSelect
-            options={communityOptions}
-            value={filterCommunity}
-            onChange={setFilterCommunity}
-            placeholder="Todas as comunidades"
-            allOption
-            searchPlaceholder="Buscar comunidade ou paróquia..."
-          />
+          {wideScope ? (
+            <CommunitySearchSelect
+              value={filterCommunity}
+              onChange={(id, community) => {
+                setFilterCommunity(id);
+                setFilterCommunityName(community?.name ?? '');
+              }}
+              placeholder="Todas as comunidades"
+              allOption
+              searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+              ariaLabel="Filtrar por comunidade"
+            />
+          ) : (
+            <SearchSelect
+              options={communityOptions}
+              value={filterCommunity}
+              onChange={setFilterCommunity}
+              placeholder="Todas as comunidades"
+              allOption
+              searchPlaceholder="Buscar comunidade ou paróquia..."
+              ariaLabel="Filtrar por comunidade"
+            />
+          )}
           <SearchSelect
             options={statusOptions}
             value={filterStatus}
@@ -881,6 +1133,7 @@ const MembersPage: React.FC = () => {
             placeholder="Todos os status"
             allOption
             searchPlaceholder="Buscar status..."
+            ariaLabel="Filtrar por situação"
           />
         </div>
 
@@ -888,6 +1141,7 @@ const MembersPage: React.FC = () => {
           <div className="view-toggle">
             <button
               className={`toggle-btn ${viewMode === 'cards' ? 'active' : ''}`}
+              aria-pressed={viewMode === 'cards'}
               onClick={() => setViewMode('cards')}
               title="Visualização em Cards"
             >
@@ -895,6 +1149,7 @@ const MembersPage: React.FC = () => {
             </button>
             <button
               className={`toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
+              aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode('table')}
               title="Visualização em Tabela"
             >
@@ -904,8 +1159,9 @@ const MembersPage: React.FC = () => {
           
           {viewMode === 'table' && (
             <div className="items-per-page">
-              <label>Itens por página:</label>
+              <label htmlFor="membros-por-pagina">Itens por página:</label>
               <select
+                id="membros-por-pagina"
                 value={itemsPerPage}
                 onChange={(e) => {
                   setItemsPerPage(Number(e.target.value));
@@ -923,9 +1179,10 @@ const MembersPage: React.FC = () => {
       </div>
 
       {/* Ações em lote */}
-      {canDeleteMembers && selectedMembers.length > 0 && (
+      {/* Só na tabela (a única visão com caixas de seleção) */}
+      {canDeleteMembers && viewMode === 'table' && selectedOnPage.length > 0 && (
         <div className="bulk-actions">
-          <span>{selectedMembers.length} membro(s) selecionado(s)</span>
+          <span>{selectedOnPage.length} membro(s) selecionado(s)</span>
           <button className="btn-bulk-delete" onClick={handleBulkDelete}>
             Excluir Selecionados
           </button>
@@ -941,13 +1198,47 @@ const MembersPage: React.FC = () => {
         {serverPaged ? ' · ordenado por nome' : ''}
       </div>
 
-      {/* Visualização em Cards */}
-      {viewMode === 'cards' && (
-        <div className="members-grid">
-          {paginatedMembers.length === 0 ? (
-            <p className="no-results">Nenhum membro encontrado.</p>
+      {/* Lista vazia: erro ao carregar, nenhum cadastro ainda ou busca sem resultado */}
+      {paginatedMembers.length === 0 && (
+        <div className="members-empty">
+          {membersLoadError ? (
+            <ErrorState message={membersLoadError} onRetry={() => void fetchMembers()} />
+          ) : totalCount === 0 && !hasMemberFilters ? (
+            <EmptyState
+              title="Nenhum membro cadastrado ainda"
+              description={
+                canManageMembers
+                  ? 'Cadastre o primeiro ou traga a lista que a paróquia já tem.'
+                  : 'Quando a coordenação cadastrar os membros, eles aparecem aqui.'
+              }
+            >
+              {canManageMembers && (
+                <div className="members-empty-actions">
+                  <button type="button" className="ui-btn ui-btn--primary" onClick={() => setShowModal(true)}>
+                    + Novo membro
+                  </button>
+                  {canDeleteMembers && (
+                    <Link to="/admin/importar" className="ui-btn ui-btn--secondary">
+                      Importar planilha
+                    </Link>
+                  )}
+                </div>
+              )}
+            </EmptyState>
           ) : (
-            paginatedMembers.map((member) => (
+            <EmptyState
+              title="Nenhum membro encontrado para essa busca"
+              description="Confira o que foi digitado ou procure sem os filtros."
+              action={hasMemberFilters ? { label: 'Limpar busca e filtros', onClick: clearMemberFilters } : undefined}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Visualização em Cards */}
+      {viewMode === 'cards' && paginatedMembers.length > 0 && (
+        <div className="members-grid">
+          {paginatedMembers.map((member) => (
               <div key={member.id} className="entity-card">
                 <div className="entity-card-header">
                   <div className="entity-monogram" style={{ background: avatarColor(member.fullName) }}>
@@ -980,16 +1271,16 @@ const MembersPage: React.FC = () => {
                           Vínculo secundário
                         </span>
                       )}
+                      {member.consentRevoked && (
+                        <span className="ui-badge ui-badge--error">Revogou o consentimento (LGPD)</span>
+                      )}
+                      {member.imageUseDenied && (
+                        <span className="ui-badge ui-badge--warning">Não autoriza uso de imagem</span>
+                      )}
                     </div>
                   </div>
                 </div>
                 <div className="entity-card-body">
-                  {member.cpf && (
-                    <div className="entity-field">
-                      <span className="entity-field-label">CPF</span>
-                      <span className="entity-field-value">{member.cpf}</span>
-                    </div>
-                  )}
                   {member.birthDate && (
                     <div className="entity-field">
                       <span className="entity-field-label">Nascimento</span>
@@ -1040,32 +1331,38 @@ const MembersPage: React.FC = () => {
                 </div>
                 <div className="entity-card-footer">
                   {canManageMembers && (
-                    <button className="entity-btn primary" onClick={() => handleEdit(member)}>
-                      Editar
+                    <button
+                      className="entity-btn primary"
+                      onClick={() => void openEdit(member)}
+                      disabled={openingMemberId === member.id}
+                    >
+                      {openingMemberId === member.id ? 'Abrindo…' : 'Editar'}
                     </button>
                   )}
                   <button className="entity-btn accent" onClick={() => openSacraments(member)} title={sacramentsLocked ? sacramentsTitle : undefined}>
                     Sacramentos{sacramentsLocked ? ' · plano completo' : ''}
                   </button>
-                  {canInvite && accessOf(member) && accessOf(member)!.state !== 'ACTIVE' && (
+                  {canInvite && accessOf(member) && accessOf(member)!.state !== 'ACTIVE' && !inviteBlock(member) && (
                     <button className="entity-btn" onClick={() => openInvite(member)}>
                       {accessOf(member)!.state === 'INVITED' ? 'Novo convite' : 'Convidar para o app'}
                     </button>
                   )}
+                  {canInvite && accessOf(member) && accessOf(member)!.state !== 'ACTIVE' && inviteBlock(member) === 'dependent' && (
+                    <span className="members-invite-note">Acesso pelo responsável</span>
+                  )}
                   {canDeleteMembers && (
-                    <button className="entity-btn danger" onClick={() => handleDelete(member.id)}>
+                    <button className="entity-btn danger" onClick={() => handleDelete(member)}>
                       Excluir
                     </button>
                   )}
                 </div>
               </div>
-            ))
-          )}
+          ))}
         </div>
       )}
 
       {/* Visualização em Tabela */}
-      {viewMode === 'table' && (
+      {viewMode === 'table' && paginatedMembers.length > 0 && (
         <div className="table-container entity-table">
           <table className="data-table">
             <thead>
@@ -1075,7 +1372,7 @@ const MembersPage: React.FC = () => {
                     <input
                       type="checkbox"
                       aria-label="Selecionar todos os membros da página"
-                      checked={selectedMembers.length === paginatedMembers.length && paginatedMembers.length > 0}
+                      checked={allOnPageSelected}
                       onChange={handleSelectAll}
                     />
                   </th>
@@ -1083,7 +1380,6 @@ const MembersPage: React.FC = () => {
                 <th className={serverPaged ? undefined : 'sortable'} onClick={() => handleSort('fullName')}>
                   Nome {!serverPaged && sortField === 'fullName' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
-                <th>CPF</th>
                 <th className={serverPaged ? undefined : 'sortable'} onClick={() => handleSort('email')}>
                   Email {!serverPaged && sortField === 'email' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
@@ -1103,12 +1399,7 @@ const MembersPage: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {paginatedMembers.length === 0 ? (
-                <tr>
-                  <td colSpan={canDeleteMembers ? 11 : 10} className="no-results-cell">Nenhum membro encontrado.</td>
-                </tr>
-              ) : (
-                paginatedMembers.map((member) => (
+              {paginatedMembers.map((member) => (
                   <tr key={member.id} className={selectedMembers.includes(member.id) ? 'selected' : ''}>
                     {canDeleteMembers && (
                       <td className="checkbox-col">
@@ -1123,26 +1414,41 @@ const MembersPage: React.FC = () => {
                     <td className="name-cell">
                       <strong>{member.fullName}</strong>
                     </td>
-                    <td>{member.cpf || '-'}</td>
                     <td>{member.email || '-'}</td>
                     <td>{formatPhoneDisplay(member.phone) || '-'}</td>
                     <td>
                       <span className="entity-chip soft-blue">{member.community.name}</span>
                     </td>
-                    <td>{statusChip(member.status)}</td>
+                    <td>
+                      <div className="entity-chips">
+                        {statusChip(member.status)}
+                        {member.consentRevoked && (
+                          <span className="ui-badge ui-badge--error">Revogou o consentimento (LGPD)</span>
+                        )}
+                        {member.imageUseDenied && (
+                          <span className="ui-badge ui-badge--warning">Não autoriza uso de imagem</span>
+                        )}
+                      </div>
+                    </td>
                     <td>{accessChip(member)}</td>
                     <td>{member.city ? `${member.city}/${member.state}` : '-'}</td>
                     <td>{new Date(member.createdAt).toLocaleDateString('pt-BR')}</td>
                     <td className="actions-cell">
                       {canManageMembers && (
-                        <button className="entity-icon-btn" onClick={() => handleEdit(member)} title="Editar" aria-label={`Editar ${member.fullName}`}>
+                        <button
+                          className="entity-icon-btn"
+                          onClick={() => void openEdit(member)}
+                          disabled={openingMemberId === member.id}
+                          title="Editar"
+                          aria-label={`Editar ${member.fullName}`}
+                        >
                           ✏️
                         </button>
                       )}
                       <button className="entity-icon-btn" onClick={() => openSacraments(member)} title={sacramentsTitle} aria-label={sacramentsLocked ? 'Sacramentos: recurso do plano completo' : `Sacramentos de ${member.fullName}`}>
                         ✝️
                       </button>
-                      {canInvite && accessOf(member) && accessOf(member)!.state !== 'ACTIVE' && (
+                      {canInvite && accessOf(member) && accessOf(member)!.state !== 'ACTIVE' && !inviteBlock(member) && (
                         <button
                           className="entity-icon-btn"
                           onClick={() => openInvite(member)}
@@ -1153,14 +1459,13 @@ const MembersPage: React.FC = () => {
                         </button>
                       )}
                       {canDeleteMembers && (
-                        <button className="entity-icon-btn danger" onClick={() => handleDelete(member.id)} title="Excluir" aria-label={`Excluir ${member.fullName}`}>
+                        <button className="entity-icon-btn danger" onClick={() => handleDelete(member)} title="Excluir" aria-label={`Excluir ${member.fullName}`}>
                           🗑️
                         </button>
                       )}
                     </td>
                   </tr>
-                ))
-              )}
+              ))}
             </tbody>
           </table>
         </div>
@@ -1206,35 +1511,38 @@ const MembersPage: React.FC = () => {
       )}
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => { setShowModal(false); resetForm(); }}>
-          <div className="modal-content modal-large member-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay" {...memberDialog.overlayProps}>
+          <div className="modal-content modal-large member-modal" {...memberDialog.dialogProps}>
             <div className="member-modal-header">
               <div className="member-modal-heading">
                 <span className="member-modal-kicker">{editingMember ? 'Editar membro' : 'Cadastro'}</span>
-                <h2>{editingMember ? editingMember.fullName : 'Novo membro'}</h2>
+                <h2 {...memberDialog.titleProps}>{editingMember ? editingMember.fullName : 'Novo membro'}</h2>
               </div>
-              <button
-                type="button"
-                className="member-modal-close"
-                aria-label="Fechar"
-                onClick={() => {
-                  setShowModal(false);
-                  resetForm();
-                }}
-              >
+              <button type="button" className="member-modal-close" aria-label="Fechar" onClick={closeMemberModal}>
                 ×
               </button>
             </div>
             <form onSubmit={handleSubmit} className="member-modal-form">
               <div className="member-modal-body">
+                {editingMember && (editingMember.consentRevoked || editingMember.imageUseDenied) && (
+                  <div className="member-consent-alerts" role="note">
+                    {editingMember.consentRevoked && (
+                      <span className="ui-badge ui-badge--error">Revogou o consentimento (LGPD)</span>
+                    )}
+                    {editingMember.imageUseDenied && (
+                      <span className="ui-badge ui-badge--warning">Não autoriza uso de imagem</span>
+                    )}
+                  </div>
+                )}
                 <div className="member-form-grid">
               {/* Dados Pessoais */}
               <fieldset>
                 <legend>📋 Dados Pessoais</legend>
                 
                 <div className="form-group">
-                  <label>Nome Completo *</label>
+                  <label htmlFor="membro-nome">Nome Completo *</label>
                   <input
+                    id="membro-nome"
                     type="text"
                     required
                     value={formData.fullName}
@@ -1244,8 +1552,9 @@ const MembersPage: React.FC = () => {
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>CPF</label>
+                    <label htmlFor="membro-cpf">CPF</label>
                     <input
+                      id="membro-cpf"
                       type="text"
                       maxLength={14}
                       value={formData.cpf}
@@ -1255,8 +1564,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label>RG</label>
+                    <label htmlFor="membro-rg">RG</label>
                     <input
+                      id="membro-rg"
                       type="text"
                       value={formData.rg}
                       onChange={(e) => setFormData({ ...formData, rg: e.target.value })}
@@ -1266,8 +1576,9 @@ const MembersPage: React.FC = () => {
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Sexo</label>
+                    <label htmlFor="membro-sexo">Sexo</label>
                     <select
+                      id="membro-sexo"
                       value={formData.gender}
                       onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
                     >
@@ -1279,8 +1590,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label>Data de Nascimento</label>
+                    <label htmlFor="membro-nascimento">Data de Nascimento</label>
                     <DateInput
+                      id="membro-nascimento"
                       value={formData.birthDate}
                       onChange={(value) => setFormData({ ...formData, birthDate: value })}
                     />
@@ -1289,8 +1601,9 @@ const MembersPage: React.FC = () => {
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Estado Civil</label>
+                    <label htmlFor="membro-estado-civil">Estado Civil</label>
                     <select
+                      id="membro-estado-civil"
                       value={formData.maritalStatus}
                       onChange={(e) => setFormData({ ...formData, maritalStatus: e.target.value })}
                     >
@@ -1304,8 +1617,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label>Profissão</label>
+                    <label htmlFor="membro-profissao">Profissão</label>
                     <input
+                      id="membro-profissao"
                       type="text"
                       value={formData.occupation}
                       onChange={(e) => setFormData({ ...formData, occupation: e.target.value })}
@@ -1320,8 +1634,9 @@ const MembersPage: React.FC = () => {
                 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Nome do Pai</label>
+                    <label htmlFor="membro-pai">Nome do Pai</label>
                     <input
+                      id="membro-pai"
                       type="text"
                       value={formData.fatherName}
                       onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
@@ -1329,8 +1644,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label>Nome da Mãe</label>
+                    <label htmlFor="membro-mae">Nome da Mãe</label>
                     <input
+                      id="membro-mae"
                       type="text"
                       value={formData.motherName}
                       onChange={(e) => setFormData({ ...formData, motherName: e.target.value })}
@@ -1339,8 +1655,9 @@ const MembersPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label>💍 Cônjuge (membro cadastrado)</label>
+                  <label htmlFor="membro-conjuge">💍 Cônjuge (membro cadastrado)</label>
                   <MemberPickerSelect
+                    id="membro-conjuge"
                     serverSearch={serverPaged}
                     localOptions={members
                       .filter((m) => m.id !== editingMember?.id)
@@ -1353,14 +1670,15 @@ const MembersPage: React.FC = () => {
                     communityId={formData.communityId || undefined}
                     placeholder="Sem cônjuge vinculado"
                   />
-                  <small style={{ color: '#8b97a4' }}>
+                  <small style={{ color: 'var(--parish-text-muted)' }}>
                     O vínculo vale nos dois sentidos e é usado pela regra “casais servem juntos” das escalas.
                   </small>
                 </div>
 
                 <div className="form-group">
-                  <label>👨‍👧 Responsável — pai/mãe (membro cadastrado)</label>
+                  <label htmlFor="membro-responsavel">👨‍👧 Responsável — pai/mãe (membro cadastrado)</label>
                   <MemberPickerSelect
+                    id="membro-responsavel"
                     serverSearch={serverPaged}
                     localOptions={members
                       .filter((m) => m.id !== editingMember?.id)
@@ -1373,7 +1691,7 @@ const MembersPage: React.FC = () => {
                     excludeId={editingMember?.id}
                     placeholder="Sem responsável vinculado"
                   />
-                  <small style={{ color: '#8b97a4' }}>
+                  <small style={{ color: 'var(--parish-text-muted)' }}>
                     Obrigatório para menores na catequese — é por este vínculo que a família acompanha,
                     autoriza (LGPD) e recebe os avisos no app.
                   </small>
@@ -1386,8 +1704,9 @@ const MembersPage: React.FC = () => {
                 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Email</label>
+                    <label htmlFor="membro-email">Email</label>
                     <input
+                      id="membro-email"
                       type="email"
                       value={formData.email}
                       onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -1395,8 +1714,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label>Celular</label>
+                    <label htmlFor="membro-celular">Celular</label>
                     <input
+                      id="membro-celular"
                       type="tel"
                       inputMode="tel"
                       autoComplete="tel"
@@ -1407,25 +1727,42 @@ const MembersPage: React.FC = () => {
                   </div>
                 </div>
 
-                {editingMember && !editingMember.userId && canInvite && accessOf(editingMember)?.state !== 'ACTIVE' && (
+                {editingMember && !editingMember.userId && canInvite && accessOf(editingMember)?.state !== 'ACTIVE' && inviteBlock(editingMember) !== 'closed' && (
                   <div className="form-group" style={{ marginTop: '0.5rem' }}>
-                    <label>Acesso ao app</label>
-                    <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <label id="membro-acesso-rotulo">Acesso ao app</label>
+                    <div
+                      role="group"
+                      aria-labelledby="membro-acesso-rotulo"
+                      style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+                    >
                       {accessChip(editingMember)}
-                      <button type="button" className="btn-small btn-surface" onClick={() => openInvite(editingMember)}>
-                        {accessOf(editingMember)?.state === 'INVITED' ? 'Enviar novo convite' : 'Convidar para o app'}
-                      </button>
-                      <small style={{ color: '#66788c' }}>
-                        A pessoa recebe um link, cria a própria senha e entra já ligada a este cadastro.
-                      </small>
+                      {inviteBlock(editingMember) === 'dependent' ? (
+                        <small style={{ color: '#66788c' }}>
+                          Acesso pelo responsável: dependente ou menor de idade não recebe convite próprio. A família
+                          acompanha pelo app do responsável.
+                        </small>
+                      ) : (
+                        <>
+                          <button type="button" className="btn-small btn-surface" onClick={() => openInvite(editingMember)}>
+                            {accessOf(editingMember)?.state === 'INVITED' ? 'Enviar novo convite' : 'Convidar para o app'}
+                          </button>
+                          <small style={{ color: '#66788c' }}>
+                            A pessoa recebe um link, cria a própria senha e entra já ligada a este cadastro.
+                          </small>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
 
                 {editingMember?.userId && editingMember.userId !== authUser?.id && canResetAccounts && (
                   <div className="form-group" style={{ marginTop: '0.5rem' }}>
-                    <label>Acesso ao app</label>
-                    <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <label id="membro-senha-rotulo">Acesso ao app</label>
+                    <div
+                      role="group"
+                      aria-labelledby="membro-senha-rotulo"
+                      style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+                    >
                       <button
                         type="button"
                         className="btn-small btn-surface"
@@ -1448,8 +1785,9 @@ const MembersPage: React.FC = () => {
                 
                 <div className="form-row">
                   <div className="form-group" style={{flex: '0 0 200px'}}>
-                    <label>CEP</label>
+                    <label htmlFor="membro-cep">CEP</label>
                     <input
+                      id="membro-cep"
                       type="text"
                       maxLength={9}
                       value={formData.zipCode}
@@ -1461,8 +1799,9 @@ const MembersPage: React.FC = () => {
 
                 <div className="form-row">
                   <div className="form-group" style={{flex: '3'}}>
-                    <label>Rua</label>
+                    <label htmlFor="membro-rua">Rua</label>
                     <input
+                      id="membro-rua"
                       type="text"
                       value={formData.street}
                       onChange={(e) => setFormData({ ...formData, street: e.target.value })}
@@ -1470,8 +1809,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group" style={{flex: '1'}}>
-                    <label>Número</label>
+                    <label htmlFor="membro-numero">Número</label>
                     <input
+                      id="membro-numero"
                       type="text"
                       value={formData.number}
                       onChange={(e) => setFormData({ ...formData, number: e.target.value })}
@@ -1480,8 +1820,9 @@ const MembersPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label>Complemento</label>
+                  <label htmlFor="membro-complemento">Complemento</label>
                   <input
+                    id="membro-complemento"
                     type="text"
                     value={formData.complement}
                     onChange={(e) => setFormData({ ...formData, complement: e.target.value })}
@@ -1491,8 +1832,9 @@ const MembersPage: React.FC = () => {
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Bairro</label>
+                    <label htmlFor="membro-bairro">Bairro</label>
                     <input
+                      id="membro-bairro"
                       type="text"
                       value={formData.neighborhood}
                       onChange={(e) => setFormData({ ...formData, neighborhood: e.target.value })}
@@ -1500,8 +1842,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label>Cidade</label>
+                    <label htmlFor="membro-cidade">Cidade</label>
                     <input
+                      id="membro-cidade"
                       type="text"
                       value={formData.city}
                       onChange={(e) => setFormData({ ...formData, city: e.target.value })}
@@ -1509,8 +1852,9 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group" style={{flex: '0 0 100px'}}>
-                    <label>Estado</label>
+                    <label htmlFor="membro-estado">Estado</label>
                     <input
+                      id="membro-estado"
                       type="text"
                       maxLength={2}
                       value={formData.state}
@@ -1526,15 +1870,34 @@ const MembersPage: React.FC = () => {
                 <legend>⛪ Comunidade e Status</legend>
                 
                 <div className="form-row">
-                  <div className="form-group">
-                    <label>Comunidade *</label>
-                    <SearchSelect
-                      options={communityOptions}
-                      value={formData.communityId}
-                      onChange={(communityId) => setFormData({ ...formData, communityId })}
-                      placeholder="Selecione uma comunidade"
-                      searchPlaceholder="Buscar comunidade..."
-                    />
+                  <div className="form-group" ref={communityFieldRef}>
+                    <label htmlFor="membro-comunidade">Comunidade *</label>
+                    {wideScope ? (
+                      <CommunitySearchSelect
+                        id="membro-comunidade"
+                        value={formData.communityId}
+                        onChange={(communityId) => setFormData({ ...formData, communityId })}
+                        placeholder="Selecione uma comunidade"
+                        searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                        selectedLabel={
+                          editingMember?.community?.id === formData.communityId ? editingMember?.community?.name : undefined
+                        }
+                      />
+                    ) : (
+                      <SearchSelect
+                        id="membro-comunidade"
+                        options={communityOptions}
+                        value={formData.communityId}
+                        onChange={(communityId) => setFormData({ ...formData, communityId })}
+                        placeholder="Selecione uma comunidade"
+                        searchPlaceholder="Buscar comunidade..."
+                      />
+                    )}
+                    {communityMissing && !formData.communityId && (
+                      <span className="ui-field-error" role="alert">
+                        Escolha a comunidade do membro.
+                      </span>
+                    )}
                   </div>
 
                   <div className="form-group">
@@ -1656,7 +2019,7 @@ const MembersPage: React.FC = () => {
                             <small style={{ color: '#66788c', fontWeight: 500 }}> · principal</small>
                           )}
                         </span>
-                        {!link.isPrimary && (
+                        {!link.isPrimary && canManageLinks && (
                           <>
                             <button
                               type="button"
@@ -1680,54 +2043,125 @@ const MembersPage: React.FC = () => {
                       </div>
                     ))}
                   </div>
-                  <div className="form-group">
-                    <label>Adicionar vínculo secundário</label>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <select
-                        value={linkCommunityToAdd}
-                        onChange={(e) => setLinkCommunityToAdd(e.target.value)}
-                        style={{ flex: 1, minWidth: 220 }}
+                  {!canManageLinks && (
+                    <p style={{ color: '#66788c', fontSize: '0.85rem', margin: 0 }}>
+                      Para mudar as comunidades deste membro, fale com a coordenação da comunidade ou a secretaria.
+                    </p>
+                  )}
+                  {canManageLinks && (
+                    <div className="form-group">
+                      <label htmlFor="membro-vinculo-secundario">Adicionar vínculo secundário</label>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        {wideScope ? (
+                          <div style={{ flex: 1, minWidth: 220 }}>
+                            <CommunitySearchSelect
+                              id="membro-vinculo-secundario"
+                              value={linkCommunityToAdd}
+                              onChange={(communityId) => setLinkCommunityToAdd(communityId)}
+                              placeholder="Selecione a comunidade"
+                              searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                            />
+                          </div>
+                        ) : (
+                          <select
+                            id="membro-vinculo-secundario"
+                            value={linkCommunityToAdd}
+                            onChange={(e) => setLinkCommunityToAdd(e.target.value)}
+                            style={{ flex: 1, minWidth: 220 }}
+                          >
+                            <option value="">Selecione a comunidade</option>
+                            {communities
+                              .filter(
+                                (community) =>
+                                  !(memberLinks ?? []).some((link) => link.communityId === community.id),
+                              )
+                              .map((community) => (
+                                <option key={community.id} value={community.id}>
+                                  {community.name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-small btn-submit"
+                          disabled={linkBusy || !linkCommunityToAdd || !linkConsent}
+                          onClick={handleAddLink}
+                        >
+                          {linkBusy ? 'Salvando...' : 'Adicionar'}
+                        </button>
+                      </div>
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          marginTop: 8,
+                          fontSize: '0.85rem',
+                          color: '#48607a',
+                          cursor: 'pointer',
+                        }}
                       >
-                        <option value="">Selecione a comunidade</option>
-                        {communities
-                          .filter(
-                            (community) =>
-                              !(memberLinks ?? []).some((link) => link.communityId === community.id),
-                          )
-                          .map((community) => (
-                            <option key={community.id} value={community.id}>
-                              {community.name}
-                            </option>
-                          ))}
-                      </select>
+                        <input
+                          type="checkbox"
+                          checked={linkConsent}
+                          onChange={(e) => setLinkConsent(e.target.checked)}
+                        />
+                        O membro consentiu (LGPD) em ficar visível para os coordenadores desta
+                        comunidade
+                      </label>
+                    </div>
+                  )}
+                </fieldset>
+              )}
+
+              {editingMember && canManageLinks && (
+                <fieldset>
+                  <legend>🔒 Dados pessoais (LGPD)</legend>
+                  <p style={{ color: '#66788c', fontSize: '0.85rem', margin: '0 0 0.8rem' }}>
+                    Use quando a pessoa (ou o responsável por ela) pedir uma cópia dos dados ou a eliminação deles.
+                  </p>
+                  <div className="form-group">
+                    <button
+                      type="button"
+                      className="btn-small btn-surface"
+                      disabled={lgpdBusy}
+                      onClick={() => void handleExportMemberData()}
+                    >
+                      Baixar dados (LGPD)
+                    </button>
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="member-anonymize-word">Anonimizar o cadastro</label>
+                    <small id="member-anonymize-hint" style={{ display: 'block', color: '#66788c', marginBottom: 6 }}>
+                      Apaga de vez nome, CPF, RG, endereço, contatos e observações. Os assentos de sacramento e os
+                      lançamentos financeiros continuam guardados. Não há como desfazer. Para liberar o botão, digite{' '}
+                      <strong>{ANONYMIZE_WORD}</strong>.
+                    </small>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <input
+                        id="member-anonymize-word"
+                        type="text"
+                        autoComplete="off"
+                        aria-describedby="member-anonymize-hint"
+                        value={anonymizeWord}
+                        onChange={(e) => setAnonymizeWord(e.target.value)}
+                        onKeyDown={(e) => {
+                          // Enter aqui não pode salvar a ficha
+                          if (e.key === 'Enter') e.preventDefault();
+                        }}
+                        style={{ flex: 1, minWidth: 180 }}
+                      />
                       <button
                         type="button"
-                        className="btn-small btn-submit"
-                        disabled={linkBusy || !linkCommunityToAdd || !linkConsent}
-                        onClick={handleAddLink}
+                        className="remove-button"
+                        style={{ padding: '6px 12px' }}
+                        disabled={lgpdBusy || anonymizeWord.trim().toUpperCase() !== ANONYMIZE_WORD}
+                        onClick={() => void handleAnonymize()}
                       >
-                        {linkBusy ? 'Salvando...' : 'Adicionar'}
+                        Anonimizar (LGPD)
                       </button>
                     </div>
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        marginTop: 8,
-                        fontSize: '0.85rem',
-                        color: '#48607a',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={linkConsent}
-                        onChange={(e) => setLinkConsent(e.target.checked)}
-                      />
-                      O membro consentiu (LGPD) em ficar visível para os coordenadores desta
-                      comunidade
-                    </label>
                   </div>
                 </fieldset>
               )}
@@ -1736,12 +2170,12 @@ const MembersPage: React.FC = () => {
               </div>
 
               <div className="modal-actions member-modal-footer">
-                <button type="button" className="btn-cancel" onClick={() => { setShowModal(false); resetForm(); }}>
+                <button type="button" className="btn-cancel" onClick={closeMemberModal}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn-submit">
+                <SubmitButton className="btn-submit" busy={salvarMembro.busy}>
                   {editingMember ? 'Atualizar' : 'Criar'}
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -1768,10 +2202,16 @@ const MembersPage: React.FC = () => {
         />
       )}
 
+      {showDeleted && (
+        <DeletedMembersPanel onClose={() => setShowDeleted(false)} onRestored={() => void fetchMembers()} />
+      )}
+
       {showQuick && (
         <QuickMemberModal
           communityOptions={communityOptions}
+          serverCommunitySearch={wideScope}
           defaultCommunityId={filterCommunity || undefined}
+          defaultCommunityName={filterCommunityName || undefined}
           canInvite={canInvite}
           onClose={() => setShowQuick(false)}
           onCreated={() => void fetchMembers()}
@@ -1784,7 +2224,11 @@ const MembersPage: React.FC = () => {
               fullName: created.fullName,
               phone: created.phone ?? undefined,
               email: undefined,
-              community: community ?? { id: created.communityId, name: created.communityName ?? '' },
+              community: community ?? {
+                id: created.communityId,
+                name: created.communityName ?? '',
+                parish: created.parish ?? undefined,
+              },
             });
           }}
         />

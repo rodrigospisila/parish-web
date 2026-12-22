@@ -4,7 +4,9 @@ import TitleIcon from '../components/TitleIcon';
 import api, { getErrorMessage } from '../services/api';
 import { notify, confirm } from '../services/notification.service';
 import { useAuth } from '../contexts/AuthContext';
-import { actionLabel, entityLabel, compactJson, formatDateTime, readableSummary } from '../utils/auditLabels';
+import { useDialog } from '../components/ui';
+import { actionLabel, entityLabel, formatDateTime } from '../utils/auditLabels';
+import { displayEmail } from '../utils/displayEmail';
 import './modules/ModulePages.css';
 import './SecurityPage.css';
 
@@ -49,6 +51,70 @@ interface ActivityResponse {
 
 const TOTP_PATTERN = /^\d{6}$/;
 
+/** Abaixo disto a tela pede para gerar códigos de recuperação novos. */
+const LOW_BACKUP_CODES = 2;
+
+const CHANGED_FIELD_LABELS: Record<string, string> = {
+  name: 'nome',
+  email: 'e-mail',
+  phone: 'celular',
+  role: 'perfil de acesso',
+  isActive: 'situação da conta',
+  communityId: 'comunidade',
+  parishId: 'paróquia',
+  dioceseId: 'diocese',
+};
+
+const CONSENT_LABELS: Record<string, string> = {
+  COMMUNICATIONS: 'Comunicações não essenciais',
+  IMAGE_USE: 'Uso de imagem',
+  DATA_PROCESSING: 'Tratamento dos dados do cadastro',
+};
+
+function textValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * O que aconteceu, em frases, a partir dos metadados que a API grava na
+ * própria conta (login, aparelho, sessões, 2FA, dados, consentimento). Chaves
+ * técnicas (navegador completo, ids, códigos) não aparecem para o titular.
+ */
+function activityDetails(action: string, metadata: unknown): string[] {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return [];
+  const meta = metadata as Record<string, unknown>;
+  const details: string[] = [];
+
+  if (action === 'CONSENT_CHANGE' && typeof meta.granted === 'boolean') {
+    const consent = CONSENT_LABELS[textValue(meta.type)] ?? 'Consentimento';
+    details.push(`${consent}: ${meta.granted ? 'autorizado' : 'não autorizado'}`);
+    return details;
+  }
+  if (meta.via === 'email') details.push('Entrou com o e-mail');
+  if (meta.via === 'phone') details.push('Entrou com o celular');
+  if (meta.reason === 'password') details.push('Senha errada');
+  if (meta.reason === 'inactive') details.push('Conta desativada');
+  if (typeof meta.newDevice === 'string') details.push(`Novo aparelho: ${textValue(meta.newDevice) || 'sem nome'}`);
+  else if (meta.newDevice === true) details.push('Primeiro acesso neste aparelho');
+  if (textValue(meta.device)) details.push(`Aparelho: ${textValue(meta.device)}`);
+  if ('deviceForgotten' in meta) details.push(`Aparelho esquecido: ${textValue(meta.deviceForgotten) || 'sem nome'}`);
+  if (meta.refreshTokenReuse) details.push('Sessão encerrada por segurança');
+  else if (meta.logoutAllDevices) details.push('Saiu de todos os aparelhos');
+  else if (meta.sessionsRevoked) details.push('Sessões encerradas nos aparelhos');
+  if (meta.twoFactorLocked) details.push('Código bloqueado por excesso de tentativas');
+  if (meta.backupCodesRegenerated) details.push('Novos códigos de recuperação');
+  if (meta.byAdmin) details.push('Feito pela administração');
+  if (meta.forcePasswordChange) details.push('Troca de senha pedida no próximo acesso');
+  if (meta.termsAccepted) details.push('Termos de uso aceitos');
+  if (Array.isArray(meta.changedFields) && meta.changedFields.length > 0) {
+    const fields = meta.changedFields
+      .map((field) => CHANGED_FIELD_LABELS[String(field)])
+      .filter((label): label is string => !!label);
+    details.push(fields.length ? `Dados alterados: ${Array.from(new Set(fields)).join(', ')}` : 'Dados da conta alterados');
+  }
+  return details;
+}
+
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -83,6 +149,11 @@ const SecurityPage: React.FC = () => {
   const [disablePassword, setDisablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
   const [disabling, setDisabling] = useState(false);
+  // Gerar códigos de recuperação novos (os antigos deixam de valer)
+  const [regenOpen, setRegenOpen] = useState(false);
+  const [regenPassword, setRegenPassword] = useState('');
+  const [regenCode, setRegenCode] = useState('');
+  const [regenerating, setRegenerating] = useState(false);
 
   // ---- Dispositivos
   const [devices, setDevices] = useState<DeviceItem[]>([]);
@@ -232,6 +303,38 @@ const SecurityPage: React.FC = () => {
     setDisableCode('');
   };
 
+  // ---- 2FA: gerar códigos de recuperação novos
+  const cancelRegenerate = () => {
+    setRegenOpen(false);
+    setRegenPassword('');
+    setRegenCode('');
+  };
+
+  const handleRegenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!regenPassword || !regenCode.trim()) {
+      notify.warning('Informe sua senha e o código do autenticador');
+      return;
+    }
+    setRegenerating(true);
+    try {
+      const { data } = await api.post<{ backupCodes: string[]; backupCodesLeft: number }>(
+        '/auth/2fa/backup-codes',
+        { password: regenPassword, code: regenCode.trim() },
+      );
+      cancelRegenerate();
+      setBackupCodes(data.backupCodes ?? []);
+      setCodesSaved(false);
+      notify.success('Novos códigos gerados. Os anteriores deixaram de valer.');
+      void loadStatus();
+      void loadActivity();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível gerar novos códigos'));
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
   // ---- Códigos de recuperação (exibidos UMA vez)
   const codesText = () => (backupCodes ?? []).join('\n');
 
@@ -277,6 +380,14 @@ const SecurityPage: React.FC = () => {
     }
     setBackupCodes(null);
   };
+
+  // Clicar fora não fecha (os códigos aparecem uma vez só); Esc passa pela
+  // mesma pergunta do "Concluir"
+  const codesDialog = useDialog({
+    open: !!backupCodes,
+    onClose: () => void handleCloseCodes(),
+    closeOnOverlay: false,
+  });
 
   const handleCopySecret = async () => {
     if (!setup) return;
@@ -347,8 +458,8 @@ const SecurityPage: React.FC = () => {
   return (
     <div className="module-page security-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="sino" /> Segurança
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="sino" />Segurança
         </h1>
       </div>
 
@@ -393,6 +504,18 @@ const SecurityPage: React.FC = () => {
                   </span>
                 )}
               </div>
+
+              {enabled && status && status.backupCodesLeft <= LOW_BACKUP_CODES && (
+                <div className="security-notice amber">
+                  <strong>
+                    {status.backupCodesLeft === 0
+                      ? 'Você não tem mais códigos de recuperação.'
+                      : 'Restam poucos códigos de recuperação.'}
+                  </strong>{' '}
+                  Se perder o celular do autenticador, são eles que deixam você entrar. Use "Gerar novos
+                  códigos" abaixo: os antigos deixam de valer.
+                </div>
+              )}
 
               {!enabled && !setup && (
                 <button
@@ -458,10 +581,53 @@ const SecurityPage: React.FC = () => {
                 </div>
               )}
 
-              {enabled && !disableOpen && (
-                <button type="button" className="btn-small danger" onClick={() => setDisableOpen(true)}>
-                  Desativar 2FA
-                </button>
+              {enabled && !disableOpen && !regenOpen && (
+                <div className="security-status-row">
+                  <button type="button" className="btn-small" onClick={() => setRegenOpen(true)}>
+                    Gerar novos códigos
+                  </button>
+                  <button type="button" className="btn-small danger" onClick={() => setDisableOpen(true)}>
+                    Desativar 2FA
+                  </button>
+                </div>
+              )}
+
+              {enabled && regenOpen && (
+                <form className="security-form" onSubmit={(e) => void handleRegenerate(e)}>
+                  <p className="security-muted security-form-intro">
+                    Confirme com a senha e o código do autenticador. Os códigos novos aparecem uma única
+                    vez; os antigos deixam de valer.
+                  </p>
+                  <label>
+                    Senha atual
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={regenPassword}
+                      onChange={(e) => setRegenPassword(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Código do autenticador
+                    <input
+                      type="text"
+                      className="security-code-input"
+                      autoComplete="one-time-code"
+                      maxLength={11}
+                      placeholder="000000"
+                      value={regenCode}
+                      onChange={(e) => setRegenCode(e.target.value.replace(/[^a-z0-9-]/gi, '').slice(0, 11))}
+                      required
+                    />
+                  </label>
+                  <button type="submit" className="btn-primary" disabled={regenerating}>
+                    {regenerating ? 'Gerando…' : 'Gerar códigos'}
+                  </button>
+                  <button type="button" className="btn-small" onClick={cancelRegenerate} disabled={regenerating}>
+                    Cancelar
+                  </button>
+                </form>
               )}
 
               {enabled && disableOpen && (
@@ -514,7 +680,7 @@ const SecurityPage: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn-small danger"
+              className="btn-primary security-btn-danger"
               onClick={() => void handleLogoutAll()}
               disabled={loggingOutAll}
             >
@@ -539,7 +705,7 @@ const SecurityPage: React.FC = () => {
             <p className="security-muted">Nenhum dispositivo registrado.</p>
           ) : (
             <div className="table-container">
-              <table className="data-table">
+              <table className="data-table security-devices-table">
                 <thead>
                   <tr>
                     <th>Dispositivo</th>
@@ -552,7 +718,7 @@ const SecurityPage: React.FC = () => {
                 <tbody>
                   {devices.map((device) => (
                     <tr key={device.id} className={device.revokedAt ? 'security-row-revoked' : ''}>
-                      <td>
+                      <td data-label="Dispositivo">
                         <strong>{device.label || 'Dispositivo sem nome'}</strong>
                         {device.current && (
                           <span className="status-badge blue security-inline-badge">este dispositivo</span>
@@ -563,10 +729,10 @@ const SecurityPage: React.FC = () => {
                           </span>
                         )}
                       </td>
-                      <td>{device.lastIp || '—'}</td>
-                      <td>{formatDateTime(device.firstSeenAt)}</td>
-                      <td>{formatDateTime(device.lastSeenAt)}</td>
-                      <td className="actions-cell">
+                      <td data-label="Último IP">{device.lastIp || '—'}</td>
+                      <td data-label="Primeiro acesso">{formatDateTime(device.firstSeenAt)}</td>
+                      <td data-label="Último acesso">{formatDateTime(device.lastSeenAt)}</td>
+                      <td className="actions-cell" data-label="Ações">
                         {!device.revokedAt && (
                           <button
                             type="button"
@@ -590,8 +756,12 @@ const SecurityPage: React.FC = () => {
         <section className="security-card" aria-labelledby="sec-activity">
           <h2 id="sec-activity">Atividade recente</h2>
           <p className="card-hint">
-            Logins, alterações de segurança e outras ações registradas na sua conta
-            {activityTotal > 0 ? ` (${activityTotal} no total)` : ''}.
+            Entradas, alterações de segurança e de dados feitas na sua conta, por você ou pela
+            administração
+            {activityTotal > activity.length
+              ? ` — mostrando as ${activity.length} mais recentes de ${activityTotal}`
+              : ''}
+            .
           </p>
 
           {activityLoading ? (
@@ -603,21 +773,26 @@ const SecurityPage: React.FC = () => {
           ) : (
             <ul className="security-activity">
               {activity.map((item) => {
-                const summary = readableSummary(item.metadata, 90);
+                const details = activityDetails(item.action, item.metadata);
+                const action = actionLabel(item.action);
+                // A própria conta vira "Sua conta"; nenhum código interno aparece
+                const target =
+                  item.entity === 'User' && item.entityId === user?.id
+                    ? 'Sua conta'
+                    : item.entity
+                      ? entityLabel(item.entity)
+                      : '';
                 return (
                   <li key={item.id}>
                     <time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time>
-                    <span className="security-activity-action">{actionLabel(item.action)}</span>
-                    {item.entity && (
-                      <span className="security-muted">
-                        {entityLabel(item.entity)}
-                        {item.entityId ? ` #${item.entityId}` : ''}
-                      </span>
-                    )}
+                    <span className="security-activity-action">{action}</span>
+                    {target && target !== action && <span className="security-muted">{target}</span>}
                     {item.actorEmail && item.actorEmail !== user?.email && (
-                      <span className="security-muted">por {item.actorEmail}</span>
+                      <span className="security-muted">por {displayEmail(item.actorEmail) || 'outra conta'}</span>
                     )}
-                    {summary && <code title={compactJson(item.metadata, 600)}>{summary}</code>}
+                    {details.length > 0 && (
+                      <span className="security-activity-details">{details.join(' · ')}</span>
+                    )}
                   </li>
                 );
               })}
@@ -628,9 +803,9 @@ const SecurityPage: React.FC = () => {
 
       {/* ===== Modal: códigos de recuperação (mostrados UMA vez) ===== */}
       {backupCodes && (
-        <div className="module-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="codes-title">
-          <div className="module-modal">
-            <h2 id="codes-title">Guarde seus códigos de recuperação</h2>
+        <div className="module-modal-overlay" {...codesDialog.overlayProps}>
+          <div className="module-modal" {...codesDialog.dialogProps}>
+            <h2 {...codesDialog.titleProps}>Guarde seus códigos de recuperação</h2>
             <p className="security-modal-text">
               Use um destes códigos se perder o acesso ao aplicativo autenticador.{' '}
               <strong>Cada código vale uma única vez e eles não serão exibidos novamente.</strong>

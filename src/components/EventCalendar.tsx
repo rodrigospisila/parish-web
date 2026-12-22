@@ -4,8 +4,33 @@ import dayGridPlugin from '@fullcalendar/daygrid';
 import timeGridPlugin from '@fullcalendar/timegrid';
 import interactionPlugin from '@fullcalendar/interaction';
 import listPlugin from '@fullcalendar/list';
-import { getEventTypeColor, getEventTypeIcon, getEventTypeLabel } from '../constants/eventOptions';
+import ptBrLocale from '@fullcalendar/core/locales/pt-br';
+import { getEventStatusLabel, getEventTypeColor, getEventTypeLabel } from '../constants/eventOptions';
 import './EventCalendar.css';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isMidnight = (date: Date) => date.getHours() === 0 && date.getMinutes() === 0;
+const toYmd = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+/**
+ * "Dia inteiro" com o mesmo critério da API e do app: janela ≥ 24 h, ou início
+ * 00:00 com fim 00:00 de outro dia; sem fim, início 00:00 que não seja Missa
+ * (Missa às 00:00 é a do Galo, com hora).
+ */
+const isAllDayEvent = (type: string, start: Date, end: Date | null) => {
+  if (end && end.getTime() - start.getTime() >= DAY_MS) return true;
+  if (!isMidnight(start)) return false;
+  if (!end) return type !== 'MASS';
+  return isMidnight(end) && toYmd(end) !== toYmd(start);
+};
+
+/** Para o FullCalendar o fim de um evento de dia inteiro é o dia SEGUINTE ao último. */
+const allDayEnd = (end: Date | null) => {
+  if (!end) return undefined;
+  if (isMidnight(end)) return toYmd(end);
+  return toYmd(new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1));
+};
 
 interface Community {
   id: string;
@@ -90,20 +115,29 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
     }
   }, [focusDate]);
 
-  const calendarEvents = events.map((event) => ({
-    id: event.id,
-    title: event.title,
-    start: event.startDate,
-    end: event.endDate || event.startDate,
-    backgroundColor: getEventTypeColor(event.type),
-    borderColor: getEventTypeColor(event.type),
-    editable,
-    extendedProps: {
-      ...event,
-      typeLabel: getEventTypeLabel(event.type),
-      isFixed: false,
-    },
-  }));
+  const calendarEvents = events.map((event) => {
+    const start = new Date(event.startDate);
+    const end = event.endDate ? new Date(event.endDate) : null;
+    const allDay = isAllDayEvent(event.type, start, end);
+    return {
+      id: event.id,
+      title: event.title,
+      allDay,
+      start: allDay ? toYmd(start) : event.startDate,
+      end: allDay ? allDayEnd(end) : event.endDate || event.startDate,
+      backgroundColor: getEventTypeColor(event.type),
+      borderColor: getEventTypeColor(event.type),
+      editable,
+      // Cancelado riscado e esmaecido; rascunho com borda tracejada (como a agenda fixa)
+      classNames:
+        event.status === 'CANCELLED' ? ['evt-status-cancelled'] : event.status === 'DRAFT' ? ['evt-status-draft'] : [],
+      extendedProps: {
+        ...event,
+        typeLabel: getEventTypeLabel(event.type),
+        isFixed: false,
+      },
+    };
+  });
 
   // Cor neutra e estilo distinto para os horários fixos (agenda da comunidade)
   const FIXED_COLOR = '#64748b';
@@ -114,7 +148,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
     end: occ.end,
     backgroundColor: 'transparent',
     borderColor: FIXED_COLOR,
-    editable: false, // agenda fixa não se arrasta; edite em "Agenda Fixa"
+    editable: false, // agenda fixa não se arrasta; edite em "Agenda fixa"
     classNames: [
       'fc-fixed-occurrence',
       ...(occ.cancelled ? ['is-cancelled'] : []),
@@ -146,17 +180,27 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
   };
 
   const handleDateClick = (arg: any) => {
-    onDateClick(new Date(arg.dateStr));
+    // arg.date é o dia no horário local; new Date('AAAA-MM-DD') seria meia-noite
+    // UTC (véspera às 21:00 no Brasil). Na visão Mês só vem o dia: hora padrão 19:00.
+    const date = new Date(arg.date);
+    if (arg.allDay) date.setHours(19, 0, 0, 0);
+    onDateClick(date);
   };
 
   // Arrastar para reagendar: delega à página (PATCH); reverte se recusado/erro
   const handleEventDrop = async (info: any) => {
     const event = events.find((calendarEvent) => calendarEvent.id === info.event.id);
-    if (!event || !onEventDrop) {
+    // Não converte evento com hora em dia inteiro (nem o contrário) ao arrastar
+    if (!event || !onEventDrop || info.event.allDay !== info.oldEvent.allDay) {
       info.revert();
       return;
     }
-    const ok = await onEventDrop(event, info.event.start, info.event.end).catch(() => false);
+    // Desloca as datas gravadas pelo quanto o evento andou: no dia inteiro o
+    // calendário só conhece o dia, e o horário original não pode virar 00:00.
+    const shift = info.event.start.getTime() - info.oldEvent.start.getTime();
+    const newStart = new Date(new Date(event.startDate).getTime() + shift);
+    const newEnd = event.endDate ? new Date(new Date(event.endDate).getTime() + shift) : null;
+    const ok = await onEventDrop(event, newStart, newEnd).catch(() => false);
     if (!ok) info.revert();
   };
 
@@ -178,7 +222,8 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
           day: 'Dia',
           list: 'Lista',
         }}
-        locale="pt-br"
+        locale={ptBrLocale}
+        allDayText="Dia todo"
         firstDay={0}
         height="auto"
         events={allCalendarEvents}
@@ -202,22 +247,24 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
           const { event } = arg;
           const typeLabel = event.extendedProps.typeLabel;
           const location = event.extendedProps.location;
-          const icon = getEventTypeIcon(event.extendedProps.type);
 
           const isFixed = event.extendedProps.isFixed;
-          const isCancelled = isFixed && event.extendedProps.cancelled;
+          const isCancelled = isFixed ? event.extendedProps.cancelled : event.extendedProps.status === 'CANCELLED';
+          const isDraft = !isFixed && event.extendedProps.status === 'DRAFT';
+          // Situação escrita no selo (não só na cor): 'Missa · Cancelado'
+          const badgeLabel =
+            !isFixed && (isCancelled || isDraft) ? `${typeLabel} · ${getEventStatusLabel(event.extendedProps.status)}` : typeLabel;
 
           // Visão mensal: linha compacta (estilo Google Calendar) — detalhes no
           // hover (tooltip) e no clique. Semana/dia/lista: conteúdo completo.
           if (arg.view.type === 'dayGridMonth') {
             return (
               <div
-                className={`fc-evt-compact ${isFixed ? 'is-fixed' : ''} ${isCancelled ? 'is-cancelled' : ''}`}
+                className={`fc-evt-compact ${isFixed ? 'is-fixed' : ''} ${isCancelled ? 'is-cancelled' : ''} ${isDraft ? 'is-draft' : ''}`}
                 style={{ ['--evt-color' as any]: isFixed ? '#64748b' : event.backgroundColor }}
               >
-                {isFixed && <span className="fc-evt-fixed-icon">🕐</span>}
                 {arg.timeText && <span className="fc-evt-compact-time">{arg.timeText}</span>}
-                {isCancelled ? (
+                {isCancelled && isFixed ? (
                   <span className="fc-evt-cancel-tag">Não haverá</span>
                 ) : (
                   <span className="fc-evt-compact-title">{event.title}</span>
@@ -226,14 +273,19 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
             );
           }
 
+          // Na Lista a coluna da esquerda já mostra o horário: fica só o título
+          const showHeader = !arg.view.type.startsWith('list') && !!arg.timeText;
+
           // Semana/dia/lista para a agenda fixa: conteúdo enxuto com relógio
           if (isFixed) {
             return (
               <div className={`fc-event-content-custom is-fixed ${isCancelled ? 'is-cancelled' : ''}`}>
-                <div className="fc-event-header-custom">
-                  <span className="fc-event-icon">🕐</span>
-                  <span className="fc-event-time">{arg.timeText}</span>
-                </div>
+                {showHeader && (
+                  <div className="fc-event-header-custom">
+                    <span className="fc-event-icon" aria-hidden="true">🕐</span>
+                    <span className="fc-event-time">{arg.timeText}</span>
+                  </div>
+                )}
                 <div className="fc-event-title-custom">{event.title}</div>
                 {isCancelled && event.extendedProps.cancelReason && (
                   <div className="fc-event-cancel-reason">{event.extendedProps.cancelReason}</div>
@@ -244,14 +296,15 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
           }
 
           return (
-            <div className="fc-event-content-custom">
-              <div className="fc-event-header-custom">
-                <span className="fc-event-icon">{icon}</span>
-                <span className="fc-event-time">{arg.timeText}</span>
-              </div>
+            <div className={`fc-event-content-custom ${isCancelled ? 'is-cancelled' : ''}`}>
+              {showHeader && (
+                <div className="fc-event-header-custom">
+                  <span className="fc-event-time">{arg.timeText}</span>
+                </div>
+              )}
               <div className="fc-event-title-custom">{event.title}</div>
               {location && <div className="fc-event-location">Local: {location}</div>}
-              <div className="fc-event-type-badge">{typeLabel}</div>
+              <div className="fc-event-type-badge">{badgeLabel}</div>
             </div>
           );
         }}
@@ -264,14 +317,15 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
               ? p.cancelled
                 ? `Não haverá${p.cancelReason ? ` — ${p.cancelReason}` : ''}`
                 : 'Agenda fixa da comunidade'
-              : [p.typeLabel, p.location].filter(Boolean).join(' · '),
+              : [p.typeLabel, p.status && p.status !== 'PUBLISHED' ? getEventStatusLabel(p.status) : null, p.location]
+                  .filter(Boolean)
+                  .join(' · '),
             p.community?.name,
           ].filter(Boolean);
           info.el.setAttribute('title', lines.join('\n'));
         }}
         dayMaxEvents={3}
-        moreLinkText={(num) => `+${num} eventos`}
-        allDaySlot={false}
+        moreLinkText={(num) => `+${num} ${num === 1 ? 'evento' : 'eventos'}`}
         slotMinTime="06:00:00"
         slotMaxTime="23:00:00"
         nowIndicator

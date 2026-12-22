@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigationType } from 'react-router-dom';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -43,8 +43,9 @@ import SwapsPage from './pages/modules/SwapsPage';
 import SaintsPage from './pages/modules/SaintsPage';
 import ClergyMessagesPage from './pages/modules/ClergyMessagesPage';
 import FixedSchedulePage from './pages/modules/FixedSchedulePage';
-import { PrivacyPage, TermsPage, SupportPage } from './pages/LegalPages';
-import AccessDenied from './components/AccessDenied';
+import { PrivacyPage, TermsPage, SupportPage, DeleteAccountPage } from './pages/LegalPages';
+import PublicFrame from './components/team/PublicFrame';
+import AccessDenied, { PageNotFound } from './components/AccessDenied';
 import { BASE_ROLES, ROUTE_ACCESS, coordinatesAnyPastoral, roleAllows, type AccessRule } from './components/accessRules';
 import { loadDisabledModules, useModuleAccess } from './hooks/useModuleAccess';
 import DonatePage from './pages/public/DonatePage';
@@ -120,7 +121,12 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   }
 
   if (!token) {
-    return <Navigate to="/login" replace />;
+    // Guarda a tela pedida (ex.: link "Ver meu plano" do e-mail): o login volta para ela
+    const requested = `${location.pathname}${location.search}`;
+    const loginPath = location.pathname.startsWith('/admin/')
+      ? `/login?next=${encodeURIComponent(requested)}`
+      : '/login';
+    return <Navigate to={loginPath} replace />;
   }
 
   // Senha definida pela gestão (conta nova/redefinida): troca antes de qualquer tela
@@ -174,23 +180,28 @@ const CoordinationOnlyRoute: React.FC<{ children: React.ReactNode; rule: AccessR
 };
 
 // Fiel/voluntário: o catequista entra pela turma dele (item em destaque do menu);
-// os demais, pela própria escala. Mesmos critérios do menu do AdminLayout: a
-// turma vem de /catechesis/my-classes e o módulo pode estar desligado para o
-// papel na matriz do SYSTEM_ADMIN. Qualquer falha cai em "Minha Escala".
+// os demais, pela própria escala. Mesmos critérios do menu do AdminLayout: o
+// papel de catequista vem de /catechesis/my-access e o módulo pode estar
+// desligado para o papel na matriz do SYSTEM_ADMIN. Qualquer falha cai em
+// "Minha Escala".
 const BaseRoleLanding: React.FC<{ role: string }> = ({ role }) => {
   const [target, setTarget] = useState<string | null>(null);
   // Plano grátis: sem escala ativa na comunidade, o fiel entra pela própria
-  // conta em vez de cair numa vitrine. O CATEQUISTA nunca é desviado: se o
-  // /catechesis/my-classes devolveu turmas, o backend já liberou a turma dele
-  // (rota "minha": vale a comunidade da turma, não a comunidade principal)
+  // conta em vez de cair numa vitrine. O CATEQUISTA nunca é desviado: a turma
+  // dele vale pela comunidade da turma (rota "minha"), não pela principal
   const { isLocked, ready: planReady } = usePlanEntitlements();
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.get('/catechesis/my-classes'), loadDisabledModules(role)])
-      .then(([classes, disabled]) => {
+    // my-access fica fora do plano: o fiel de comunidade no plano grátis não
+    // recebe o aviso de "recurso do plano completo" só por abrir o painel
+    Promise.all([
+      api.get<{ isCatechist?: boolean }>('/catechesis/my-access'),
+      loadDisabledModules(role),
+    ])
+      .then(([access, disabled]) => {
         if (!active) return;
-        const isCatechist = Array.isArray(classes.data) && classes.data.length > 0;
+        const isCatechist = access.data?.isCatechist === true;
         setTarget(isCatechist && !disabled.has('catechesis') ? '/admin/catechesis' : '/admin/my-schedule');
       })
       .catch(() => {
@@ -234,10 +245,60 @@ const AdminIndexRedirect: React.FC = () => {
   return <BaseRoleLanding role={role} />;
 };
 
+/**
+ * Endereço que não existe (link errado ou antigo de convite/doação): explica
+ * em vez de pedir uma senha que a pessoa pode nem ter ou de levar ao painel
+ * em silêncio. Com sessão, a segunda saída é o painel.
+ */
+const NotFoundRoute: React.FC = () => {
+  const { token, loading } = useAuth();
+
+  if (loading) {
+    return <RouteLoading />;
+  }
+
+  return (
+    <PublicFrame kicker="Parish" title="Página não encontrada">
+      <div className="donate-card">
+        <p style={{ margin: '0 0 16px', lineHeight: 1.5 }}>
+          Este endereço não existe ou mudou. Confira o link que você recebeu.
+        </p>
+        <div style={{ display: 'grid', gap: 10 }}>
+          <Link to="/" className="donate-btn">
+            Ir para o início
+          </Link>
+          <Link to={token ? '/admin' : '/login'} className="donate-btn is-secondary">
+            {token ? 'Ir para o painel' : 'Entrar no painel'}
+          </Link>
+        </div>
+      </div>
+    </PublicFrame>
+  );
+};
+
+/**
+ * Troca de tela começa no topo: quem rola é a janela, e o BrowserRouter
+ * mantinha o deslocamento da tela anterior (ex.: "Ver todos os recursos" no
+ * fim do Início abria a vitrine no meio). Voltar/avançar do navegador fica
+ * com a posição que o próprio navegador restaura; âncora (#) não rola.
+ */
+const ScrollToTopOnNavigate: React.FC = () => {
+  const { pathname, hash } = useLocation();
+  const navigationType = useNavigationType();
+
+  useEffect(() => {
+    if (navigationType === 'POP' || hash) return;
+    window.scrollTo(0, 0);
+  }, [pathname, hash, navigationType]);
+
+  return null;
+};
+
 const App: React.FC = () => {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <ScrollToTopOnNavigate />
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -257,6 +318,8 @@ const App: React.FC = () => {
           <Route path="/terms" element={<TermsPage />} />
           <Route path="/suporte" element={<SupportPage />} />
           <Route path="/support" element={<SupportPage />} />
+          <Route path="/excluir-conta" element={<DeleteAccountPage />} />
+          <Route path="/delete-account" element={<DeleteAccountPage />} />
 
           {/* Doação pública (Dízimo D4.6): sem login, layout próprio */}
           <Route path="/doar/recibo/:token" element={<GiftStatusPage />} />
@@ -501,11 +564,13 @@ const App: React.FC = () => {
                 <Gated feature="clergy-messages"><ClergyMessagesPage /></Gated>
               </RequireAccess>
             } />
+            {/* Endereço do painel que não existe: explica e mantém o menu */}
+            <Route path="*" element={<PageNotFound />} />
           </Route>
 
           {/* Site de vendas (Onda 1); quem está logado segue para o painel */}
           <Route path="/" element={<LandingRoute />} />
-          <Route path="*" element={<Navigate to="/admin" replace />} />
+          <Route path="*" element={<NotFoundRoute />} />
         </Routes>
         
         {/* Toast Container para notificações */}

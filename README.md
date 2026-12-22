@@ -13,7 +13,7 @@ Sistema de Gestão Paroquial - Interface Web Administrativa
 
 ## 📋 Pré-requisitos
 
-- Node.js 18+ 
+- Node.js 22 (o mesmo da Vercel e do CI; ver `engines` no package.json)
 - pnpm (recomendado) ou npm
 - Backend rodando em `http://localhost:3000`
 
@@ -67,12 +67,13 @@ pnpm preview
 npm run preview
 ```
 
-## 🔐 Credenciais Padrão
+## 🔐 Primeiro acesso
 
-Após executar o seed do backend:
-
-- **Email:** system@parish.app
-- **Senha:** System@Admin123
+Não há senha padrão. O seed do backend cria o administrador do sistema com a
+senha impressa pelo seed (gerada na hora e mostrada uma única vez) ou com a
+definida em `SEED_ADMIN_PASSWORD` (veja o README do `parish-backend`).
+Troque essa senha no primeiro acesso e nunca use senha conhecida em banco
+publicado.
 
 ## 📁 Estrutura do Projeto
 
@@ -109,7 +110,10 @@ O projeto utiliza variáveis de ambiente para configuração. Todas as variávei
 
 | Variável | Descrição | Exemplo |
 |----------|-----------|---------|
-| `VITE_API_URL` | URL base da API do backend | `http://localhost:3000/api/v1` |
+| `VITE_API_URL` | URL base da API do backend (obrigatória: o build de produção falha sem ela) | `http://localhost:3000/api/v1` |
+
+As opcionais (Sentry, suporte, mapa da Esri, prazo da reivindicação) estão
+explicadas em `.env.example`.
 
 ### Como Usar
 

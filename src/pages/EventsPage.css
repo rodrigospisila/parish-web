@@ -2,7 +2,7 @@
 
 .events-page {
   /* Padrão do painel: página ocupa a largura inteira (como Membros/Comunidades) */
-  padding: 2rem;
+  padding: var(--parish-page-padding);
 }
 
 .events-header {
@@ -13,13 +13,13 @@
 }
 
 .events-header h1 {
-  font-size: 2rem;
+  font-size: var(--parish-page-title-size);
   color: #2c3e50;
   margin: 0;
 }
 
 .btn-new-event {
-  background-color: #075AA9;
+  background-color: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 12px 24px;
@@ -32,9 +32,7 @@
 }
 
 .btn-new-event:hover {
-  background-color: #2980b9;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+  background-color: var(--parish-btn-primary-hover);
 }
 
 /* Filtros */
@@ -62,8 +60,10 @@
   outline: none;
 }
 
-/* Modal Overlay */
-.modal-overlay {
+/* Modais desta página. :where() prende o bloco em .events-page sem mudar a
+   especificidade (a tela fica igual); soltos, vazavam para os modais das
+   outras telas (WDS-07), que caem no piso de styles/base.css */
+:where(.events-page) .modal-overlay {
   position: fixed;
   top: 0;
   left: 0;
@@ -79,7 +79,7 @@
 }
 
 /* Modal Content */
-.modal-content {
+:where(.events-page) .modal-content {
   background: white;
   border-radius: 16px;
   padding: 32px;
@@ -103,6 +103,7 @@
   }
 }
 
+/* Fica sem escopo: os modais de Escalas usam o mesmo "×" (é a única definição) */
 .modal-close {
   position: absolute;
   top: 16px;
@@ -110,10 +111,10 @@
   background: none;
   border: none;
   font-size: 2rem;
-  color: #95a5a6;
+  color: var(--parish-text-muted);
   cursor: pointer;
-  width: 40px;
-  height: 40px;
+  width: var(--parish-touch-target);
+  height: var(--parish-touch-target);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -126,7 +127,7 @@
   color: #2c3e50;
 }
 
-.modal-content h2 {
+:where(.events-page) .modal-content h2 {
   margin: 0 0 24px 0;
   color: #2c3e50;
   font-size: 1.75rem;
@@ -218,21 +219,21 @@
 }
 
 .btn-cancel {
-  background-color: #95a5a6;
-  color: white;
+  background-color: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
 }
 
 .btn-cancel:hover {
-  background-color: #7f8c8d;
+  background-color: var(--parish-btn-secondary-hover);
 }
 
 .btn-submit {
-  background-color: #27ae60;
+  background-color: var(--parish-btn-primary-bg);
   color: white;
 }
 
 .btn-submit:hover {
-  background-color: #229954;
+  background-color: var(--parish-btn-primary-hover);
 }
 
 /* Modal de Detalhes do Evento */
@@ -278,7 +279,7 @@
 }
 
 .detail-row strong {
-  color: #7f8c8d;
+  color: var(--parish-text-muted);
   font-size: 0.9rem;
   font-weight: 600;
 }
@@ -310,27 +311,27 @@
 }
 
 .btn-edit {
-  background-color: #075AA9;
+  background-color: var(--parish-btn-primary-bg);
   color: white;
 }
 
 .btn-edit:hover {
-  background-color: #2980b9;
+  background-color: var(--parish-btn-primary-hover);
 }
 
 .btn-delete {
-  background-color: #e74c3c;
+  background-color: var(--parish-btn-danger-bg);
   color: white;
 }
 
 .btn-delete:hover {
-  background-color: #c0392b;
+  background-color: var(--parish-btn-danger-hover);
 }
 
 /* Responsividade */
 @media (max-width: 768px) {
   .events-page {
-    padding: 16px;
+    padding: var(--parish-page-padding-mobile);
   }
 
   .events-header {
@@ -340,7 +341,7 @@
   }
 
   .events-header h1 {
-    font-size: 1.5rem;
+    font-size: var(--parish-page-title-size-mobile);
   }
 
   .btn-new-event {
@@ -355,12 +356,12 @@
     width: 100%;
   }
 
-  .modal-content {
+  :where(.events-page) .modal-content {
     padding: 24px;
     max-height: 95vh;
   }
 
-  .modal-content h2 {
+  :where(.events-page) .modal-content h2 {
     font-size: 1.5rem;
     padding-right: 40px;
   }
@@ -369,12 +370,13 @@
     grid-template-columns: 1fr;
   }
 
-  .modal-actions {
+  /* Só nos modais desta página: os rodapés das outras telas ficam em linha */
+  .events-page .modal-actions {
     flex-direction: column;
   }
 
-  .btn-cancel,
-  .btn-submit {
+  .events-page .btn-cancel,
+  .events-page .btn-submit {
     width: 100%;
   }
 
@@ -394,22 +396,30 @@
 }
 
 /* Scrollbar customizada para modal */
-.modal-content::-webkit-scrollbar {
+:where(.events-page) .modal-content::-webkit-scrollbar {
   width: 8px;
 }
 
-.modal-content::-webkit-scrollbar-track {
+:where(.events-page) .modal-content::-webkit-scrollbar-track {
   background: #f1f1f1;
   border-radius: 4px;
 }
 
-.modal-content::-webkit-scrollbar-thumb {
+:where(.events-page) .modal-content::-webkit-scrollbar-thumb {
   background: #888;
   border-radius: 4px;
 }
 
-.modal-content::-webkit-scrollbar-thumb:hover {
+:where(.events-page) .modal-content::-webkit-scrollbar-thumb:hover {
   background: #555;
+}
+
+/* Lista: até onde vai o histórico pedido ao servidor */
+.events-page .events-history-hint {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  font-size: 0.85rem;
+  color: var(--parish-text-muted);
 }
 
 /* Botão Duplicar */
@@ -567,7 +577,7 @@
 .empty-dates {
   text-align: center;
   padding: 40px 20px;
-  color: #999;
+  color: var(--parish-text-muted);
 }
 
 .empty-dates p {
@@ -578,7 +588,7 @@
 
 .empty-dates small {
   font-size: 13px;
-  color: #aaa;
+  color: var(--parish-text-muted);
 }
 
 /* Calendário no modal de duplicação */
@@ -774,7 +784,7 @@
 }
 
 .btn-bulk-delete {
-  background: #e74c3c;
+  background: var(--parish-btn-danger-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -786,12 +796,12 @@
 }
 
 .btn-bulk-delete:hover {
-  background: #c0392b;
+  background: var(--parish-btn-danger-hover);
 }
 
 .btn-clear-selection {
-  background: #6c757d;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 8px 16px;
   border-radius: 6px;
@@ -802,7 +812,7 @@
 }
 
 .btn-clear-selection:hover {
-  background: #5a6268;
+  background: var(--parish-btn-secondary-hover);
 }
 
 .table-controls {
@@ -812,7 +822,7 @@
 }
 
 .btn-export {
-  background: #27ae60;
+  background: var(--parish-btn-success-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -824,7 +834,7 @@
 }
 
 .btn-export:hover {
-  background: #219a52;
+  background: var(--parish-btn-success-hover);
 }
 
 .items-per-page {
@@ -897,12 +907,12 @@
 }
 
 .event-title-link:hover {
-  color: #2980b9;
+  color: var(--parish-btn-primary-hover);
   text-decoration: underline;
 }
 
-.type-badge,
-.status-badge {
+.events-page .type-badge,
+.events-page .status-badge {
   display: inline-block;
   padding: 4px 10px;
   border-radius: 12px;
@@ -1210,7 +1220,7 @@
 }
 
 .period-toggle-btn.active {
-  background: #0d6efd;
+  background: var(--parish-primary-strong);
   color: white;
 }
 

@@ -14,6 +14,17 @@ interface Room {
 const roomsCache = new Map<string, Room[]>();
 const roomsFailed = new Set<string>();
 
+/** Esquece a lista guardada (espaço renomeado ou desativado na tela de Espaços). */
+export const forgetRoomsCache = (communityId?: string) => {
+  if (communityId) {
+    roomsCache.delete(communityId);
+    roomsFailed.delete(communityId);
+    return;
+  }
+  roomsCache.clear();
+  roomsFailed.clear();
+};
+
 const OTHER = '__other__';
 
 interface RoomSelectProps {
@@ -22,6 +33,10 @@ interface RoomSelectProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  /** Liga o campo ao <label htmlFor> da tela */
+  id?: string;
+  /** Nome acessível quando a tela não tem rótulo visível */
+  ariaLabel?: string;
 }
 
 /**
@@ -31,7 +46,7 @@ interface RoomSelectProps {
  * seguem válidos: valor fora do cadastro aparece como opção própria, e
  * “Outro (digitar)” cobre locais externos (praça, hospital, outra igreja).
  */
-const RoomSelect: React.FC<RoomSelectProps> = ({ communityId, value, onChange, placeholder }) => {
+const RoomSelect: React.FC<RoomSelectProps> = ({ communityId, value, onChange, placeholder, id, ariaLabel }) => {
   const [rooms, setRooms] = useState<Room[] | null>(() =>
     communityId ? roomsCache.get(communityId) ?? null : null,
   );
@@ -79,16 +94,18 @@ const RoomSelect: React.FC<RoomSelectProps> = ({ communityId, value, onChange, p
   if (!communityId || failed) {
     return (
       <input
+        id={id}
+        aria-label={ariaLabel}
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={!communityId ? 'Escolha a comunidade para listar os espaços' : placeholder ?? 'Ex.: Salão paroquial'}
+        placeholder={!communityId ? 'Escolha a comunidade antes' : placeholder ?? 'Ex.: Salão paroquial'}
       />
     );
   }
   if (rooms === null) {
     return (
-      <select disabled>
+      <select id={id} aria-label={ariaLabel} disabled>
         <option>Carregando espaços…</option>
       </select>
     );
@@ -97,12 +114,14 @@ const RoomSelect: React.FC<RoomSelectProps> = ({ communityId, value, onChange, p
     return (
       <>
         <input
+          id={id}
+          aria-label={ariaLabel}
           type="text"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder ?? 'Ex.: Salão paroquial'}
         />
-        <small style={{ display: 'block', color: '#94a3b8', fontSize: '0.75rem', marginTop: 2 }}>
+        <small style={{ display: 'block', color: 'var(--parish-text-muted)', fontSize: '0.75rem', marginTop: 2 }}>
           Nenhum espaço cadastrado nesta comunidade — cadastre em “Espaços” para escolher daqui.
         </small>
       </>
@@ -113,6 +132,8 @@ const RoomSelect: React.FC<RoomSelectProps> = ({ communityId, value, onChange, p
     return (
       <>
         <input
+          id={id}
+          aria-label={ariaLabel}
           type="text"
           autoFocus
           value={value}
@@ -134,6 +155,8 @@ const RoomSelect: React.FC<RoomSelectProps> = ({ communityId, value, onChange, p
   const known = rooms.some((room) => room.name === value);
   return (
     <select
+      id={id}
+      aria-label={ariaLabel}
       value={value}
       onChange={(e) => {
         if (e.target.value === OTHER) {

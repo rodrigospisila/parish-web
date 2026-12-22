@@ -5,6 +5,8 @@ import SacramentCertificateDialog from './SacramentCertificateDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { confirm } from '../services/notification.service';
 import { civilDateInputValue, formatCivilDate } from '../utils/dateFormat';
+import { getErrorMessage } from '../services/api';
+import { ModalCloseButton, useDialog } from './ui';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -154,10 +156,8 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
   const [certificateFor, setCertificateFor] = useState<Sacrament | null>(null);
 
   const authHeader = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
-  const apiMessage = (err: any, fallback: string) => {
-    const message = err?.response?.data?.message;
-    return Array.isArray(message) ? message.join(', ') : message || fallback;
-  };
+  // Mensagem da API (inclusive em lista); sem resposta, o texto de falta de conexão
+  const apiMessage = (err: unknown, fallback: string) => getErrorMessage(err, fallback);
 
   /**
    * Coordenador em comunidade sem `laySacramentRecords`: o assento (RECORD)
@@ -178,7 +178,7 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
       });
       setItems(res.data);
     } catch (err: any) {
-      setError(apiMessage(err, 'Erro ao carregar sacramentos'));
+      setError(apiMessage(err, 'Não foi possível carregar os sacramentos'));
     } finally {
       setLoading(false);
     }
@@ -214,7 +214,7 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
     } catch (err: any) {
       // 409 de duplicidade/403 de permissão: mensagem do servidor no próprio
       // formulário, que continua aberto com o que foi digitado
-      setAddError(withLayHint(err, form.recordKind, apiMessage(err, 'Erro ao registrar sacramento')));
+      setAddError(withLayHint(err, form.recordKind, apiMessage(err, 'Não foi possível registrar o sacramento')));
     } finally {
       setSaving(false);
     }
@@ -260,7 +260,7 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
       setEditing(null);
       load();
     } catch (err: any) {
-      setEditError(withLayHint(err, editForm.recordKind, apiMessage(err, 'Erro ao salvar')));
+      setEditError(withLayHint(err, editForm.recordKind, apiMessage(err, 'Não foi possível salvar as alterações')));
     } finally {
       setSaving(false);
     }
@@ -277,9 +277,13 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
       await axios.delete(`${API_URL}/sacraments/${s.id}`, { headers: authHeader() });
       load();
     } catch (err: any) {
-      setError(apiMessage(err, 'Erro ao remover'));
+      setError(apiMessage(err, 'Não foi possível remover o registro'));
     }
   };
+
+  // Registro novo começado ou retificação aberta: o fundo não fecha e o Esc pergunta
+  const isDirty = !!editing || JSON.stringify(form) !== JSON.stringify(emptyForm);
+  const dialog = useDialog({ open: true, onClose, isDirty });
 
   /** Campos do formulário (criação e edição compartilham o mesmo layout) */
   const renderFields = (
@@ -394,9 +398,13 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
   );
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={`Sacramentos de ${memberName}`}>
-      <div className="modal-content" style={{ maxWidth: 720 }}>
-        <h2>Sacramentos — {memberName}</h2>
+    <div className="modal-overlay" {...dialog.overlayProps}>
+      <div className="modal-content" style={{ maxWidth: 720 }} {...dialog.dialogProps}>
+        <ModalCloseButton onClick={onClose} />
+        {/* Foco inicial no título: a lista vem antes do formulário de registro */}
+        <h2 {...dialog.titleProps} tabIndex={-1} data-autofocus>
+          Sacramentos — {memberName}
+        </h2>
         <p style={{ fontSize: 13, color: '#666' }}>
           <strong>Assento</strong> é o registro do livro desta paróquia (com livro, folha e termo, gera certidão).
           {' '}<strong>Informado</strong> é o sacramento recebido em outro lugar, contado pela família — não gera certidão.
@@ -518,7 +526,7 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
               </div>
             )}
             {editError && <div className="error-message">{editError}</div>}
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button type="button" className="btn-cancel" onClick={() => setEditing(null)} disabled={saving}>
                 Cancelar
               </button>
@@ -532,7 +540,7 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
             <h3 style={{ fontSize: 15 }}>Registrar sacramento</h3>
             {renderFields(form, setForm, 'sac')}
             {addError && <div className="error-message">{addError}</div>}
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button type="button" className="btn-cancel" onClick={onClose}>
                 Fechar
               </button>
@@ -542,7 +550,7 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
             </div>
           </form>
         ) : (
-          <div className="modal-actions">
+          <div className="modal-actions ui-modal-footer">
             <button type="button" className="btn-cancel" onClick={onClose}>
               Fechar
             </button>

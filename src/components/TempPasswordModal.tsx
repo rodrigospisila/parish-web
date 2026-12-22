@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import api, { getErrorMessage } from '../services/api';
+import { useDialog } from './ui';
 import { maskBrPhone, whatsappNumber } from '../utils/phone';
 
 interface Props {
@@ -25,14 +26,15 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && step !== 'loading') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [step, onClose]);
+  // Clicar fora e Esc só fecham antes de gerar: depois, a senha (mostrada uma
+  // vez) sumiria — fecha só pelo botão "Já copiei"
+  const dialog = useDialog({
+    open: true,
+    onClose: () => {
+      if (step === 'confirm') onClose();
+    },
+    closeOnOverlay: step === 'confirm',
+  });
 
   const firstName = userName.trim().split(/\s+/)[0] || userName;
 
@@ -75,16 +77,9 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
   const whatsappUrl = `https://wa.me/${waNumber ?? ''}?text=${encodeURIComponent(message)}`;
 
   return (
-    <div className="modal-overlay" onClick={() => step !== 'loading' && onClose()}>
-      <div
-        className="modal-content"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Senha provisória de ${userName}`}
-        style={{ maxWidth: 480 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2>Senha provisória</h2>
+    <div className="modal-overlay" {...dialog.overlayProps}>
+      <div className="modal-content" {...dialog.dialogProps} style={{ maxWidth: 480 }}>
+        <h2 {...dialog.titleProps}>Senha provisória</h2>
 
         {step !== 'done' ? (
           <>
@@ -142,7 +137,7 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
               className="btn-submit"
               style={{
                 display: 'inline-block',
-                background: '#1f9d55',
+                background: 'var(--parish-btn-success-bg)',
                 color: '#fff',
                 textDecoration: 'none',
                 padding: '8px 14px',
@@ -153,7 +148,7 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
               Enviar por WhatsApp{waNumber && phone ? ` para ${maskBrPhone(phone)}` : ''}
             </a>
             {!waNumber && (
-              <p style={{ fontSize: '0.8rem', color: '#777', margin: '0 0 0.75rem' }}>
+              <p style={{ fontSize: '0.8rem', color: 'var(--parish-text-muted)', margin: '0 0 0.75rem' }}>
                 Esta conta não tem celular cadastrado: o WhatsApp abre para você escolher o contato.
               </p>
             )}
@@ -165,7 +160,7 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
             </div>
             <div className="modal-actions">
               <button type="button" className="btn-cancel" onClick={onClose}>
-                Fechar
+                Já copiei, fechar
               </button>
             </div>
           </>

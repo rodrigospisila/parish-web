@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api, { getErrorMessage } from '../../services/api';
 import { notify } from '../../services/notification.service';
+import { planFeaturePath } from '../../services/planErrors';
+import '../../pages/plan/plan.css';
 import './team.css';
 
 /**
@@ -16,6 +18,8 @@ interface ChecklistItem {
   done: boolean;
   count?: number | null;
   href?: string | null;
+  /** Recurso do plano completo e a paróquia está no grátis: fica fora do progresso */
+  requiresPlan?: boolean;
 }
 
 interface Checklist {
@@ -23,6 +27,13 @@ interface Checklist {
   progress: { done: number; total: number };
   items: ChecklistItem[];
 }
+
+/** Item que depende do plano completo: abre a vitrine do recurso (o que é e como ativar). */
+const PLAN_FEATURE_OF_ITEM: Record<string, string> = {
+  pastorals: 'pastorals',
+  pix: 'tithe',
+  catechesis: 'catechesis',
+};
 
 /** Destinos no painel quando o item não traz `href` (ou traz um caminho do app). */
 const FALLBACK_HREF: Record<string, string> = {
@@ -57,12 +68,18 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
 
   if (!data || data.dismissed || data.items.length === 0) return null;
 
-  const total = data.progress?.total || data.items.length;
-  const done = data.progress?.done ?? data.items.filter((item) => item.done).length;
+  const countable = data.items.filter((item) => !item.requiresPlan);
+  const total = data.progress?.total || countable.length;
+  const done = data.progress?.done ?? countable.filter((item) => item.done).length;
   if (total > 0 && done >= total) return null;
   const percent = total > 0 ? Math.round((done / total) * 100) : 0;
 
   const open = (item: ChecklistItem) => {
+    const planFeature = item.requiresPlan ? PLAN_FEATURE_OF_ITEM[item.key] : undefined;
+    if (planFeature) {
+      navigate(planFeaturePath(planFeature));
+      return;
+    }
     const href = item.href && item.href.startsWith('/admin') ? item.href : FALLBACK_HREF[item.key] ?? item.href;
     if (!href) return;
     if (/^https?:\/\//i.test(href)) window.open(href, '_blank', 'noopener,noreferrer');
@@ -109,20 +126,36 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
         <div className="onb-progress__bar" style={{ width: `${percent}%` }} />
       </div>
       <ul className="onb-list">
-        {data.items.map((item) => (
-          <li key={item.key}>
-            <button type="button" className={`onb-item${item.done ? ' is-done' : ''}`} onClick={() => open(item)}>
-              <span className="onb-item__check" aria-hidden="true">
-                {item.done ? '✓' : ''}
-              </span>
-              <span className="onb-item__label">
-                {item.label}
-                <span className="sr-only">{item.done ? ' (concluído)' : ' (pendente)'}</span>
-              </span>
-              {typeof item.count === 'number' && item.count > 0 && <span className="onb-item__count">{item.count}</span>}
-            </button>
-          </li>
-        ))}
+        {data.items.map((item) =>
+          item.requiresPlan ? (
+            // Fora do progresso: nem pendente nem feito — leva ao que o plano completo oferece
+            <li key={item.key}>
+              <button type="button" className="onb-item" onClick={() => open(item)}>
+                <span className="onb-item__check" aria-hidden="true" style={{ visibility: 'hidden' }} />
+                <span className="onb-item__label">
+                  {item.label}
+                  <span className="sr-only"> (faz parte do plano completo)</span>
+                </span>
+                <span className="planv-badge planv-badge--plan" aria-hidden="true">
+                  plano completo
+                </span>
+              </button>
+            </li>
+          ) : (
+            <li key={item.key}>
+              <button type="button" className={`onb-item${item.done ? ' is-done' : ''}`} onClick={() => open(item)}>
+                <span className="onb-item__check" aria-hidden="true">
+                  {item.done ? '✓' : ''}
+                </span>
+                <span className="onb-item__label">
+                  {item.label}
+                  <span className="sr-only">{item.done ? ' (concluído)' : ' (pendente)'}</span>
+                </span>
+                {typeof item.count === 'number' && item.count > 0 && <span className="onb-item__count">{item.count}</span>}
+              </button>
+            </li>
+          ),
+        )}
       </ul>
     </section>
   );

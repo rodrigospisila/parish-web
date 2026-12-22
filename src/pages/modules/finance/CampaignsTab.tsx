@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../../../services/api';
 import { notify } from '../../../services/notification.service';
 import { DateInput } from '../../../components/DateInput';
+import { useDialog, ModalCloseButton, confirmAction } from '../../../components/ui';
 import { downloadBlob, formatBRL, friendlyError, httpStatus, plural } from './financeShared';
 
 /**
@@ -219,6 +220,8 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Campaign | null>(null);
   const [form, setForm] = useState<CampaignForm>(EMPTY_FORM);
+  // Como o formulário abriu: com alterações, o fundo não fecha e o Esc pergunta antes de descartar
+  const [formBaseline, setFormBaseline] = useState<CampaignForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const activateOnSubmit = useRef(false);
 
@@ -285,13 +288,15 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
 
   const openNew = () => {
     setEditing(null);
-    setForm({ ...EMPTY_FORM, communityId: isCommunityCoordinator ? userCommunityId ?? '' : '' });
+    const initial = { ...EMPTY_FORM, communityId: isCommunityCoordinator ? userCommunityId ?? '' : '' };
+    setForm(initial);
+    setFormBaseline(initial);
     setShowForm(true);
   };
 
   const openEdit = (campaign: Campaign) => {
     setEditing(campaign);
-    setForm({
+    const initial: CampaignForm = {
       name: campaign.name,
       description: campaign.description ?? '',
       kind: campaign.kind,
@@ -301,7 +306,9 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
       endsAt: toDateInput(campaign.endsAt),
       allowAnonymous: campaign.allowAnonymous,
       suggestedAmounts: (campaign.suggestedAmounts ?? []).join(', '),
-    });
+    };
+    setForm(initial);
+    setFormBaseline(initial);
     setShowForm(true);
   };
 
@@ -311,16 +318,11 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
     setEditing(null);
   };
 
-  // Escape fecha o modal do formulário
-  useEffect(() => {
-    if (!showForm) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeForm();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showForm, saving]);
+  const formDialog = useDialog({
+    open: showForm,
+    onClose: closeForm,
+    isDirty: JSON.stringify(form) !== JSON.stringify(formBaseline),
+  });
 
   const submitForm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -355,6 +357,17 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
       return;
     }
     const suggestedAmounts = suggested.values;
+
+    // Ativar publica no app e avisa os fiéis uma única vez: mesma confirmação do botão Ativar da lista
+    if (activate) {
+      const scopeCommunity = form.communityId ? communities.find((community) => community.id === form.communityId)?.name : null;
+      const ok = await confirmAction({
+        title: `Ativar "${name}"?`,
+        text: `Ela passa a aparecer no app e ${scopeCommunity ? `os fiéis de ${scopeCommunity}` : 'todos os fiéis da paróquia'} recebem um aviso (uma única vez). Confira o texto e a meta antes.`,
+        confirmLabel: 'Salvar e ativar',
+      });
+      if (!ok) return;
+    }
 
     // Na edição, campo vazio vira null para limpar o que estava salvo; na criação basta omitir
     const cleared = editing ? null : undefined;
@@ -407,7 +420,12 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
 
   const activateCampaign = async (campaign: Campaign) => {
     const scope = campaign.community ? `os fiéis de ${campaign.community.name}` : 'todos os fiéis da paróquia';
-    if (!window.confirm(`Ativar "${campaign.name}"? Ela passa a aparecer no app e ${scope} recebem um aviso (uma única vez).`)) return;
+    const ok = await confirmAction({
+      title: `Ativar "${campaign.name}"?`,
+      text: `Ela passa a aparecer no app e ${scope} recebem um aviso (uma única vez).`,
+      confirmLabel: 'Ativar campanha',
+    });
+    if (!ok) return;
     setBusyId(campaign.id);
     try {
       const res = await api.post(`/tithe/campaigns/${campaign.id}/activate`, {});
@@ -421,14 +439,13 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
   };
 
   const closeCampaign = async (campaign: Campaign) => {
-    if (
-      !window.confirm(
-        `Encerrar "${campaign.name}"? Ela sai do app e não recebe mais contribuições. ` +
-          `Arrecadado até agora: ${formatBRL(campaign.raised)}. Esta ação não pode ser desfeita.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: `Encerrar "${campaign.name}"?`,
+      text: `Ela sai do app e não recebe mais contribuições. Arrecadado até agora: ${formatBRL(campaign.raised)}. Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Encerrar campanha',
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(campaign.id);
     try {
       const res = await api.post(`/tithe/campaigns/${campaign.id}/close`, {});
@@ -501,15 +518,15 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
   /** Estorno de lançamento manual: o backend não apaga, cria um lançamento inverso */
   const reverseEntry = async (entry: CampaignEntry) => {
     if (!report) return;
-    if (
-      !window.confirm(
-        `Estornar o lançamento de ${formatBRL(Math.abs(entry.amount))} de ${formatDay(entry.date)}` +
-          `${entry.description ? ` (${entry.description})` : ''}? ` +
-          'O valor sai do total da campanha e do Financeiro; o registro original continua no histórico marcado como estornado.',
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: 'Estornar este lançamento?',
+      text:
+        `${formatBRL(Math.abs(entry.amount))} de ${formatDay(entry.date)}${entry.description ? ` (${entry.description})` : ''}. ` +
+        'O valor sai do total da campanha e do Financeiro; o registro original continua no histórico marcado como estornado.',
+      confirmLabel: 'Estornar lançamento',
+      danger: true,
+    });
+    if (!ok) return;
     setReversingId(entry.id);
     try {
       await api.delete(`/tithe/campaigns/${report.campaign.id}/entries/${entry.id}`);
@@ -908,9 +925,10 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
       )}
 
       {showForm && (
-        <div className="module-modal-overlay" onClick={closeForm}>
-          <div className="module-modal" role="dialog" aria-modal="true" aria-labelledby="campaign-form-title" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
-            <h2 id="campaign-form-title">{editing ? `Editar "${editing.name}"` : 'Nova campanha'}</h2>
+        <div className="module-modal-overlay" {...formDialog.overlayProps}>
+          <div className="module-modal" {...formDialog.dialogProps} style={{ maxWidth: 640 }}>
+            <ModalCloseButton onClick={closeForm} />
+            <h2 {...formDialog.titleProps}>{editing ? `Editar "${editing.name}"` : 'Nova campanha'}</h2>
             {editing?.status === 'ACTIVE' && (
               <p style={{ fontSize: '0.85rem', color: '#666', marginTop: '-0.75rem' }}>Campanha ativa: as mudanças aparecem no app na hora.</p>
             )}
@@ -964,17 +982,23 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
                 <input type="checkbox" checked={form.allowAnonymous} onChange={(e) => setForm({ ...form, allowAnonymous: e.target.checked })} />
                 <span>Permitir oferta anônima (sem identificar o fiel)</span>
               </label>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" disabled={saving} onClick={closeForm}>Cancelar</button>
                 {editing?.status === 'ACTIVE' ? (
                   <button type="submit" className="btn-submit" disabled={saving}>{saving ? 'Salvando...' : 'Salvar'}</button>
                 ) : (
                   <>
-                    <button type="submit" className="btn-submit" disabled={saving} style={{ background: '#6c757d' }} onClick={() => { activateOnSubmit.current = false; }}>
+                    <button
+                      type="submit"
+                      className="btn-submit"
+                      disabled={saving}
+                      style={saving ? undefined : { background: 'var(--parish-btn-secondary-bg)', color: 'var(--parish-btn-secondary-text)' }}
+                      onClick={() => { activateOnSubmit.current = false; }}
+                    >
                       {saving ? 'Salvando...' : 'Salvar como rascunho'}
                     </button>
                     <button type="submit" className="btn-submit" disabled={saving} title="Aparece no app e os fiéis recebem um aviso (uma vez)" onClick={() => { activateOnSubmit.current = true; }}>
-                      {saving ? 'Salvando...' : 'Salvar e ativar'}
+                      {saving ? 'Salvando...' : 'Salvar e ativar (avisa os fiéis)'}
                     </button>
                   </>
                 )}

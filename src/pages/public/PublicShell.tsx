@@ -38,7 +38,11 @@ const PublicShell: React.FC<Props> = ({ kicker, title, subtitle, logoUrl, childr
       <footer className="donate-footer">
         <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" />
         <div>
-          Ofertas online com segurança · <Link to="/privacidade">Privacidade</Link>
+          Ofertas online com segurança ·{' '}
+          {/* Nova aba: a página de doação tem formulário, e trocar de rota apagaria o que foi preenchido */}
+          <Link to="/privacidade" target="_blank" rel="noopener noreferrer">
+            Privacidade
+          </Link>
         </div>
       </footer>
     </div>

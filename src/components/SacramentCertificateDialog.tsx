@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import api, { getErrorMessage } from '../services/api';
 import { notify } from '../services/notification.service';
+import { useDialog } from './ui';
 
 /** Com responseType 'blob' o erro do backend também vem como Blob — recupera a mensagem real. */
 export const blobErrorMessage = async (error: any, fallback: string): Promise<string> => {
@@ -55,13 +56,13 @@ const SacramentCertificateDialog: React.FC<Props> = ({ path, personName, sacrame
   const [error, setError] = useState('');
   const [issuedKind, setIssuedKind] = useState<DocumentKind | null>(null);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
+  // Esc e clique no fundo fecham, menos durante a emissão
+  const dialog = useDialog({
+    open: true,
+    onClose: () => {
+      if (!busy) onClose();
+    },
+  });
 
   const issue = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,16 +110,9 @@ const SacramentCertificateDialog: React.FC<Props> = ({ path, personName, sacrame
   };
 
   return (
-    <div className="modal-overlay" onClick={() => !busy && onClose()} style={{ zIndex: 1100 }}>
-      <div
-        className="modal-content"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Certidão de ${sacramentLabel} — ${personName}`}
-        style={{ maxWidth: 520 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2>
+    <div className="modal-overlay" {...dialog.overlayProps} style={{ zIndex: 1100 }}>
+      <div className="modal-content" style={{ maxWidth: 520 }} {...dialog.dialogProps}>
+        <h2 {...dialog.titleProps}>
           Certidão de {sacramentLabel} — {personName}
         </h2>
 

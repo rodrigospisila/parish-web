@@ -1,12 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import api from '../../services/api';
 import { trackOnce } from '../../services/analytics';
 import PricingSection from './PricingSection';
 import DemoRequestForm, { type DemoPrefill } from './DemoRequestForm';
 import LandingFindParish from './LandingFindParish';
-import { COMPARATIVO, GRATIS_PAROQUIA, PASSOS, PERGUNTAS, PLANO_COMPLETO } from './landingContent';
+import {
+  COMPARATIVO,
+  GRATIS_PAROQUIA,
+  PASSOS,
+  PERGUNTAS,
+  PLANO_COMPLETO,
+  perguntaInstalar,
+  plataformasDoApp,
+} from './landingContent';
 import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_LABEL, supportMailto, supportWhatsappUrl } from './LandingSupport';
 import './LandingPage.css';
 
@@ -15,8 +23,9 @@ import './LandingPage.css';
  * tem o Parish de graça" + a vitrine do plano completo. Planos vêm de
  * GET /public/plans, as lojas de GET /public/app-config; "Encontre sua
  * paróquia" usa o mapa público e leva à reivindicação; "Pedir demonstração"
- * cria um Lead (POST /public/leads). Quem já está logado nem chega aqui — a
- * rota "/" manda direto para o painel. Os textos ficam em landingContent.ts.
+ * cria um Lead (POST /public/leads). Quem já está logado só chega aqui por um
+ * link com âncora (/#encontre); sem âncora, a rota "/" manda direto para o
+ * painel. Os textos ficam em landingContent.ts.
  */
 
 /** Leva a seção ao topo com rolagem suave e foco (teclado e leitor de tela). */
@@ -40,6 +49,10 @@ const LandingPage: React.FC = () => {
   const [prefill, setPrefill] = useState<DemoPrefill | null>(null);
   const [prefillKey, setPrefillKey] = useState(0);
   const [appLinks, setAppLinks] = useState<AppConfig | null>(null);
+  // Lido uma vez: no celular os grupos do plano completo começam fechados (a página tinha 22 telas)
+  const [celular] = useState(
+    () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)').matches,
+  );
   const tituloAnterior = useRef<string>('');
 
   useEffect(() => {
@@ -100,6 +113,7 @@ const LandingPage: React.FC = () => {
   );
 
   const whats = supportWhatsappUrl('Olá! Quero conhecer o Parish.');
+  const plataformas = plataformasDoApp({ ios: !!appLinks?.iosUrl, android: !!appLinks?.androidUrl });
   const ano = new Date().getFullYear();
 
   return (
@@ -126,14 +140,14 @@ const LandingPage: React.FC = () => {
             <button type="button" onClick={() => navegar('gratis')}>
               Grátis
             </button>
+            <button type="button" onClick={() => navegar('encontre')}>
+              Encontre sua paróquia
+            </button>
             <button type="button" onClick={() => navegar('recursos')}>
               Plano completo
             </button>
             <button type="button" onClick={() => navegar('planos')}>
               Preços
-            </button>
-            <button type="button" onClick={() => navegar('encontre')}>
-              Encontre sua paróquia
             </button>
             <button type="button" onClick={() => navegar('perguntas')}>
               Dúvidas
@@ -153,8 +167,10 @@ const LandingPage: React.FC = () => {
               <h1 id="lp-hero-titulo">Toda paróquia tem o Parish de graça.</h1>
               <p className="lp-hero-sub">
                 Sua paróquia já está no mapa. Assuma o cadastro e cuide você mesmo dos horários de missa e de
-                confissão, do cadastro de membros e da localização de cada igreja. O fiel abre o app e vê a confissão
-                acontecendo agora.
+                confissão, do cadastro de membros e da localização de cada igreja.{' '}
+                {plataformas
+                  ? 'O fiel abre o app e vê a confissão acontecendo agora.'
+                  : 'No app Parish, que está chegando às lojas, o fiel vê a confissão acontecendo agora.'}
               </p>
               <div className="lp-hero-ctas">
                 <button type="button" className="lp-btn lp-btn-gold" onClick={encontrar}>
@@ -200,7 +216,7 @@ const LandingPage: React.FC = () => {
                   </span>
                   <div>
                     <h3 className="lp-h3">{g.titulo}</h3>
-                    <p>{g.texto}</p>
+                    <p>{!plataformas && g.textoSemLoja ? g.textoSemLoja : g.texto}</p>
                   </div>
                 </li>
               ))}
@@ -217,7 +233,22 @@ const LandingPage: React.FC = () => {
           </div>
         </section>
 
-        <section className="lp-section lp-section-alt" id="recursos" aria-labelledby="lp-recursos-titulo">
+        {/* Logo depois do grátis: é o passo que o lançamento pede da paróquia, antes do catálogo do plano completo */}
+        <section className="lp-section lp-section-alt" id="encontre" aria-labelledby="lp-encontre-titulo">
+          <div className="lp-container lp-estreito">
+            <p className="lp-kicker">Encontre sua paróquia</p>
+            <h2 id="lp-encontre-titulo" className="lp-h2">
+              Sua paróquia provavelmente já está no Parish
+            </h2>
+            <p className="lp-lead">
+              Procure pela cidade e toque em "Esta paróquia é minha". Conferimos quem pediu e liberamos a gestão: a
+              partir daí a sua equipe já usa o plano grátis.
+            </p>
+            <LandingFindParish onPick={escolherParoquia} appLinks={appLinks} />
+          </div>
+        </section>
+
+        <section className="lp-section" id="recursos" aria-labelledby="lp-recursos-titulo">
           <div className="lp-container">
             <p className="lp-kicker">Plano completo</p>
             <h2 id="lp-recursos-titulo" className="lp-h2">
@@ -234,6 +265,9 @@ const LandingPage: React.FC = () => {
                   href={`#grupo-${g.id}`}
                   onClick={(e) => {
                     e.preventDefault();
+                    // No celular o grupo pode estar fechado: abre antes de rolar até ele
+                    const detalhes = document.querySelector<HTMLDetailsElement>(`#grupo-${g.id} details`);
+                    if (detalhes) detalhes.open = true;
                     irPara(`grupo-${g.id}`);
                   }}
                 >
@@ -255,25 +289,28 @@ const LandingPage: React.FC = () => {
                       <p className="lp-grupo-resumo">{g.resumo}</p>
                     </div>
                   </header>
-                  <ul className="lp-grupo-recursos">
-                    {g.recursos.map((r) => (
-                      <li key={r.titulo} className="lp-recurso">
-                        <h4 className="lp-h4">{r.titulo}</h4>
-                        <ul className="lp-pontos">
-                          {r.pontos.map((pt) => (
-                            <li key={pt}>{pt}</li>
-                          ))}
-                        </ul>
-                      </li>
-                    ))}
-                  </ul>
+                  <details className="lp-grupo-detalhes" open={!celular}>
+                    <summary>Ver os {g.recursos.length} recursos</summary>
+                    <ul className="lp-grupo-recursos">
+                      {g.recursos.map((r) => (
+                        <li key={r.titulo} className="lp-recurso">
+                          <h4 className="lp-h4">{r.titulo}</h4>
+                          <ul className="lp-pontos">
+                            {r.pontos.map((pt) => (
+                              <li key={pt}>{pt}</li>
+                            ))}
+                          </ul>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 </article>
               ))}
             </div>
           </div>
         </section>
 
-        <section className="lp-section" id="comparativo" aria-labelledby="lp-comparativo-titulo">
+        <section className="lp-section lp-section-alt" id="comparativo" aria-labelledby="lp-comparativo-titulo">
           <div className="lp-container lp-estreito">
             <p className="lp-kicker">Grátis ou completo</p>
             <h2 id="lp-comparativo-titulo" className="lp-h2">
@@ -324,7 +361,7 @@ const LandingPage: React.FC = () => {
 
         <PricingSection onRequestDemo={pedirDemo} onFindParish={encontrar} />
 
-        <section className="lp-section" id="como-comecar" aria-labelledby="lp-passos-titulo">
+        <section className="lp-section lp-section-alt" id="como-comecar" aria-labelledby="lp-passos-titulo">
           <div className="lp-container">
             <p className="lp-kicker">Como começar</p>
             <h2 id="lp-passos-titulo" className="lp-h2">
@@ -343,20 +380,6 @@ const LandingPage: React.FC = () => {
                 </li>
               ))}
             </ol>
-          </div>
-        </section>
-
-        <section className="lp-section lp-section-alt" id="encontre" aria-labelledby="lp-encontre-titulo">
-          <div className="lp-container lp-estreito">
-            <p className="lp-kicker">Encontre sua paróquia</p>
-            <h2 id="lp-encontre-titulo" className="lp-h2">
-              Sua paróquia provavelmente já está no Parish
-            </h2>
-            <p className="lp-lead">
-              Procure pela cidade e toque em "Esta paróquia é minha". Conferimos quem pediu e liberamos a gestão: a
-              partir daí a sua equipe já usa o plano grátis.
-            </p>
-            <LandingFindParish onPick={escolherParoquia} appLinks={appLinks} />
           </div>
         </section>
 
@@ -388,7 +411,7 @@ const LandingPage: React.FC = () => {
               Perguntas frequentes
             </h2>
             <div className="lp-faq">
-              {PERGUNTAS.map((q) => (
+              {[...PERGUNTAS, perguntaInstalar(plataformas)].map((q) => (
                 <details key={q.p}>
                   <summary>{q.p}</summary>
                   <p>{q.r}</p>
@@ -432,12 +455,14 @@ const LandingPage: React.FC = () => {
 
 /**
  * Rota "/": quem já está logado vai direto para o painel (como antes); quem
- * não está vê o site de vendas.
+ * não está vê o site de vendas. Link com âncora (/#encontre, do Suporte e do
+ * pedido de acesso) abre o site mesmo com sessão: a pessoa quer aquela seção.
  */
 export const LandingRoute: React.FC = () => {
   const { token, loading } = useAuth();
+  const { hash } = useLocation();
   if (loading) return null;
-  if (token) return <Navigate to="/admin" replace />;
+  if (token && !hash) return <Navigate to="/admin" replace />;
   return <LandingPage />;
 };
 

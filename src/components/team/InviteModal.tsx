@@ -14,6 +14,7 @@ import {
   type InviteRole,
   type InviteShare,
 } from './teamApi';
+import { ModalCloseButton, useDialog } from '../ui';
 import '../../pages/modules/ModulePages.css';
 import './team.css';
 
@@ -35,17 +36,6 @@ export interface InvitePreset {
   communityId?: string;
   communityName?: string;
   parishId?: string;
-}
-
-/** Fecha com Esc (exceto durante o envio). */
-function useEscape(onClose: () => void, disabled: boolean) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !disabled) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, disabled]);
 }
 
 /* =====================================================================
@@ -128,11 +118,11 @@ export const InviteShareModal: React.FC<ShareViewProps & { onClose: () => void; 
   title = 'Convite reenviado',
   ...rest
 }) => {
-  useEscape(onClose, false);
+  const dialog = useDialog({ open: true, onClose });
   return (
-    <div className="module-modal-overlay">
-      <div className="module-modal team-modal" role="dialog" aria-modal="true" aria-labelledby="invite-share-title">
-        <h2 id="invite-share-title" className="team-modal__title">
+    <div className="module-modal-overlay" {...dialog.overlayProps}>
+      <div className="module-modal team-modal" {...dialog.dialogProps}>
+        <h2 className="team-modal__title" {...dialog.titleProps}>
           {title}
         </h2>
         <InviteShareView {...rest} />
@@ -189,7 +179,17 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
   const [share, setShare] = useState<InviteShare | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
 
-  useEscape(onClose, submitting);
+  // Formulário com dados digitados e ainda sem convite criado: o fundo não fecha e o Esc pergunta
+  const dirty =
+    !share &&
+    (name !== (preset?.name ?? '') || phone !== phoneInputValue(preset?.phone) || email !== (preset?.email ?? ''));
+  const dialog = useDialog({
+    open: true,
+    onClose: () => {
+      if (!submitting) onClose();
+    },
+    isDirty: dirty,
+  });
 
   const needsParishOnly = role === 'PARISH_ADMIN';
   const needsCommunity = !needsParishOnly;
@@ -317,9 +317,9 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
 
   if (roles.length === 0) {
     return (
-      <div className="module-modal-overlay">
-        <div className="module-modal team-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title">
-          <h2 id="invite-title" className="team-modal__title">
+      <div className="module-modal-overlay" {...dialog.overlayProps}>
+        <div className="module-modal team-modal" {...dialog.dialogProps}>
+          <h2 className="team-modal__title" {...dialog.titleProps}>
             Convidar
           </h2>
           <p className="team-modal__lead">O seu papel não permite convidar pessoas. Peça à administração da paróquia.</p>
@@ -334,9 +334,14 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
   }
 
   return (
-    <div className="module-modal-overlay">
-      <div className="module-modal team-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title">
-        <h2 id="invite-title" className="team-modal__title">
+    <div className="module-modal-overlay" {...dialog.overlayProps}>
+      <div className="module-modal team-modal" {...dialog.dialogProps}>
+        <ModalCloseButton
+          onClick={() => {
+            if (!submitting) onClose();
+          }}
+        />
+        <h2 className="team-modal__title" {...dialog.titleProps}>
           {share ? 'Convite criado' : title ?? 'Convidar para o Parish'}
         </h2>
 
@@ -506,7 +511,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
               </label>
             )}
 
-            <div className="team-actions">
+            <div className="team-actions ui-modal-footer">
               <button type="button" className="team-btn" onClick={onClose} disabled={submitting}>
                 Cancelar
               </button>

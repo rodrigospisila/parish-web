@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import TitleIcon from '../components/TitleIcon';
 import axios from 'axios';
 import Calendar from 'react-calendar';
@@ -18,8 +18,18 @@ import {
 import { confirm, notify } from '../services/notification.service';
 import { downloadCsv } from '../utils/csvExport';
 import SearchSelect from '../components/SearchSelect';
-import SaintAvatar from '../components/SaintAvatar';
-import { usePatronSaints } from '../components/PatronSaintsManager';
+import {
+  CommunitySearchSelect,
+  ErrorState,
+  LoadingState,
+  confirmAction,
+  runEach,
+  useDialog,
+  useLatestRequest,
+  useSubmitLock,
+} from '../components/ui';
+import { getErrorMessage } from '../services/api';
+import { isPagedResponse } from '../utils/useDebouncedValue';
 import 'react-calendar/dist/Calendar.css';
 import './EventsPage.css';
 
@@ -31,6 +41,21 @@ const colorDot = (color: string) => (
 );
 
 const API_URL = import.meta.env.VITE_API_URL;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Teto de datas por duplicação (o mesmo da API) */
+const MAX_DUPLICATE_DATES = 120;
+/**
+ * A API filtra a janela pelo INÍCIO do evento: pedir desde 120 dias antes
+ * traz o evento longo ainda em curso (Mês Vocacional, Campanha da Fraternidade)
+ */
+const LONG_EVENT_LOOKBACK_MS = 120 * DAY_MS;
+
+const startOfToday = () => {
+  const date = new Date();
+  date.setHours(0, 0, 0, 0);
+  return date;
+};
 
 interface Diocese {
   id: string;
@@ -110,9 +135,10 @@ const getPastoralName = (eventPastoral: EventPastoralSummary) =>
 
 const EventsPage: React.FC = () => {
   const [events, setEvents] = useState<Event[]>([]);
-  const [communities, setCommunities] = useState<Community[]>([]);
   const [pastorals, setPastorals] = useState<PastoralOption[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Primeira carga de eventos concluída (com ou sem erro) e o erro da última carga
+  const [eventsLoaded, setEventsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
@@ -121,14 +147,16 @@ const EventsPage: React.FC = () => {
   const [initialEventStartDate, setInitialEventStartDate] = useState('');
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [duplicateCopyTeam, setDuplicateCopyTeam] = useState(false);
+  const duplicateLock = useSubmitLock();
   const [filterType, setFilterType] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterCommunity, setFilterCommunity] = useState('');
+  // Nome da comunidade do filtro (o seletor busca no servidor; não há lista inteira)
+  const [filterCommunityInfo, setFilterCommunityInfo] = useState<{ name: string; parishName?: string } | null>(null);
   // Recorte temporal da visão Lista: próximos (padrão), anteriores ou todos
   const [periodFilter, setPeriodFilter] = useState<'upcoming' | 'past' | 'all'>('upcoming');
-
-  // Padroeiros das comunidades — avatar nas opções do seletor
-  const { patronsByEntity: communityPatrons } = usePatronSaints('community');
+  // Anteriores/Todos: quantos meses de histórico pedir ao servidor ("Ver mais antigos" amplia)
+  const [historyMonths, setHistoryMonths] = useState(12);
 
   // Arrastar para reagendar: apenas coordenação (o backend valida o escopo)
   const { user: currentUser } = useAuth();
@@ -147,10 +175,15 @@ const EventsPage: React.FC = () => {
   const [selectedFixed, setSelectedFixed] = useState<FixedOccurrence | null>(null);
   const [showFixed, setShowFixed] = useState(true);
   const [calendarRange, setCalendarRange] = useState<{ from: Date; to: Date } | null>(null);
+  // Plataforma (país inteiro): a agenda fixa só com uma comunidade escolhida
+  const fixedNeedsCommunity = currentUser?.role === 'SYSTEM_ADMIN' && !filterCommunity;
 
+  // Navegando rápido entre meses, só a resposta do mês exibido vale
+  const latestFixed = useLatestRequest();
   useEffect(() => {
     if (!calendarRange) return;
-    if (!showFixed) {
+    const isLatest = latestFixed();
+    if (!showFixed || fixedNeedsCommunity) {
       setFixedOccurrences([]);
       return;
     }
@@ -164,9 +197,13 @@ const EventsPage: React.FC = () => {
           communityId: filterCommunity || undefined,
         },
       })
-      .then((res) => setFixedOccurrences(res.data || []))
-      .catch(() => setFixedOccurrences([]));
-  }, [calendarRange, showFixed, filterCommunity]);
+      .then((res) => {
+        if (isLatest()) setFixedOccurrences(res.data || []);
+      })
+      .catch(() => {
+        if (isLatest()) setFixedOccurrences([]);
+      });
+  }, [calendarRange, showFixed, filterCommunity, fixedNeedsCommunity, latestFixed]);
   // Preferência de visualização persistida por página
   const [viewMode, setViewModeState] = useState<'calendar' | 'table'>(
     () => (localStorage.getItem('parish:viewMode:events') === 'table' ? 'table' : 'calendar'),
@@ -181,35 +218,84 @@ const EventsPage: React.FC = () => {
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
 
-  const fetchData = async () => {
+  // Filtro, período ou tamanho da página mudou: volta para a 1ª página
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [filterType, filterStatus, filterCommunity, periodFilter, itemsPerPage]);
+
+  // A seleção vale só para o que está na tela: some ao trocar de página ou de filtro
+  useEffect(() => {
+    setSelectedEvents([]);
+  }, [currentPage, filterType, filterStatus, filterCommunity, periodFilter, itemsPerPage]);
+
+  // Só o período visível vem do servidor (a agenda cresce toda semana): no
+  // calendário, o intervalo exibido (com folga para trás, para o evento longo
+  // ainda em curso, e 7 dias à frente); na Lista, os próximos (com a mesma
+  // folga) ou o histórico dos últimos meses
+  const eventsWindow = useMemo(() => {
+    if (viewMode === 'calendar') {
+      if (!calendarRange) return null;
+      return {
+        from: new Date(calendarRange.from.getTime() - LONG_EVENT_LOOKBACK_MS).toISOString(),
+        to: new Date(calendarRange.to.getTime() + 7 * DAY_MS).toISOString(),
+      };
+    }
+    const today = startOfToday();
+    if (periodFilter === 'upcoming') {
+      return { from: new Date(today.getTime() - LONG_EVENT_LOOKBACK_MS).toISOString(), to: undefined };
+    }
+    const since = new Date(today);
+    since.setMonth(since.getMonth() - historyMonths);
+    return {
+      from: since.toISOString(),
+      to: periodFilter === 'past' ? new Date(today.getTime() + DAY_MS).toISOString() : undefined,
+    };
+  }, [viewMode, calendarRange, periodFilter, historyMonths]);
+  const windowFrom = eventsWindow?.from;
+  const windowTo = eventsWindow?.to;
+
+  const latestEvents = useLatestRequest();
+  const fetchData = useCallback(async () => {
+    if (!windowFrom) return;
+    const isLatest = latestEvents();
     try {
       const token = localStorage.getItem('token');
-      const headers = { Authorization: `Bearer ${token}` };
-      const [eventsRes, communitiesRes, pastoralsRes] = await Promise.all([
-        axios.get(`${API_URL}/events`, { headers }),
-        axios.get(`${API_URL}/communities`, { headers }),
-        axios.get(`${API_URL}/pastorals/community`, { headers }),
-      ]);
-
-      setEvents(eventsRes.data);
-      setCommunities(communitiesRes.data);
-      setPastorals(
-        pastoralsRes.data.map((pastoral: any) => ({
-          id: pastoral.id,
-          name: pastoral.globalPastoral?.name || pastoral.name,
-          communityId: pastoral.communityId,
-        })),
-      );
+      const res = await axios.get(`${API_URL}/events`, {
+        headers: { Authorization: `Bearer ${token}` },
+        params: { from: windowFrom, to: windowTo, communityId: filterCommunity || undefined },
+      });
+      if (!isLatest()) return;
+      setEvents(isPagedResponse<Event>(res.data) ? res.data.items : res.data);
+      setLoadError(null);
     } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-      notify.error('Erro ao carregar dados');
+      if (!isLatest()) return;
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar os eventos'));
     } finally {
-      setLoading(false);
+      if (isLatest()) setEventsLoaded(true);
     }
-  };
+  }, [windowFrom, windowTo, filterCommunity, latestEvents]);
 
   useEffect(() => {
-    fetchData();
+    void fetchData();
+  }, [fetchData]);
+
+  // Pastorais para vincular no cadastro do evento: carga à parte, a falha não esvazia a agenda
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    axios
+      .get(`${API_URL}/pastorals/community`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((res) =>
+        setPastorals(
+          res.data.map((pastoral: any) => ({
+            id: pastoral.id,
+            name: pastoral.globalPastoral?.name || pastoral.name,
+            communityId: pastoral.communityId,
+          })),
+        ),
+      )
+      .catch((error) => {
+        notify.error(getErrorMessage(error, 'Não foi possível carregar as pastorais para vincular aos eventos'));
+      });
   }, []);
 
   const closeCreateModal = () => {
@@ -231,24 +317,28 @@ const EventsPage: React.FC = () => {
     setShowModal(true);
   };
 
-  const handleDelete = async (id: string) => {
-    const confirmed = await confirm.delete('este evento');
+  const handleDelete = async (event: Event) => {
+    const confirmed = await confirmAction({
+      title: `Excluir o evento "${event.title}"?`,
+      text: `${formatDate(event.startDate)} — ${event.community?.name ?? 'comunidade'}. O evento sai da agenda do painel e do app dos fiéis.`,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) {
       return;
     }
 
     try {
       const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/events/${id}`, {
+      await axios.delete(`${API_URL}/events/${event.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       notify.success('Evento excluído com sucesso!');
       setShowDetailModal(false);
-      setSelectedEvents((selected) => selected.filter((eventId) => eventId !== id));
+      setSelectedEvents((selected) => selected.filter((eventId) => eventId !== event.id));
       fetchData();
-    } catch (error: any) {
-      console.error('Erro ao excluir evento:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir evento');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir o evento'));
     }
   };
 
@@ -282,6 +372,10 @@ const EventsPage: React.FC = () => {
     newDate.setMinutes(originalDate.getMinutes());
 
     const dateStr = toLocalInputValue(newDate);
+    if (!selectedDates.includes(dateStr) && selectedDates.length >= MAX_DUPLICATE_DATES) {
+      notify.warning(`Escolha no máximo ${MAX_DUPLICATE_DATES} datas por vez.`);
+      return;
+    }
     setSelectedDates((dates) =>
       dates.includes(dateStr) ? dates.filter((selectedDate) => selectedDate !== dateStr) : [...dates, dateStr].sort(),
     );
@@ -297,31 +391,42 @@ const EventsPage: React.FC = () => {
     setSelectedDates((dates) => dates.map((selectedDate) => (selectedDate === oldDate ? newDateStr : selectedDate)).sort());
   };
 
-  const handleDuplicate = async () => {
+  const handleDuplicate = () => duplicateLock.run(async () => {
     if (!selectedEvent || selectedDates.length === 0) {
       return;
     }
 
+    // Horário local do navegador → instante com fuso (A19): sem o 'Z' o
+    // servidor gravava a hora como UTC e o evento aparecia 3h mais cedo
+    const sentDates = selectedDates.map((selectedDate) => ({
+      local: selectedDate,
+      iso: new Date(selectedDate).toISOString(),
+    }));
     try {
       const token = localStorage.getItem('token');
       const response = await axios.post(
         `${API_URL}/events/${selectedEvent.id}/duplicate`,
-        // Horário local do navegador → instante com fuso (A19): sem o 'Z' o
-        // servidor gravava a hora como UTC e o evento aparecia 3h mais cedo
-        { dates: selectedDates.map((selectedDate) => new Date(selectedDate).toISOString()), copyTeam: duplicateCopyTeam },
+        { dates: sentDates.map((date) => date.iso), copyTeam: duplicateCopyTeam },
         { headers: { Authorization: `Bearer ${token}` } },
       );
+
+      const failedDates: string[] = Array.isArray(response.data?.failedDates) ? response.data.failedDates : [];
+      fetchData();
+      if (failedDates.length > 0) {
+        // Só as datas que falharam continuam marcadas, para tentar de novo
+        setSelectedDates(sentDates.filter((date) => failedDates.includes(date.iso)).map((date) => date.local));
+        notify.warning(`${response.data.message}. As datas que faltaram continuam marcadas para tentar de novo.`);
+        return;
+      }
 
       notify.success(response.data.message);
       setShowDuplicateModal(false);
       setSelectedDates([]);
       setDuplicateCopyTeam(false);
-      fetchData();
-    } catch (error: any) {
-      console.error('Erro ao duplicar evento:', error);
-      notify.error(error.response?.data?.message || 'Erro ao duplicar evento');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível duplicar o evento'));
     }
-  };
+  });
 
   const filteredEvents = events.filter((event) => {
     const matchesType = !filterType || event.type === filterType;
@@ -371,8 +476,22 @@ const EventsPage: React.FC = () => {
       notify.success('Evento reagendado!');
       fetchData();
       return true;
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao reagendar o evento');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível reagendar o evento'));
+      return false;
+    }
+  };
+
+  /** O usuário vê mais de uma comunidade? (só a contagem, sem baixar a lista) */
+  const hasSeveralCommunities = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      const res = await axios.get(`${API_URL}/communities`, {
+        headers: { Authorization: `Bearer ${token}` },
+        params: { page: 1, pageSize: 2 },
+      });
+      return isPagedResponse(res.data) ? res.data.total > 1 : Array.isArray(res.data) && res.data.length > 1;
+    } catch {
       return false;
     }
   };
@@ -382,13 +501,18 @@ const EventsPage: React.FC = () => {
     // Escopo amplo sem comunidade escolhida: o backend limita a agenda fixa
     // (Missas, Confissões, Adoração, Terço) aos próximos 2 meses — avisa antes
     const broadScope =
-      ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN'].includes(currentUser?.role ?? '') || communities.length > 1;
-    if (!filterCommunity && broadScope) {
+      !filterCommunity &&
+      (['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN'].includes(currentUser?.role ?? '') ||
+        (await hasSeveralCommunities()));
+    if (broadScope) {
       const proceed = await confirm.action(
         'Exportar todas as comunidades?',
-        'Com "Todas as comunidades", os horários fixos (Missas, Confissões, Adoração e Terço) saem só para os ' +
-          'próximos 2 meses; os eventos vão completos. Para a agenda fixa do ano inteiro, escolha uma comunidade ' +
-          'no filtro antes de exportar.',
+        (currentUser?.role === 'SYSTEM_ADMIN'
+          ? 'Com "Todas as comunidades", os horários fixos (Missas, Confissões, Adoração e Terço) ficam fora do ' +
+            'arquivo; os eventos vão completos. Para incluí-los, escolha uma comunidade no filtro antes de exportar.'
+          : 'Com "Todas as comunidades", os horários fixos (Missas, Confissões, Adoração e Terço) saem só para os ' +
+            'próximos 2 meses; os eventos vão completos. Para a agenda fixa do ano inteiro, escolha uma comunidade ' +
+            'no filtro antes de exportar.'),
         'Exportar assim mesmo',
         'Escolher comunidade',
       );
@@ -400,6 +524,7 @@ const EventsPage: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
         params: { communityId: filterCommunity || undefined },
         responseType: 'blob',
+        timeout: 120_000,
       });
       const url = URL.createObjectURL(new Blob([res.data], { type: 'text/calendar' }));
       const link = document.createElement('a');
@@ -408,8 +533,8 @@ const EventsPage: React.FC = () => {
       link.click();
       URL.revokeObjectURL(url);
       notify.success('Agenda exportada! Importe o .ics no Google Calendar, Outlook ou Apple Calendar.');
-    } catch {
-      notify.error('Erro ao exportar a agenda');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível exportar a agenda'));
     }
   };
 
@@ -446,7 +571,11 @@ const EventsPage: React.FC = () => {
   });
 
   const totalPages = Math.ceil(sortedEvents.length / itemsPerPage);
-  const paginatedEvents = sortedEvents.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+  // Depois de excluir os últimos itens, a página atual pode não existir mais
+  const page = Math.min(currentPage, Math.max(1, totalPages));
+  const paginatedEvents = sortedEvents.slice((page - 1) * itemsPerPage, page * itemsPerPage);
+  const allPageSelected =
+    paginatedEvents.length > 0 && paginatedEvents.every((event) => selectedEvents.includes(event.id));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -478,26 +607,48 @@ const EventsPage: React.FC = () => {
       return;
     }
 
-    const confirmed = await confirm.delete(`${selectedEvents.length} evento(s)`);
+    const count = selectedEvents.length;
+    const confirmed = await confirmAction({
+      title: `Excluir ${count} evento(s)?`,
+      text: 'Os eventos selecionados saem da agenda do painel e do app dos fiéis.',
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) {
       return;
     }
 
-    try {
-      const token = localStorage.getItem('token');
-      for (const id of selectedEvents) {
-        await axios.delete(`${API_URL}/events/${id}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      }
-      notify.success(`${selectedEvents.length} evento(s) excluído(s) com sucesso!`);
-      setSelectedEvents([]);
-      fetchData();
-    } catch (error: any) {
-      console.error('Erro ao excluir eventos:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir eventos');
+    // Um por um, sem parar no primeiro erro: no fim a lista é recarregada e a
+    // seleção limpa, mesmo que parte não tenha sido excluída
+    const token = localStorage.getItem('token');
+    const result = await runEach(selectedEvents, (id) =>
+      axios.delete(`${API_URL}/events/${id}`, { headers: { Authorization: `Bearer ${token}` } }),
+    );
+    if (result.done.length > 0) {
+      notify.success(`${result.done.length} evento(s) excluído(s).`);
     }
+    if (result.failed.length > 0) {
+      notify.error(
+        `${result.failed.length} evento(s) não puderam ser excluídos: ${getErrorMessage(result.failed[0].error, 'erro ao excluir')}`,
+      );
+    }
+    setSelectedEvents([]);
+    fetchData();
   };
+
+  const closeDuplicateModal = () => {
+    setShowDuplicateModal(false);
+    setSelectedDates([]);
+    setDuplicateCopyTeam(false);
+  };
+
+  const detailDialog = useDialog({ open: showDetailModal && !!selectedEvent, onClose: () => setShowDetailModal(false) });
+  const fixedDialog = useDialog({ open: !!selectedFixed, onClose: () => setSelectedFixed(null) });
+  const duplicateDialog = useDialog({
+    open: showDuplicateModal && !!selectedEvent,
+    onClose: closeDuplicateModal,
+    isDirty: selectedDates.length > 0,
+  });
 
   const exportToCSV = () => {
     const headers = ['Título', 'Tipo', 'Data Início', 'Local', 'Comunidade', 'Status', 'Participantes'];
@@ -514,10 +665,6 @@ const EventsPage: React.FC = () => {
     // Excel pt-BR: ';', BOM UTF-8 e aspas escapadas (ux-web-18)
     downloadCsv('eventos', headers, rows);
   };
-
-  if (loading) {
-    return <div className="events-page">Carregando...</div>;
-  }
 
   return (
     <div className="events-page">
@@ -539,6 +686,7 @@ const EventsPage: React.FC = () => {
             placeholder="Todos os tipos"
             allOption
             searchPlaceholder="Buscar tipo..."
+            ariaLabel="Filtrar por tipo"
           />
           <SearchSelect
             options={eventStatuses.map((status) => ({ value: status.value, label: status.label, icon: colorDot(status.color) }))}
@@ -547,34 +695,35 @@ const EventsPage: React.FC = () => {
             placeholder="Todos os status"
             allOption
             searchPlaceholder="Buscar status..."
+            ariaLabel="Filtrar por situação"
           />
-          <SearchSelect
-            options={communities.map((community) => {
-              const patron = communityPatrons[community.id]?.[0];
-              return {
-                value: community.id,
-                label: community.name,
-                sublabel: community.parish?.name,
-                icon: patron ? <SaintAvatar saint={patron.saint} small /> : undefined,
-              };
-            })}
+          <CommunitySearchSelect
+            ariaLabel="Filtrar por comunidade"
             value={filterCommunity}
-            onChange={setFilterCommunity}
+            onChange={(id, community) => {
+              setFilterCommunity(id);
+              setFilterCommunityInfo(community ? { name: community.name, parishName: community.parish?.name } : null);
+            }}
             placeholder="Todas as comunidades"
             allOption
-            searchPlaceholder="Buscar comunidade ou paróquia..."
+            searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+            selectedLabel={filterCommunityInfo?.name}
           />
         </div>
 
-        <div className="view-toggle">
+        <div className="view-toggle" role="group" aria-label="Forma de ver a agenda">
           <button
+            type="button"
             className={`view-toggle-btn ${viewMode === 'calendar' ? 'active' : ''}`}
+            aria-pressed={viewMode === 'calendar'}
             onClick={() => setViewMode('calendar')}
           >
             Calendário
           </button>
           <button
+            type="button"
             className={`view-toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
+            aria-pressed={viewMode === 'table'}
             onClick={() => setViewMode('table')}
           >
             Lista
@@ -590,12 +739,17 @@ const EventsPage: React.FC = () => {
             {filterCommunity && (
               <span className="filter-badge filter-badge-community">
                 Comunidade:{' '}
-                {communities.find((community) => community.id === filterCommunity)?.parish
-                  ? `${communities.find((community) => community.id === filterCommunity)?.parish?.name} - ${
-                      communities.find((community) => community.id === filterCommunity)?.name
-                    }`
-                  : communities.find((community) => community.id === filterCommunity)?.name}
-                <button aria-label="Remover filtro de comunidade" className="filter-remove" onClick={() => setFilterCommunity('')}>
+                {filterCommunityInfo?.parishName
+                  ? `${filterCommunityInfo.parishName} - ${filterCommunityInfo.name}`
+                  : filterCommunityInfo?.name}
+                <button
+                  aria-label="Remover filtro de comunidade"
+                  className="filter-remove"
+                  onClick={() => {
+                    setFilterCommunity('');
+                    setFilterCommunityInfo(null);
+                  }}
+                >
                   x
                 </button>
               </span>
@@ -620,6 +774,7 @@ const EventsPage: React.FC = () => {
               className="btn-clear-all-filters"
               onClick={() => {
                 setFilterCommunity('');
+                setFilterCommunityInfo(null);
                 setFilterType('');
                 setFilterStatus('');
               }}
@@ -630,6 +785,8 @@ const EventsPage: React.FC = () => {
           <div className="filter-results-count">{filteredEvents.length} evento(s) encontrado(s)</div>
         </div>
       )}
+
+      {loadError && <ErrorState compact message={loadError} onRetry={() => void fetchData()} />}
 
       {viewMode === 'calendar' ? (
         <div className="calendar-layout">
@@ -658,11 +815,12 @@ const EventsPage: React.FC = () => {
 
           <div className="calendar-main">
             {/* Legenda clicável por tipo (padrão de mercado): clique filtra o calendário */}
-            <div className="calendar-legend">
+            <div className="calendar-legend" role="group" aria-label="Filtrar o calendário por tipo">
               {eventTypes.map((type) => (
                 <button
                   key={type.value}
                   type="button"
+                  aria-pressed={filterType === type.value}
                   className={`legend-item ${filterType === type.value ? 'active' : filterType ? 'dimmed' : ''}`}
                   onClick={() => setFilterType(filterType === type.value ? '' : type.value)}
                   title={filterType === type.value ? 'Clique para limpar o filtro' : `Mostrar apenas: ${type.label}`}
@@ -674,6 +832,7 @@ const EventsPage: React.FC = () => {
               {/* Toggle da agenda fixa (Missa/Confissão/Adoração/Terço) */}
               <button
                 type="button"
+                aria-pressed={showFixed}
                 className={`legend-item ${showFixed ? 'active' : 'dimmed'}`}
                 onClick={() => setShowFixed((value) => !value)}
                 title={showFixed ? 'Ocultar a agenda fixa' : 'Mostrar a agenda fixa'}
@@ -681,6 +840,11 @@ const EventsPage: React.FC = () => {
                 🕐 Agenda fixa
               </button>
             </div>
+            {showFixed && fixedNeedsCommunity && (
+              <p className="calendar-drag-hint">
+                Escolha uma comunidade no filtro para ver os horários fixos (Missas, Confissões, Adoração e Terço).
+              </p>
+            )}
             <EventCalendar
               events={filteredEvents}
               onEventClick={handleEventClick}
@@ -714,7 +878,7 @@ const EventsPage: React.FC = () => {
               )}
             </div>
             <div className="table-controls">
-              <div className="period-toggle">
+              <div className="period-toggle" role="group" aria-label="Período">
                 {([
                   { value: 'upcoming', label: 'Próximos' },
                   { value: 'past', label: 'Anteriores' },
@@ -724,9 +888,9 @@ const EventsPage: React.FC = () => {
                     key={option.value}
                     type="button"
                     className={`period-toggle-btn ${periodFilter === option.value ? 'active' : ''}`}
+                    aria-pressed={periodFilter === option.value}
                     onClick={() => {
                       setPeriodFilter(option.value);
-                      setCurrentPage(1);
                       // Anteriores: mais recentes primeiro; próximos: mais próximos primeiro
                       setSortField('startDate');
                       setSortDirection(option.value === 'past' ? 'desc' : 'asc');
@@ -741,11 +905,9 @@ const EventsPage: React.FC = () => {
               </button>
               <select
                 value={itemsPerPage}
-                onChange={(event) => {
-                  setItemsPerPage(Number(event.target.value));
-                  setCurrentPage(1);
-                }}
+                onChange={(event) => setItemsPerPage(Number(event.target.value))}
                 className="items-per-page"
+                aria-label="Eventos por página"
               >
                 <option value={10}>10 por página</option>
                 <option value={25}>25 por página</option>
@@ -761,7 +923,8 @@ const EventsPage: React.FC = () => {
                 <th className="checkbox-col">
                   <input
                     type="checkbox"
-                    checked={selectedEvents.length === paginatedEvents.length && paginatedEvents.length > 0}
+                    aria-label="Selecionar todos os eventos da página"
+                    checked={allPageSelected}
                     onChange={(event) => handleSelectAll(event.target.checked)}
                   />
                 </th>
@@ -791,15 +954,23 @@ const EventsPage: React.FC = () => {
                   <td>
                     <input
                       type="checkbox"
+                      aria-label={`Selecionar ${event.title}`}
                       checked={selectedEvents.includes(event.id)}
                       onChange={(inputEvent) => handleSelectEvent(event.id, inputEvent.target.checked)}
                     />
                   </td>
                   <td className="title-cell">
                     <div>
-                      <span className="event-title-link" onClick={() => handleEventClick(event)}>
+                      <button
+                        type="button"
+                        className="ui-link-button event-title-link"
+                        onClick={(clickEvent) => {
+                          clickEvent.stopPropagation();
+                          handleEventClick(event);
+                        }}
+                      >
                         {event.title}
-                      </span>
+                      </button>
                       {event.eventPastorals && event.eventPastorals.length > 0 && (
                         <small style={{ display: 'block', color: '#6b7280' }}>
                           {event.eventPastorals
@@ -837,7 +1008,7 @@ const EventsPage: React.FC = () => {
                         <button className="entity-icon-btn" onClick={() => handleEdit(event)} title="Editar">
                           ✏️
                         </button>
-                        <button className="entity-icon-btn danger" onClick={() => handleDelete(event.id)} title="Excluir">
+                        <button className="entity-icon-btn danger" onClick={() => handleDelete(event)} title="Excluir">
                           🗑️
                         </button>
                       </>
@@ -848,63 +1019,72 @@ const EventsPage: React.FC = () => {
             </tbody>
           </table>
 
-          {paginatedEvents.length === 0 && (
-            <div className="empty-state" style={{ padding: '2rem', textAlign: 'center', color: '#888' }}>
-              {periodFilter === 'upcoming'
-                ? 'Nenhum evento futuro. Use "Anteriores" ou "Todos" para ver o histórico.'
-                : 'Nenhum evento encontrado para este filtro.'}
-            </div>
+          {!eventsLoaded ? (
+            <LoadingState compact label="Carregando eventos…" />
+          ) : (
+            paginatedEvents.length === 0 &&
+            !loadError && (
+              <div className="empty-state" style={{ padding: '2rem', textAlign: 'center', color: 'var(--parish-text-muted)' }}>
+                {periodFilter === 'upcoming'
+                  ? 'Nenhum evento futuro. Use "Anteriores" ou "Todos" para ver o histórico.'
+                  : 'Nenhum evento encontrado para este filtro.'}
+              </div>
+            )
+          )}
+
+          {periodFilter !== 'upcoming' && eventsWindow && (
+            <p className="events-history-hint">
+              Mostrando eventos desde {new Date(eventsWindow.from).toLocaleDateString('pt-BR')}.{' '}
+              <button type="button" className="ui-link-button" onClick={() => setHistoryMonths((months) => months + 12)}>
+                Ver mais antigos
+              </button>
+            </p>
           )}
 
           {totalPages > 1 && (
             <div className="pagination">
-              <button aria-label="Primeira página" className="pagination-btn" onClick={() => setCurrentPage(1)} disabled={currentPage === 1}>
+              <button aria-label="Primeira página" className="pagination-btn" onClick={() => setCurrentPage(1)} disabled={page === 1}>
                 {'<<'}
               </button>
               <button aria-label="Página anterior"
                 className="pagination-btn"
-                onClick={() => setCurrentPage(currentPage - 1)}
-                disabled={currentPage === 1}
+                onClick={() => setCurrentPage(page - 1)}
+                disabled={page === 1}
               >
                 {'<'}
               </button>
               <span className="pagination-info">
-                Página {currentPage} de {totalPages} ({sortedEvents.length} eventos)
+                Página {page} de {totalPages} ({sortedEvents.length} eventos)
               </span>
               <button aria-label="Próxima página"
                 className="pagination-btn"
-                onClick={() => setCurrentPage(currentPage + 1)}
-                disabled={currentPage === totalPages}
+                onClick={() => setCurrentPage(page + 1)}
+                disabled={page === totalPages}
               >
                 {'>'}
               </button>
               <button aria-label="Última página"
                 className="pagination-btn"
                 onClick={() => setCurrentPage(totalPages)}
-                disabled={currentPage === totalPages}
+                disabled={page === totalPages}
               >
                 {'>>'}
               </button>
             </div>
           )}
 
-          {paginatedEvents.length === 0 && (
-            <div className="empty-table">
-              <p>Nenhum evento encontrado</p>
-            </div>
-          )}
         </div>
       )}
 
       {showDetailModal && selectedEvent && (
-        <div className="modal-overlay" onClick={() => setShowDetailModal(false)}>
-          <div className="modal-content event-detail-modal" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar" className="modal-close" onClick={() => setShowDetailModal(false)}>
+        <div className="modal-overlay" {...detailDialog.overlayProps}>
+          <div className="modal-content event-detail-modal" {...detailDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={() => setShowDetailModal(false)}>
               x
             </button>
 
             <div className="event-detail-header">
-              <h2>{selectedEvent.title}</h2>
+              <h2 {...detailDialog.titleProps}>{selectedEvent.title}</h2>
               <span className="event-status-badge" style={{ backgroundColor: getEventStatusColor(selectedEvent.status) }}>
                 {getEventStatusLabel(selectedEvent.status)}
               </span>
@@ -989,7 +1169,7 @@ const EventsPage: React.FC = () => {
                 <button className="btn-duplicate" onClick={handleDuplicateClick}>
                   Duplicar
                 </button>
-                <button className="btn-delete" onClick={() => handleDelete(selectedEvent.id)}>
+                <button className="btn-delete" onClick={() => handleDelete(selectedEvent)}>
                   Excluir
                 </button>
               </div>
@@ -999,27 +1179,19 @@ const EventsPage: React.FC = () => {
       )}
 
       {selectedFixed && (
-        <div className="modal-overlay" onClick={() => setSelectedFixed(null)}>
-          <div
-            className="modal-content event-detail-modal fixed-occ-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="fixed-occ-title"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') setSelectedFixed(null);
-            }}
-          >
+        <div className="modal-overlay" {...fixedDialog.overlayProps}>
+          <div className="modal-content event-detail-modal fixed-occ-modal" {...fixedDialog.dialogProps}>
             <button
+              type="button"
               className="modal-close"
               onClick={() => setSelectedFixed(null)}
               aria-label="Fechar"
-              autoFocus
+              data-autofocus
             >
               x
             </button>
             <div className="event-detail-header">
-              <h2 id="fixed-occ-title" className="fixed-occ-title">
+              <h2 {...fixedDialog.titleProps} className="fixed-occ-title">
                 {selectedFixed.title}
               </h2>
               <span
@@ -1074,7 +1246,7 @@ const EventsPage: React.FC = () => {
                     selectedFixed.community?.id ? `?community=${selectedFixed.community.id}` : ''
                   }`}
                 >
-                  Agenda Fixa
+                  Agenda fixa
                 </Link>
                 .
               </p>
@@ -1090,34 +1262,23 @@ const EventsPage: React.FC = () => {
           fetchData();
           closeCreateModal();
         }}
-        communities={communities}
+        onDataChanged={fetchData}
+        defaultCommunity={filterCommunity && filterCommunityInfo ? { id: filterCommunity, name: filterCommunityInfo.name } : null}
         pastorals={pastorals}
         editingEvent={editingEvent}
         initialStartDate={initialEventStartDate}
       />
 
       {showDuplicateModal && selectedEvent && (
-        <div
-          className="modal-overlay"
-          onClick={() => {
-            setShowDuplicateModal(false);
-            setSelectedDates([]);
-          }}
-        >
-          <div className="modal-content duplicate-modal" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar"
-              className="modal-close"
-              onClick={() => {
-                setShowDuplicateModal(false);
-                setSelectedDates([]);
-              }}
-            >
+        <div className="modal-overlay" {...duplicateDialog.overlayProps}>
+          <div className="modal-content duplicate-modal" {...duplicateDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={closeDuplicateModal}>
               x
             </button>
 
-            <h2>Duplicar Evento</h2>
+            <h2 {...duplicateDialog.titleProps}>Duplicar Evento</h2>
             <p className="duplicate-info">
-              Selecione as datas para duplicar o evento <strong>"{selectedEvent.title}"</strong>
+              Selecione as datas (até {MAX_DUPLICATE_DATES}) para duplicar o evento <strong>"{selectedEvent.title}"</strong>
             </p>
 
             <div className="duplicate-content">
@@ -1181,23 +1342,20 @@ const EventsPage: React.FC = () => {
                 checked={duplicateCopyTeam}
                 onChange={(event) => setDuplicateCopyTeam(event.target.checked)}
               />
-              Repetir a mesma equipe da escala (membros escalados precisarao reconfirmar presenca)
+              Repetir a mesma equipe da escala (os escalados precisarão confirmar a presença de novo)
             </label>
 
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-cancel"
-                onClick={() => {
-                  setShowDuplicateModal(false);
-                  setSelectedDates([]);
-                  setDuplicateCopyTeam(false);
-                }}
-              >
+            <div className="modal-actions ui-modal-footer">
+              <button type="button" className="btn-cancel" onClick={closeDuplicateModal}>
                 Cancelar
               </button>
-              <button type="button" className="btn-submit" onClick={handleDuplicate} disabled={selectedDates.length === 0}>
-                Duplicar para {selectedDates.length} data(s)
+              <button
+                type="button"
+                className="btn-submit"
+                onClick={handleDuplicate}
+                disabled={selectedDates.length === 0 || duplicateLock.busy}
+              >
+                {duplicateLock.busy ? 'Duplicando…' : `Duplicar para ${selectedDates.length} data(s)`}
               </button>
             </div>
           </div>

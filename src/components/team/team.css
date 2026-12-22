@@ -458,3 +458,73 @@
     flex: 1 1 auto;
   }
 }
+
+/* ===== Membros › Excluídos ===== */
+
+.team-deleted.team-modal {
+  max-width: 680px;
+}
+
+.team-deleted .team-deleted__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.team-deleted .team-deleted__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  border: 1px solid #d9e2ec;
+  border-radius: 10px;
+  padding: 0.65rem 0.8rem;
+}
+
+.team-deleted .team-deleted__info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  color: #17324d;
+}
+
+.team-deleted .team-deleted__meta {
+  font-size: 0.85rem;
+  color: var(--parish-text-muted);
+}
+
+.team-deleted .team-deleted__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.team-deleted .team-deleted__anonymize {
+  flex-basis: 100%;
+  font-size: 0.88rem;
+  color: #17324d;
+}
+
+.team-deleted .team-deleted__anonymize label {
+  display: block;
+  margin-bottom: 0.35rem;
+}
+
+.team-deleted .team-deleted__anonymize-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.team-deleted .team-deleted__anonymize-row input {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #c9d4df;
+  border-radius: 8px;
+}

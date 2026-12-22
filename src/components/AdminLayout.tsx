@@ -1,20 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useAuth } from '../contexts/AuthContext';
+import { ROLE_LABELS, useAuth } from '../contexts/AuthContext';
 import UserPhotoAvatar from './UserPhotoAvatar';
 import api from '../services/api';
 import {
+  currentPlanShowcase,
   installPlanErrorHandler,
   managesPlan,
   MY_PLAN_PATH,
   PLAN_FEATURES_PATH,
   PLAN_REQUIRED_EVENT,
+  PLAN_SHOWCASE_EVENT,
   planFeaturePath,
   type PlanRequiredDetail,
 } from '../services/planErrors';
 import { FEATURE_CATALOG } from '../pages/plan/featureCatalog';
 import { trackOnce } from '../services/analytics';
-import { usePlanEntitlements } from '../hooks/usePlanEntitlements';
+import { refreshPlanEntitlements, usePlanEntitlements } from '../hooks/usePlanEntitlements';
 import { useModuleAccess } from '../hooks/useModuleAccess';
 import { COORDINATION_ROLES, canOpen } from './accessRules';
 import ErrorBoundary from './ErrorBoundary';
@@ -49,6 +51,33 @@ function writeDismissed(ids: string[]) {
   }
 }
 
+/** Faixa "teste terminando" dispensada: para qual fim de teste e quando. */
+interface TrialDismissal {
+  until: string;
+  at: string;
+}
+
+const TRIAL_DISMISSED_KEY = 'parish.trialBannerDismissed';
+/** Nos últimos dias do teste a faixa dispensada volta (uma vez) */
+const TRIAL_LAST_DAYS_MS = 3 * 24 * 60 * 60_000;
+
+function readTrialDismissal(): TrialDismissal | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRIAL_DISMISSED_KEY) || 'null');
+    return raw && typeof raw.until === 'string' && typeof raw.at === 'string' ? { until: raw.until, at: raw.at } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTrialDismissal(value: TrialDismissal) {
+  try {
+    localStorage.setItem(TRIAL_DISMISSED_KEY, JSON.stringify(value));
+  } catch {
+    // sem armazenamento: a faixa some só nesta sessão
+  }
+}
+
 // Aviso amigável para 403 PLAN_REQUIRED/PLAN_SCOPE/PLAN_MEMBER_LIMIT (uma vez
 // por app; o main.tsx já instala — aqui é só garantia, é idempotente)
 installPlanErrorHandler();
@@ -79,17 +108,30 @@ interface NavItem {
   soft?: boolean;
   highlight?: boolean;
   end?: boolean;
+  /** Pendências ao lado do item (menu da Plataforma); 0 ou ausente = sem número */
+  count?: number;
+  /** Complemento do número para o leitor de tela (ex.: "pendentes") */
+  countLabel?: string;
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  SYSTEM_ADMIN: 'Administrador do Sistema',
-  DIOCESAN_ADMIN: 'Administração Diocesana',
-  PARISH_ADMIN: 'Administração Paroquial',
-  COMMUNITY_COORDINATOR: 'Coordenação de Comunidade',
-  PASTORAL_COORDINATOR: 'Coordenação de Pastoral',
-  VOLUNTEER: 'Voluntário(a)',
-  FAITHFUL: 'Fiel',
-};
+/** Pendências da plataforma (GET /platform/overview/pending). */
+interface PlatformPending {
+  claimsPending: number;
+  leadsNew: number;
+  suggestionsPending: number;
+}
+
+/** Contadores do menu da Plataforma: de 3 em 3 minutos, com a aba visível. */
+const PENDING_REFRESH_MS = 3 * 60_000;
+
+/** Título da aba fora das telas do menu (o mesmo do index.html). */
+const DEFAULT_TITLE = 'Parish · Gestão paroquial';
+
+/** GET /catechesis/my-access — fora do plano: a sondagem nunca acende o aviso de plano. */
+interface CatechesisAccess {
+  isCatechist: boolean;
+  coordinatesCatechesis: boolean;
+}
 
 /**
  * Ícone católico da identidade v2.0. Os SVGs são traço em `currentColor`, então
@@ -139,7 +181,22 @@ const AdminLayout: React.FC = () => {
   // Plano da comunidade (/me/entitlements): recurso pago bloqueado sai da sua
   // seção e vai para "Recursos do plano", no fim do menu, abrindo a vitrine
   // (só no modo "on" — fora dele, e para quem tem acesso, nada muda)
-  const { entitlements, isLocked } = usePlanEntitlements();
+  const { entitlements, isLocked, baseLocked, anyLocked } = usePlanEntitlements();
+
+  // Plano que MELHOROU em outro lugar (pagamento, teste pedido por outra pessoa,
+  // ativação pela plataforma): ao voltar para a aba, confere de novo (no máximo 1 vez por minuto)
+  useEffect(() => {
+    if (!anyLocked) return;
+    const onBack = () => {
+      if (document.visibilityState === 'visible') refreshPlanEntitlements();
+    };
+    document.addEventListener('visibilitychange', onBack);
+    window.addEventListener('focus', onBack);
+    return () => {
+      document.removeEventListener('visibilitychange', onBack);
+      window.removeEventListener('focus', onBack);
+    };
+  }, [anyLocked]);
 
   // Aviso de recurso fora do plano (o interceptor dispara; some ao trocar de tela)
   const location = useLocation();
@@ -150,6 +207,17 @@ const AdminLayout: React.FC = () => {
     return () => window.removeEventListener(PLAN_REQUIRED_EVENT, onPlan);
   }, []);
   useEffect(() => setPlanNotice(null), [location.pathname]);
+  // Vitrine aberta no lugar da tela (PlanGate): a faixa do mesmo recurso repetiria o que ela já diz
+  const [showcaseFeature, setShowcaseFeature] = useState<string | null>(currentPlanShowcase);
+  useEffect(() => {
+    // A tela (filha) monta antes: a vitrine pode ter entrado antes deste ouvinte existir
+    setShowcaseFeature(currentPlanShowcase());
+    const onShowcase = (event: Event) => setShowcaseFeature((event as CustomEvent<string | null>).detail ?? null);
+    window.addEventListener(PLAN_SHOWCASE_EVENT, onShowcase);
+    return () => window.removeEventListener(PLAN_SHOWCASE_EVENT, onShowcase);
+  }, []);
+  const showPlanNotice =
+    !!planNotice && !(planNotice.code === 'PLAN_REQUIRED' && !!planNotice.feature && planNotice.feature === showcaseFeature);
 
   // Uso do produto (só agregados): abriu o Início do painel
   useEffect(() => {
@@ -191,30 +259,118 @@ const AdminLayout: React.FC = () => {
   // Banner "teste até dd/mm" nos 15 dias finais — para quem administra ou
   // coordena, e só com o bloqueio ligado (no modo log o fim do teste não muda nada)
   const trials = canSeeDashboard && !isSystemAdmin && entitlements?.enforcement === 'on' ? (entitlements.trialsEndingSoon ?? []) : [];
+  // Uma frase só, pelo fim mais próximo (o teste é pedido por paróquia: as comunidades
+  // costumam ter a mesma data), em vez de listar comunidade por comunidade
+  const firstTrial = [...trials].sort((a, b) => a.trialEndsAt.localeCompare(b.trialEndsAt))[0] ?? null;
+  const trialText = (() => {
+    if (!firstTrial) return '';
+    const fim = dataCurta(firstTrial.trialEndsAt);
+    const outras = trials.length - 1;
+    if (outras === 0) return `O teste do plano completo de ${firstTrial.communityName} vai até ${fim}.`;
+    if (trials.every((t) => dataCurta(t.trialEndsAt) === fim)) return `O teste do plano completo das ${trials.length} comunidades vai até ${fim}.`;
+    return `O teste do plano completo de ${firstTrial.communityName} vai até ${fim} (e o de outras ${outras} ${outras === 1 ? 'comunidade' : 'comunidades'}, logo depois).`;
+  })();
+  // Dispensada: some até os 3 últimos dias desse teste, quando volta uma vez
+  const [trialDismissal, setTrialDismissal] = useState<TrialDismissal | null>(readTrialDismissal);
+  const trialLastDays = firstTrial ? new Date(firstTrial.trialEndsAt).getTime() - TRIAL_LAST_DAYS_MS : 0;
+  const trialDismissed =
+    !!firstTrial &&
+    !!trialDismissal &&
+    trialDismissal.until === firstTrial.trialEndsAt &&
+    (Date.now() < trialLastDays || new Date(trialDismissal.at).getTime() >= trialLastDays);
+  const dismissTrial = () => {
+    if (!firstTrial) return;
+    const value = { until: firstTrial.trialEndsAt, at: new Date().toISOString() };
+    writeTrialDismissal(value);
+    setTrialDismissal(value);
+  };
 
-  // Fiel/voluntário CATEQUISTA: o menu ganha "Catequese" (o backend lista só
-  // as turmas onde ele está na equipe e valida cada ação)
+  // "Catequese" no menu: fiel/voluntário só se for CATEQUISTA (o backend lista só as
+  // turmas dele); coordenador de pastoral só se coordenar a pastoral da Catequese ou
+  // for catequista — o de outra pastoral encontraria a tela vazia
   const isBaseRole = user?.role === 'FAITHFUL' || user?.role === 'VOLUNTEER';
-  const [isCatechist, setIsCatechist] = useState(false);
+  const probesCatechesis = isBaseRole || user?.role === 'PASTORAL_COORDINATOR';
+  const [catechesisAccess, setCatechesisAccess] = useState<CatechesisAccess | null>(null);
   useEffect(() => {
-    if (!isBaseRole) return;
+    setCatechesisAccess(null);
+    if (!probesCatechesis) return undefined;
+    let active = true;
     api
-      .get('/catechesis/my-classes')
-      .then((res) => setIsCatechist(Array.isArray(res.data) && res.data.length > 0))
-      .catch(() => setIsCatechist(false));
+      .get<Partial<CatechesisAccess>>('/catechesis/my-access')
+      .then(({ data }) => {
+        if (active) setCatechesisAccess({ isCatechist: data?.isCatechist === true, coordinatesCatechesis: data?.coordinatesCatechesis === true });
+      })
+      .catch(() => {
+        // Sem resposta: o coordenador de pastoral mantém o item (a própria tela decide), o fiel não
+        if (active) setCatechesisAccess({ isCatechist: false, coordinatesCatechesis: user?.role === 'PASTORAL_COORDINATOR' });
+      });
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id]);
+  }, [user?.id, user?.role]);
+  const isCatechist = catechesisAccess?.isCatechist === true;
+  const seesCatechesis = probesCatechesis ? isCatechist || catechesisAccess?.coordinatesCatechesis === true : isCoordination;
 
   // Celular: menu recolhido; fecha ao trocar de tela
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => setMenuOpen(false), [location.pathname]);
   // Tocar no item da tela ATUAL não muda a rota: fecha no clique do próprio link
   const closeMenu = () => setMenuOpen(false);
+  // Esc com o menu aberto fecha e devolve o foco ao botão "Menu"
+  const menuToggleRef = useRef<HTMLButtonElement>(null);
+  const onSidebarKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape' || !menuOpen) return;
+    setMenuOpen(false);
+    menuToggleRef.current?.focus();
+  };
 
-  // "Recursos do plano" abre recolhida no celular (o menu fica acima do conteúdo)
-  const [planOpen, setPlanOpen] = useState(
-    () => typeof window === 'undefined' || !window.matchMedia || !window.matchMedia('(max-width: 768px)').matches,
-  );
+  // "Recursos do plano" começa recolhida (são até 18 itens: aberta, empurrava "Minha
+  // paróquia" e a Conta para fora da tela); abre sozinha na vitrine de um recurso,
+  // para o item da tela atual aparecer marcado
+  const [planOpen, setPlanOpen] = useState(false);
+  useEffect(() => {
+    if (location.pathname.startsWith(`${PLAN_FEATURES_PATH}/`)) setPlanOpen(true);
+  }, [location.pathname]);
+
+  // Plataforma: número de pedidos, contatos e sugestões esperando ao lado do item do menu
+  // (sem e-mail configurado, é o aviso que o dono vê no painel)
+  const isPlatform = can('platform');
+  const [pending, setPending] = useState<PlatformPending | null>(null);
+  useEffect(() => {
+    if (!isPlatform) {
+      setPending(null);
+      return;
+    }
+    let active = true;
+    const positive = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+    const load = () => {
+      if (document.visibilityState === 'hidden') return;
+      api
+        .get('/platform/overview/pending')
+        .then(({ data }) => {
+          if (!active) return;
+          setPending({
+            claimsPending: positive(data?.claimsPending),
+            leadsNew: positive(data?.leadsNew),
+            suggestionsPending: positive(data?.suggestionsPending),
+          });
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, PENDING_REFRESH_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+    // Recarrega também ao trocar de tela (depois de analisar um pedido, o número acompanha)
+  }, [isPlatform, location.pathname]);
 
   // ── Menu: mesma ordem de sempre; cada item pago leva a chave do recurso ──
   const role = user?.role ?? '';
@@ -223,6 +379,8 @@ const AdminLayout: React.FC = () => {
     {
       label: 'Estrutura',
       items: [
+        // Plataforma: o "Início" é a Visão geral; o painel das paróquias fica aqui, sem destaque
+        { to: '/admin/dashboard', icon: 'planejamento', label: 'Painel paroquial', show: isSystemAdmin && canSeeDashboard },
         { to: '/admin/dioceses', icon: 'diocese', label: 'Dioceses', show: can('dioceses') },
         { to: '/admin/parishes', icon: 'paroquia', label: 'Paróquias', show: can('parishes') },
         { to: '/admin/communities', icon: 'comunidade', label: 'Comunidades', show: can('communities') },
@@ -234,29 +392,37 @@ const AdminLayout: React.FC = () => {
         { to: '/admin/members', icon: 'membros', label: 'Membros', show: can('members') },
         { to: '/admin/importar', icon: 'documento', label: 'Importar planilha', show: can('members') && managesCommunity },
         { to: '/admin/events', icon: 'calendario-liturgico', label: 'Eventos', show: can('events'), feature: 'events' },
-        { to: '/admin/fixed-schedule', icon: 'missa-proxima', label: 'Agenda Fixa', show: can('fixed-schedule') },
+        { to: '/admin/fixed-schedule', icon: 'missa-proxima', label: 'Agenda fixa', show: can('fixed-schedule') },
         // Plano grátis: pino e endereço das PRÓPRIAS comunidades (a plataforma usa o "Mapa do território")
         { to: '/admin/minha-localizacao', icon: 'comunidade', label: 'Minha localização', show: can('minha-localizacao') && !isSystemAdmin },
         { to: '/admin/schedules', icon: 'escala', label: 'Escalas', show: can('schedules'), feature: 'schedules' },
-        // Coordenador também é escalado: "Minha Escala" vale para todos
-        { to: '/admin/my-schedule', icon: 'escala', label: 'Minha Escala', show: true, feature: 'schedules', soft: true },
-        { to: '/admin/swaps', icon: 'trocas-escala', label: 'Trocas de Escala', show: can('swaps'), feature: 'swaps' },
+        // Coordenador também é escalado: "Minha escala" vale para todos
+        { to: '/admin/my-schedule', icon: 'escala', label: 'Minha escala', show: true, feature: 'schedules', soft: true },
+        { to: '/admin/swaps', icon: 'trocas-escala', label: 'Trocas de escala', show: can('swaps'), feature: 'swaps' },
       ],
     },
     {
       label: 'Pastoral',
       items: [
-        { to: '/admin/clergy-messages', icon: 'sacerdote', label: 'Palavra Pastoral', show: can('clergy-messages'), feature: 'clergy-messages' },
+        { to: '/admin/clergy-messages', icon: 'sacerdote', label: 'Palavra pastoral', show: can('clergy-messages'), feature: 'clergy-messages' },
         { to: '/admin/saints', icon: 'santo', label: 'Santos', show: can('saints') },
-        { to: '/admin/pastorals/community', icon: 'pastoral', label: 'Pastorais', show: can('pastorals/community'), feature: 'pastorals' },
-        { to: '/admin/pastorals/my', icon: 'pastoral', label: 'Minhas Pastorais', show: can('pastorals/my'), feature: 'pastorals', soft: true, highlight: true },
-        { to: '/admin/pastorals/global', icon: 'igreja', label: 'Pastorais Globais', show: can('pastorals/global') },
+        // Coordenador de pastoral entra pelas "Minhas pastorais": a lista geral só lhe
+        // mostraria botões que o servidor recusa (o detalhe continua abrindo por lá)
+        {
+          to: '/admin/pastorals/community',
+          icon: 'pastoral',
+          label: 'Pastorais',
+          show: can('pastorals/community') && !(role === 'PASTORAL_COORDINATOR' && can('pastorals/my')),
+          feature: 'pastorals',
+        },
+        { to: '/admin/pastorals/my', icon: 'pastoral', label: 'Minhas pastorais', show: can('pastorals/my'), feature: 'pastorals', soft: true, highlight: true },
+        { to: '/admin/pastorals/global', icon: 'igreja', label: 'Pastorais globais', show: can('pastorals/global') },
         // Fiel/voluntário CATEQUISTA entra pela turma dele; a coordenação, pela Catequese
         {
           to: '/admin/catechesis',
           icon: 'catequese',
           label: isCoordination ? 'Catequese' : 'Catequese (minha turma)',
-          show: can('catechesis') && (isCoordination || isCatechist),
+          show: can('catechesis') && seesCatechesis,
           feature: 'catechesis',
           // Catequista de papel de base: só aparece com turma (o backend já liberou a turma dele)
           soft: !isCoordination,
@@ -273,7 +439,7 @@ const AdminLayout: React.FC = () => {
       label: 'Gestão',
       items: [
         { to: '/admin/finance', icon: 'dizimo', label: 'Financeiro', show: can('finance'), feature: 'finance' },
-        { to: '/admin/sacrament-processes', icon: 'cruz', label: 'Sacramentos', show: can('sacrament-processes'), feature: 'sacrament-processes' },
+        { to: '/admin/sacrament-processes', icon: 'cruz', label: 'Preparação de sacramentos', show: can('sacrament-processes'), feature: 'sacrament-processes' },
         { to: '/admin/users', icon: 'usuarios', label: 'Usuários', show: can('users') },
         { to: '/admin/audit', icon: 'documento', label: 'Auditoria', show: can('audit') },
         { to: MY_PLAN_PATH, icon: 'dizimo', label: 'Meu plano', show: canSeeMyPlan && !isSystemAdmin },
@@ -285,10 +451,10 @@ const AdminLayout: React.FC = () => {
       label: 'Plataforma',
       items: [
         { to: '/admin/platform', icon: 'planejamento', label: 'Visão geral', show: can('platform'), end: true },
-        { to: '/admin/platform/claims', icon: 'paroquia', label: 'Reivindicações', show: can('platform') },
-        { to: '/admin/platform/leads', icon: 'usuarios', label: 'Leads', show: can('platform') },
+        { to: '/admin/platform/claims', icon: 'paroquia', label: 'Reivindicações', show: can('platform'), count: pending?.claimsPending, countLabel: 'aguardando análise' },
+        { to: '/admin/platform/leads', icon: 'usuarios', label: 'Leads', show: can('platform'), count: pending?.leadsNew, countLabel: 'novos' },
         { to: '/admin/map', icon: 'comunidade', label: 'Mapa do território', show: can('platform') },
-        { to: '/admin/platform/suggestions', icon: 'sino', label: 'Sugestões dos fiéis', show: can('platform') },
+        { to: '/admin/platform/suggestions', icon: 'sino', label: 'Sugestões dos fiéis', show: can('platform'), count: pending?.suggestionsPending, countLabel: 'aguardando análise' },
         { to: '/admin/platform/growth', icon: 'membros', label: 'Crescimento', show: can('platform') },
         { to: '/admin/platform/plans', icon: 'dizimo', label: 'Planos', show: can('platform') },
         { to: '/admin/platform/usage', icon: 'planejamento', label: 'Uso do produto', show: can('platform') },
@@ -306,26 +472,90 @@ const AdminLayout: React.FC = () => {
     },
   ];
   const isItemLocked = (item: NavItem) => !!item.feature && !item.soft && isLocked(item.feature);
+  // Rota "minha" fora do plano da comunidade principal: o item fica (a escala ou a turma
+  // pode ser de outra comunidade, com plano), mas com o selo e no fim da seção
+  const isSoftLocked = (item: NavItem) => !!item.feature && !!item.soft && baseLocked(item.feature);
+  // Plataforma: o dono trabalha nela — a seção vem primeiro, sem rolar o menu a cada troca
+  const orderedSections = isSystemAdmin
+    ? [...allSections.filter((section) => section.label === 'Plataforma'), ...allSections.filter((section) => section.label !== 'Plataforma')]
+    : allSections;
   // Seções só com o que abre de verdade (no plano grátis, o painel fica enxuto)
-  const sections = allSections.map((section) => ({
-    label: section.label,
-    items: section.items.filter((item) => item.show && !isItemLocked(item)),
-  }));
+  const sections = orderedSections.map((section) => {
+    const open = section.items.filter((item) => item.show && !isItemLocked(item));
+    return {
+      label: section.label,
+      items: [...open.filter((item) => !isSoftLocked(item)), ...open.filter((item) => isSoftLocked(item))],
+    };
+  });
+
+  // Nome da tela atual (item do menu mais específico que contém a rota): título da aba
+  const routeLabels = [
+    ...(canSeeDashboard ? [{ to: '/admin/dashboard', label: isSystemAdmin ? 'Painel paroquial' : 'Início' }] : []),
+    ...allSections.flatMap((section) => section.items.filter((item) => item.show)),
+    { to: PLAN_FEATURES_PATH, label: 'Recursos do plano' },
+    ...FEATURE_CATALOG.map((feature) => ({ to: planFeaturePath(feature.key), label: feature.name })),
+  ];
+  const currentLabel =
+    routeLabels
+      .filter((item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`))
+      .sort((a, b) => b.to.length - a.to.length)[0]?.label ?? null;
   // Recursos bloqueados que a pessoa teria no menu: um item por recurso, na ordem do catálogo
   const lockedKeys = new Set(
     allSections.flatMap((section) => section.items.filter((item) => item.show && isItemLocked(item)).map((item) => item.feature as string)),
   );
   const lockedFeatures = FEATURE_CATALOG.filter((feature) => lockedKeys.has(feature.key));
 
+  // Cada aba com o nome da tela (várias abas abertas deixam de ter o mesmo título)
+  useEffect(() => {
+    document.title = currentLabel ? `${currentLabel} · Parish` : DEFAULT_TITLE;
+  }, [currentLabel]);
+  useEffect(
+    () => () => {
+      document.title = DEFAULT_TITLE;
+    },
+    [],
+  );
+
+  // Troca de tela: o foco que ficou no link do menu (ou se perdeu) vai para o conteúdo,
+  // e o leitor de tela passa a ler a tela nova. Não mexe se a própria tela já pôs o
+  // foco num campo, nem no primeiro carregamento
+  const mainRef = useRef<HTMLElement>(null);
+  const firstRoute = useRef(true);
+  useEffect(() => {
+    if (firstRoute.current) {
+      firstRoute.current = false;
+      return;
+    }
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest('.sidebar')) mainRef.current?.focus({ preventScroll: true });
+  }, [location.pathname]);
+
+  // Item da tela atual sempre à vista no menu (a lista da Plataforma é longa)
+  useEffect(() => {
+    document.querySelector('#sidebar-menu .nav-link.active')?.scrollIntoView({ block: 'nearest' });
+  }, [location.pathname, planOpen]);
+
   return (
     <div className="admin-layout">
-      <aside className={`sidebar${menuOpen ? ' is-open' : ''}`}>
+      {/* Sem mudar o endereço (o # entraria na URL da tela): só leva o foco ao conteúdo */}
+      <a
+        className="ui-skip-link"
+        href="#conteudo"
+        onClick={(event) => {
+          event.preventDefault();
+          mainRef.current?.focus();
+        }}
+      >
+        Pular para o conteúdo
+      </a>
+      <aside className={`sidebar${menuOpen ? ' is-open' : ''}`} onKeyDown={onSidebarKeyDown}>
         <div className="sidebar-header">
           <div className="sidebar-brand">
             <img src="/brand/parish-simbolo-cor.svg" alt="" className="sidebar-logo-mark" />
             <span className="sidebar-logo-word">Parish</span>
             {/* Celular: o menu fica recolhido acima do conteúdo e abre por este botão */}
             <button
+              ref={menuToggleRef}
               type="button"
               className="sidebar-menu-toggle"
               aria-expanded={menuOpen}
@@ -335,15 +565,7 @@ const AdminLayout: React.FC = () => {
               <span aria-hidden="true">{menuOpen ? '✕' : '☰'}</span> Menu
             </button>
           </div>
-          <div
-            className="sidebar-user"
-            onClick={() => {
-              closeMenu();
-              navigate('/admin/account');
-            }}
-            style={{ cursor: 'pointer' }}
-            title="Minha conta"
-          >
+          <Link to="/admin/account" className="sidebar-user" onClick={closeMenu} title="Minha conta" aria-label={`Minha conta: ${displayName}`}>
             <div className="sidebar-user-top">
               <UserPhotoAvatar userId={user?.id} name={displayName} size={40} className="sidebar-user-avatar" />
               <div className="sidebar-user-info">
@@ -352,11 +574,11 @@ const AdminLayout: React.FC = () => {
               </div>
             </div>
             <span className="sidebar-user-role">{ROLE_LABELS[user?.role ?? ''] ?? user?.role}</span>
-          </div>
+          </Link>
         </div>
 
         <nav className="sidebar-nav" id="sidebar-menu" aria-label="Menu do painel">
-          {canSeeDashboard && (
+          {canSeeDashboard && !isSystemAdmin && (
             <NavLink to="/admin/dashboard" className="nav-link highlight" onClick={closeMenu}>
               <NavIcon name="planejamento" /> Início
             </NavLink>
@@ -368,6 +590,13 @@ const AdminLayout: React.FC = () => {
                 {section.items.map((item) => (
                   <NavLink key={item.to} to={item.to} end={item.end} className={`nav-link${item.highlight ? ' highlight' : ''}`} onClick={closeMenu}>
                     <NavIcon name={item.icon} /> {item.label}
+                    {isSoftLocked(item) && <PlanLock />}
+                    {!!item.count && (
+                      <span className="nav-count">
+                        {item.count > 99 ? '99+' : item.count}
+                        {item.countLabel && <span className="nav-sr"> {item.countLabel}</span>}
+                      </span>
+                    )}
                   </NavLink>
                 ))}
               </React.Fragment>
@@ -377,26 +606,29 @@ const AdminLayout: React.FC = () => {
           {/* Plano grátis: os recursos do plano completo não somem — ficam aqui,
               com o selo, e abrem a vitrine do recurso (não a tela que daria erro) */}
           {lockedFeatures.length > 0 && (
-            <details
-              className="nav-plan-group"
-              open={planOpen}
-              onToggle={(event) => setPlanOpen((event.currentTarget as HTMLDetailsElement).open)}
-            >
-              <summary className="nav-section-label nav-section-label--plan">
-                Recursos do plano <span className="nav-plan-count">{lockedFeatures.length}</span>
-              </summary>
-              {lockedFeatures.map((feature) => (
-                <NavLink key={feature.key} to={planFeaturePath(feature.key)} className="nav-link nav-link--plan" onClick={closeMenu}>
-                  <NavIcon name={feature.icon} /> {feature.name}
-                  <PlanLock />
-                </NavLink>
-              ))}
+            <>
+              <details
+                className="nav-plan-group"
+                open={planOpen}
+                onToggle={(event) => setPlanOpen((event.currentTarget as HTMLDetailsElement).open)}
+              >
+                <summary className="nav-section-label nav-section-label--plan">
+                  Recursos do plano <span className="nav-plan-count">{lockedFeatures.length}</span>
+                </summary>
+                {lockedFeatures.map((feature) => (
+                  <NavLink key={feature.key} to={planFeaturePath(feature.key)} className="nav-link nav-link--plan" onClick={closeMenu}>
+                    <NavIcon name={feature.icon} /> {feature.name}
+                    <PlanLock />
+                  </NavLink>
+                ))}
+              </details>
+              {/* Sempre à vista, mesmo com a lista recolhida */}
               {can('recursos') && (
                 <NavLink to={PLAN_FEATURES_PATH} end className="nav-link nav-link--plan-all" onClick={closeMenu}>
                   <NavIcon name="igreja" /> Conheça o plano completo
                 </NavLink>
               )}
-            </details>
+            </>
           )}
 
           {/* Conta fica por último: a vitrine do plano vem antes, à vista */}
@@ -409,6 +641,11 @@ const AdminLayout: React.FC = () => {
                     <NavIcon name={item.icon} /> {item.label}
                   </NavLink>
                 ))}
+                {/* Página pública de suporte (contato e perguntas frequentes), em outra aba para não perder a tela */}
+                <a href="/suporte" target="_blank" rel="noopener noreferrer" className="nav-link" onClick={closeMenu}>
+                  <NavIcon name="vela" /> Ajuda
+                  <span className="nav-sr"> (abre em outra aba)</span>
+                </a>
               </React.Fragment>
             ),
           )}
@@ -423,7 +660,7 @@ const AdminLayout: React.FC = () => {
         </div>
       </aside>
 
-      <main className="main-content">
+      <main className="main-content" id="conteudo" tabIndex={-1} ref={mainRef}>
         {visibleAnnouncements.map((a) => (
           <div
             key={a.id}
@@ -444,24 +681,26 @@ const AdminLayout: React.FC = () => {
             </button>
           </div>
         ))}
-        {trials.length > 0 && (
+        {firstTrial && !trialDismissed && (
           <div className="plan-banner plan-banner-trial" role="status">
-            {trials.length === 1
-              ? `O teste do plano de ${trials[0].communityName} vai até ${dataCurta(trials[0].trialEndsAt)}. `
-              : `Testes do plano terminando: ${trials.map((t) => `${t.communityName} (${dataCurta(t.trialEndsAt)})`).join(', ')}. `}
-            Depois disso a comunidade volta ao plano grátis: o cadastro de membros, os horários de missa e confissão e a
-            localização continuam; os demais recursos dependem do plano. Nenhum dado é apagado.
-            {canSeeMyPlan && (
-              <>
-                {' '}
-                <Link to={MY_PLAN_PATH} className="plan-banner-link">
-                  Ver meu plano
-                </Link>
-              </>
-            )}
+            <span>
+              {trialText} Depois, {trials.length === 1 ? 'a comunidade volta' : 'as comunidades voltam'} ao plano grátis, sem
+              perder nenhum dado.
+              {canSeeMyPlan && (
+                <>
+                  {' '}
+                  <Link to={MY_PLAN_PATH} className="plan-banner-link">
+                    Ver meu plano
+                  </Link>
+                </>
+              )}
+            </span>
+            <button type="button" className="plan-banner-close" onClick={dismissTrial} aria-label="Dispensar o aviso do fim do teste">
+              ×
+            </button>
           </div>
         )}
-        {planNotice && (
+        {planNotice && showPlanNotice && (
           <div className="plan-banner" role="alert">
             <span>
               {planNotice.message}

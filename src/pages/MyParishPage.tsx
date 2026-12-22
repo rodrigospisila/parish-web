@@ -35,6 +35,8 @@ interface ParishData {
   managedAt?: string | null;
   closureRequestedAt?: string | null;
   closureEffectiveAt?: string | null;
+  /** Titulares ativos (só vem para quem administra a paróquia; API antiga: ausente) */
+  holders?: { name: string }[];
 }
 
 const formatDate = (value?: string | null) => (value ? new Date(value).toLocaleDateString('pt-BR') : '');
@@ -303,6 +305,19 @@ const MyParishPage: React.FC = () => {
 
   const closurePending = Boolean(closure);
   const cityState = [parish.city, parish.state].filter(Boolean).join(' - ');
+  // Exportar, pedir e cancelar o encerramento: só o titular (ou a plataforma). Sem a
+  // informação na sessão, os botões ficam ativos e a recusa do servidor é tratada.
+  const notHolder = user?.role !== 'SYSTEM_ADMIN' && user?.parishHolder === false;
+  const holderNames = (parish.holders ?? []).map((holder) => holder.name).filter(Boolean).join(', ');
+  const holderOnlyNote = notHolder
+    ? `Só o titular da paróquia pode fazer isto.${
+        holderNames
+          ? ` Titular: ${holderNames}.`
+          : parish.holders
+            ? ' A paróquia ainda não tem titular indicado: peça à equipe do Parish.'
+            : ''
+      }`
+    : '';
 
   return (
     <div className="module-page my-parish">
@@ -323,9 +338,15 @@ const MyParishPage: React.FC = () => {
             ? `Previsto para ${formatDate(closure.effectiveAt)}. `
             : 'Previsto para 30 dias após o pedido. '}
           Até lá tudo funciona normalmente e nada é apagado sem a confirmação da equipe do Parish.{' '}
-          <button type="button" className="btn-small" onClick={() => void cancelClosure()} disabled={cancelling}>
+          <button
+            type="button"
+            className="btn-small"
+            onClick={() => void cancelClosure()}
+            disabled={cancelling || notHolder}
+          >
             {cancelling ? 'Cancelando…' : 'Cancelar o pedido'}
           </button>
+          {holderOnlyNote && <span className="my-parish__muted"> {holderOnlyNote}</span>}
         </div>
       )}
 
@@ -392,6 +413,11 @@ const MyParishPage: React.FC = () => {
           <span id="my-parish-cnpj-hint" className="my-parish__muted">
             Em geral, o CNPJ da filial da Mitra Diocesana. Sai nos recibos de doação, comprovantes de dízimo e balancetes.
           </span>
+          {!savingCnpj && cnpj === maskCnpj(parish.cnpj) && (
+            <span className="my-parish__muted">
+              {parish.cnpj ? 'Este é o CNPJ salvo. Para trocar, digite o novo número.' : 'Digite o CNPJ para salvar.'}
+            </span>
+          )}
           {cnpjError && (
             <span className="my-parish__error" role="alert">
               {cnpjError}
@@ -411,9 +437,10 @@ const MyParishPage: React.FC = () => {
           Disponível para o titular da paróquia. O arquivo contém dados pessoais: guarde-o em local seguro. A exportação
           fica registrada na auditoria.
         </p>
-        <button type="button" className="btn-primary" onClick={() => openDialog('export')}>
+        <button type="button" className="btn-primary" onClick={() => openDialog('export')} disabled={notHolder}>
           Exportar todos os dados
         </button>
+        {holderOnlyNote && <p className="my-parish__muted">{holderOnlyNote}</p>}
       </section>
 
       <section className="my-parish__card is-danger" aria-labelledby="my-parish-closure">
@@ -428,10 +455,16 @@ const MyParishPage: React.FC = () => {
         </ul>
         {!closurePending ? (
           <>
-            <button type="button" className="btn-small danger" onClick={() => openDialog('closure')}>
+            <button
+              type="button"
+              className="btn-small danger"
+              onClick={() => openDialog('closure')}
+              disabled={notHolder}
+            >
               Pedir o encerramento da conta
             </button>
-            {!closureFromServer && (
+            {holderOnlyNote && <p className="my-parish__muted">{holderOnlyNote}</p>}
+            {!closureFromServer && !notHolder && (
               <p className="my-parish__muted">
                 Alguém da paróquia já pediu o encerramento?{' '}
                 <button type="button" className="btn-small" onClick={() => void cancelClosure()} disabled={cancelling}>

@@ -19,6 +19,8 @@ export type PlanErrorCode = 'PLAN_REQUIRED' | 'PLAN_SCOPE' | 'PLAN_MEMBER_LIMIT'
 
 /** Tela "Meu plano" (planos, faturas e contratação da paróquia). */
 export const MY_PLAN_PATH = '/admin/meu-plano';
+/** Âncora da seção "Faixas e preços" do Meu plano (o "Ver planos" das vitrines leva direto a ela). */
+export const MY_PLAN_PRICES_ANCHOR = 'myplan-faixas';
 
 /** Vitrine dos recursos do plano: índice e página de cada recurso. */
 export const PLAN_FEATURES_PATH = '/admin/recursos';
@@ -30,7 +32,7 @@ const PLAN_MANAGER_ROLES = ['PARISH_ADMIN', 'DIOCESAN_ADMIN', 'SYSTEM_ADMIN'];
 /** Mensagens para quem NÃO administra o plano (coordenação, voluntários...). */
 export const PLAN_MESSAGES: Record<PlanErrorCode, string> = {
   PLAN_REQUIRED:
-    'Este recurso faz parte do plano completo e não está ativo nesta comunidade. O cadastro de membros, os horários de missa e confissão e a localização continuam liberados. Para ativar, peça ao responsável pela paróquia.',
+    'Este recurso faz parte do plano completo e não está ativo nesta comunidade. O cadastro de membros, os horários de missa e confissão (na Agenda fixa) e a localização continuam liberados. Para ativar, peça ao responsável pela paróquia.',
   PLAN_SCOPE: 'Esta comunidade está fora do seu acesso.',
   PLAN_MEMBER_LIMIT:
     'A comunidade atingiu o limite de membros ativos da faixa do plano (conta também quem entrou pelo app). Para mudar de faixa, fale com a coordenação da sua paróquia.',
@@ -39,7 +41,7 @@ export const PLAN_MESSAGES: Record<PlanErrorCode, string> = {
 /** Mensagens para a administração da paróquia: o caminho é o "Meu plano". */
 export const PLAN_MESSAGES_FOR_MANAGERS: Record<PlanErrorCode, string> = {
   PLAN_REQUIRED:
-    'Este recurso faz parte do plano completo e não está ativo nesta comunidade. O cadastro de membros, os horários de missa e confissão e a localização continuam liberados. Você pode pedir o teste de 30 dias ou contratar em "Meu plano".',
+    'Este recurso faz parte do plano completo e não está ativo nesta comunidade. O cadastro de membros, os horários de missa e confissão (na Agenda fixa) e a localização continuam liberados. Você pode pedir o teste de 30 dias ou contratar em "Meu plano".',
   PLAN_SCOPE: PLAN_MESSAGES.PLAN_SCOPE,
   PLAN_MEMBER_LIMIT:
     'A comunidade atingiu o limite de membros ativos da faixa do plano (conta também quem entrou pelo app). Você pode mudar de faixa em "Meu plano".',
@@ -72,6 +74,35 @@ export function planErrorCode(error: unknown): PlanErrorCode | null {
 }
 
 export const isPlanRequiredError = (error: unknown) => planErrorCode(error) === 'PLAN_REQUIRED';
+
+/**
+ * O texto é um dos avisos de plano deste arquivo (o interceptor já trocou a mensagem
+ * do servidor por ele)? As telas repassam esse texto ao toast pelo `getErrorMessage`.
+ */
+export function planFriendlyCode(message: string): PlanErrorCode | null {
+  for (const messages of [PLAN_MESSAGES, PLAN_MESSAGES_FOR_MANAGERS]) {
+    const code = (Object.keys(messages) as PlanErrorCode[]).find((key) => message.includes(messages[key]));
+    if (code) return code;
+  }
+  return null;
+}
+
+/**
+ * Vitrine de recurso aberta NO LUGAR da tela (PlanGate): ela já explica a recusa,
+ * então a faixa do AdminLayout e o toast da tela sobram. Guardado aqui (e não só
+ * em estado do React) porque o `catch` da tela roda logo depois do interceptor,
+ * antes de qualquer redesenho.
+ */
+export const PLAN_SHOWCASE_EVENT = 'parish:plan-showcase';
+let showcaseFeature: string | null = null;
+
+export const currentPlanShowcase = () => showcaseFeature;
+
+export function setPlanShowcase(feature: string | null): void {
+  if (showcaseFeature === feature) return;
+  showcaseFeature = feature;
+  window.dispatchEvent(new CustomEvent<string | null>(PLAN_SHOWCASE_EVENT, { detail: feature }));
+}
 
 export interface PlanRequiredDetail {
   code: PlanErrorCode;

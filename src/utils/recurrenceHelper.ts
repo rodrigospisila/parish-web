@@ -20,67 +20,43 @@ export function generateRecurrenceDates(
   maxOccurrences: number = 52
 ): string[] {
   const start = typeof startDate === 'string' ? new Date(startDate) : startDate;
-  const dates: string[] = [formatToLocalISO(start)];
-  let currentDate = new Date(start);
-  let occurrences = 1;
-
+  if (Number.isNaN(start.getTime())) return [];
   const endDate = config.endDate ? endOfLocalDay(config.endDate) : null;
+  const interval = Math.max(1, Math.floor(config.interval) || 1);
+  const dates: string[] = [];
 
-  while (occurrences < maxOccurrences) {
-    let nextDate: Date | null = null;
-
+  // Cada ocorrência é calculada a partir da data inicial (não da anterior):
+  // o estouro de um mês curto (31/01 → "31/02" = 03/03) não contamina a série
+  const occurrence = (step: number): Date | null => {
     switch (config.type) {
       case 'DAILY':
-        nextDate = new Date(currentDate);
-        nextDate.setDate(currentDate.getDate() + config.interval);
-        break;
-
+        return new Date(start.getFullYear(), start.getMonth(), start.getDate() + step * interval, start.getHours(), start.getMinutes());
       case 'WEEKLY':
-        nextDate = new Date(currentDate);
-        nextDate.setDate(currentDate.getDate() + 7 * config.interval);
-        break;
-
-      case 'MONTHLY':
-        nextDate = new Date(currentDate);
-        nextDate.setMonth(currentDate.getMonth() + config.interval);
-        break;
-
-      case 'CUSTOM':
-        if (!config.days || config.days.length === 0) {
-          return dates;
-        }
-
-        nextDate = new Date(currentDate);
-        nextDate.setDate(currentDate.getDate() + 1);
-
-        // Procura o próximo dia que está na lista de dias permitidos
-        let attempts = 0;
-        while (!config.days.includes(nextDate.getDay()) && attempts < 7) {
-          nextDate.setDate(nextDate.getDate() + 1);
-          attempts++;
-        }
-
-        if (attempts >= 7) {
-          return dates; // Não encontrou nenhum dia válido
-        }
-        break;
-
+        return new Date(start.getFullYear(), start.getMonth(), start.getDate() + step * 7 * interval, start.getHours(), start.getMinutes());
+      case 'MONTHLY': {
+        const candidate = new Date(start.getFullYear(), start.getMonth() + step * interval, start.getDate(), start.getHours(), start.getMinutes());
+        // Mês sem esse dia (30/31 em fevereiro, 31 em abril...): pula o mês
+        return candidate.getDate() === start.getDate() ? candidate : null;
+      }
+      case 'CUSTOM': {
+        const candidate = new Date(start.getFullYear(), start.getMonth(), start.getDate() + step, start.getHours(), start.getMinutes());
+        // Só os dias da semana marcados — inclusive a data inicial
+        return config.days?.includes(candidate.getDay()) ? candidate : null;
+      }
       default:
-        return dates;
+        return null;
     }
+  };
 
-    if (!nextDate) {
-      break;
-    }
+  if (config.type === 'CUSTOM' && (!config.days || config.days.length === 0)) return dates;
 
-    // Verifica se ultrapassou a data de término
-    if (endDate && nextDate > endDate) {
-      break;
-    }
-
-    dates.push(formatToLocalISO(nextDate));
-    currentDate = nextDate;
-    occurrences++;
+  // Teto de passos: no mensal um dia 31 pula meses; no personalizado, os dias não marcados
+  const maxSteps = maxOccurrences * (config.type === 'MONTHLY' ? 12 : config.type === 'CUSTOM' ? 7 : 1);
+  for (let step = 0; step < maxSteps && dates.length < maxOccurrences; step += 1) {
+    const next = occurrence(step);
+    if (!next) continue;
+    if (endDate && next > endDate) break;
+    dates.push(formatToLocalISO(next));
   }
 
   return dates;

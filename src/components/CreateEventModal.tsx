@@ -1,13 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { eventStatuses, eventTypes } from '../constants/eventOptions';
 import { useCoordinatedPastoralIds } from '../hooks/useCoordinatedPastoralIds';
 import { notify } from '../services/notification.service';
+import { getErrorMessage } from '../services/api';
 import { applyDuration, generateRecurrenceDates, getEventDuration } from '../utils/recurrenceHelper';
 import RecurrenceForm from './RecurrenceForm';
 import RoomSelect from './RoomSelect';
 import { DateTimeInput } from './DateInput';
 import { useAuth } from '../contexts/AuthContext';
+import { CommunitySearchSelect, confirmAction, runEach, useDialog, useSubmitLock } from './ui';
 import './CreateEventModal.css';
 
 const API_URL = import.meta.env.VITE_API_URL;
@@ -66,7 +68,10 @@ interface CreateEventModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
-  communities: Community[];
+  /** Recarrega a agenda sem fechar o modal (série de eventos gravada só em parte) */
+  onDataChanged?: () => void;
+  /** Comunidade já escolhida no filtro da agenda: evento novo nasce nela */
+  defaultCommunity?: { id: string; name: string } | null;
   pastorals: Pastoral[];
   editingEvent?: {
     id: string;
@@ -113,15 +118,33 @@ const buildInitialForm = (communityId = '', initialStartDate = ''): EventFormDat
   recurrenceEndDate: '',
   maxParticipants: '',
   isPublic: true,
-  status: 'DRAFT',
+  // Evento novo já sai publicado; rascunho é escolha explícita
+  status: 'PUBLISHED',
   communityId,
 });
+
+/**
+ * Plataforma e diocese veem centenas de comunidades: o evento novo não nasce na
+ * comunidade de fé de quem cria, a escolha é explícita.
+ */
+const BROAD_SCOPE_ROLES = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN'];
+
+/** Acima disto, a série de eventos pede confirmação antes de criar */
+const RECURRENCE_CONFIRM_ABOVE = 12;
+
+const formatDayBR = (value: string) => new Date(value).toLocaleDateString('pt-BR');
+
+const STATUS_HINTS: Record<string, string> = {
+  DRAFT: 'Rascunho: o evento não é anunciado no Início do app nem gera lembrete. Escolha "Publicado" quando estiver pronto.',
+  CANCELLED: 'Cancelado: o evento sai do calendário dos fiéis no app.',
+};
 
 const CreateEventModal: React.FC<CreateEventModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
-  communities,
+  onDataChanged,
+  defaultCommunity,
   pastorals,
   editingEvent,
   initialStartDate = '',
@@ -129,10 +152,19 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
   const { user: currentUser } = useAuth();
   const coordinatedIds = useCoordinatedPastoralIds();
   const [currentStep, setCurrentStep] = useState(1);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const salvar = useSubmitLock();
   const [formData, setFormData] = useState<EventFormData>(buildInitialForm());
   const [pastoralSearch, setPastoralSearch] = useState('');
   const [selectedPastorals, setSelectedPastorals] = useState<SelectedPastoral[]>([]);
+  // Nome da comunidade escolhida (o seletor busca no servidor, não há lista inteira)
+  const [communityLabel, setCommunityLabel] = useState('');
+  const defaultCommunityId = defaultCommunity?.id;
+  const defaultCommunityName = defaultCommunity?.name;
+  // Retrato do formulário ao abrir: diferença = alterações não salvas
+  const [baseline, setBaseline] = useState('');
+  // Série gravada só em parte: as datas que faltam, válidas enquanto o formulário não mudar
+  const [pendingSeries, setPendingSeries] = useState<{ key: string; dates: string[]; total: number } | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -140,7 +172,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
     }
 
     if (editingEvent) {
-      setFormData({
+      const initialForm: EventFormData = {
         title: editingEvent.title,
         description: editingEvent.description || '',
         type: editingEvent.type,
@@ -157,9 +189,8 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
         isPublic: editingEvent.isPublic,
         status: editingEvent.status,
         communityId: editingEvent.community.id,
-      });
-
-      setSelectedPastorals(
+      };
+      const initialPastorals =
         editingEvent.eventPastorals?.map((eventPastoral) => ({
           id: eventPastoral.communityPastoralId,
           name:
@@ -167,16 +198,24 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
             eventPastoral.communityPastoral?.name ||
             'Pastoral',
           requiredPeople: eventPastoral.requiredPeople || 0,
-        })) || [],
-      );
+        })) || [];
+      setFormData(initialForm);
+      setSelectedPastorals(initialPastorals);
+      setBaseline(JSON.stringify([initialForm, initialPastorals]));
+      setCommunityLabel(editingEvent.community.name);
     } else {
-      setFormData(buildInitialForm(currentUser?.communityId || '', initialStartDate));
+      const ownCommunityId = BROAD_SCOPE_ROLES.includes(currentUser?.role ?? '') ? '' : currentUser?.communityId || '';
+      const initialForm = buildInitialForm(defaultCommunityId || ownCommunityId, initialStartDate);
+      setFormData(initialForm);
       setSelectedPastorals([]);
+      setBaseline(JSON.stringify([initialForm, []]));
+      setCommunityLabel(defaultCommunityName ?? '');
     }
 
     setPastoralSearch('');
     setCurrentStep(1);
-  }, [currentUser?.communityId, editingEvent, initialStartDate, isOpen]);
+    setPendingSeries(null);
+  }, [currentUser?.communityId, currentUser?.role, defaultCommunityId, defaultCommunityName, editingEvent, initialStartDate, isOpen]);
 
   const availablePastorals = useMemo(() => {
     const selectedCommunityId = formData.communityId || currentUser?.communityId;
@@ -204,7 +243,41 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
     setSelectedPastorals([]);
     setPastoralSearch('');
     setCurrentStep(1);
+    setPendingSeries(null);
     onClose();
+  };
+
+  const formKey = JSON.stringify([formData, selectedPastorals]);
+  const activePending = pendingSeries && pendingSeries.key === formKey ? pendingSeries : null;
+
+  const dialog = useDialog({
+    open: isOpen,
+    onClose: closeAndReset,
+    isDirty: formKey !== baseline,
+  });
+
+  /**
+   * Primeiro campo que o navegador recusa (hora 25:00, data inexistente, vagas 0...)
+   * numa etapa ou no formulário todo: as etapas ocultas não mostram o aviso sozinhas.
+   */
+  const firstInvalidField = (step?: number) => {
+    const scope = step ? formRef.current?.querySelector(`[data-step="${step}"]`) : formRef.current;
+    if (!scope) return null;
+    return (
+      Array.from(scope.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')).find(
+        (field) => !field.disabled && !field.validity.valid,
+      ) ?? null
+    );
+  };
+
+  const showInvalidField = (field: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
+    const step = Number(field.closest('[data-step]')?.getAttribute('data-step')) || currentStep;
+    if (step !== currentStep) setCurrentStep(step);
+    // Depois de a etapa aparecer, o navegador consegue focar e mostrar o aviso
+    window.setTimeout(() => {
+      field.focus();
+      field.reportValidity();
+    }, 0);
   };
 
   const validateStep1 = () => {
@@ -251,6 +324,12 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
   };
 
   const goToNextStep = () => {
+    const invalidField = firstInvalidField(currentStep);
+    if (invalidField) {
+      showInvalidField(invalidField);
+      return;
+    }
+
     if (currentStep === 1 && !validateStep1()) {
       return;
     }
@@ -288,20 +367,24 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
     );
   };
 
-  const buildEventPayload = (startDate = formData.startDate, endDate = formData.endDate) => ({
-    title: formData.title.trim(),
-    description: formData.description.trim() || undefined,
-    type: formData.type,
-    // Instante com fuso (A19): 'AAAA-MM-DDTHH:mm' sem 'Z' era gravado como UTC
-    startDate: toIsoInstant(startDate),
-    endDate: endDate ? toIsoInstant(endDate) : undefined,
-    location: formData.location.trim() || undefined,
-    isRecurring: editingEvent?.isRecurring || false,
-    maxParticipants: formData.maxParticipants ? parseInt(formData.maxParticipants, 10) : undefined,
-    isPublic: formData.isPublic,
-    status: formData.status,
-    communityId: formData.communityId,
-  });
+  const buildEventPayload = (startDate = formData.startDate, endDate = formData.endDate) => {
+    // Na edição, campo esvaziado vai como null (apaga); undefined manteria o valor antigo
+    const cleared = editingEvent ? null : undefined;
+    return {
+      title: formData.title.trim(),
+      description: formData.description.trim() || cleared,
+      type: formData.type,
+      // Instante com fuso (A19): 'AAAA-MM-DDTHH:mm' sem 'Z' era gravado como UTC
+      startDate: toIsoInstant(startDate),
+      endDate: endDate ? toIsoInstant(endDate) : cleared,
+      location: formData.location.trim() || cleared,
+      isRecurring: editingEvent?.isRecurring || false,
+      maxParticipants: formData.maxParticipants ? parseInt(formData.maxParticipants, 10) : cleared,
+      isPublic: formData.isPublic,
+      status: formData.status,
+      communityId: formData.communityId,
+    };
+  };
 
   const syncEventPastorals = async (
     eventId: string,
@@ -330,28 +413,39 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
     ]);
   };
 
-  const createRecurringEvents = async (token: string | null) => {
-    const headers = { Authorization: `Bearer ${token}` };
-    const duration = getEventDuration(formData.startDate, formData.endDate);
-    const days = formData.recurrenceDays ? JSON.parse(formData.recurrenceDays) : [];
-    const dates = generateRecurrenceDates(formData.startDate, {
+  const buildRecurrenceDates = () =>
+    generateRecurrenceDates(formData.startDate, {
       type: formData.recurrenceType as 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CUSTOM',
       interval: formData.recurrenceInterval,
-      days,
+      days: formData.recurrenceDays ? JSON.parse(formData.recurrenceDays) : [],
       endDate: formData.recurrenceEndDate || undefined,
     });
 
-    for (const date of dates) {
-      const response = await axios.post(
-        `${API_URL}/events`,
-        buildEventPayload(date, applyDuration(date, duration)),
-        { headers },
-      );
+  /** Cria um evento por data, em série, parando no primeiro erro (o resto fica para tentar de novo). */
+  const createRecurringEvents = async (token: string | null, dates: string[]) => {
+    const headers = { Authorization: `Bearer ${token}` };
+    const duration = getEventDuration(formData.startDate, formData.endDate);
+    let pastoralFailures = 0;
 
-      await syncEventPastorals(response.data.id, selectedPastorals, [], token);
-    }
+    const result = await runEach(
+      dates,
+      async (date) => {
+        const response = await axios.post(
+          `${API_URL}/events`,
+          buildEventPayload(date, applyDuration(date, duration)),
+          { headers },
+        );
+        // O evento já foi gravado: falha só nas pastorais não pode fazê-lo ser criado de novo
+        try {
+          await syncEventPastorals(response.data.id, selectedPastorals, [], token);
+        } catch {
+          pastoralFailures += 1;
+        }
+      },
+      { stopOnError: true },
+    );
 
-    return dates.length;
+    return { ...result, pastoralFailures };
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -366,38 +460,68 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
       return;
     }
 
-    setIsSubmitting(true);
+    await salvar.run(async () => {
+      try {
+        const token = localStorage.getItem('token');
+        const headers = { Authorization: `Bearer ${token}` };
 
-    try {
-      const token = localStorage.getItem('token');
-      const headers = { Authorization: `Bearer ${token}` };
+        if (editingEvent) {
+          await axios.patch(`${API_URL}/events/${editingEvent.id}`, buildEventPayload(), { headers });
+          await syncEventPastorals(
+            editingEvent.id,
+            selectedPastorals,
+            editingEvent.eventPastorals?.map((eventPastoral) => eventPastoral.communityPastoralId) || [],
+            token,
+          );
+          notify.success('Evento atualizado com sucesso!');
+        } else if (formData.isRecurring) {
+          const dates = activePending?.dates ?? buildRecurrenceDates();
+          if (dates.length === 0) {
+            notify.warning('Nenhuma data cai nessa recorrência: confira os dias e a data de término.');
+            return;
+          }
+          if (!activePending && dates.length > RECURRENCE_CONFIRM_ABOVE) {
+            const confirmed = await confirmAction({
+              title: `Criar ${dates.length} eventos?`,
+              text:
+                `Cada data vira um evento separado, de ${formatDayBR(dates[0])} a ${formatDayBR(dates[dates.length - 1])}. ` +
+                'Para desfazer depois, é preciso excluir um por um.',
+              confirmLabel: `Criar ${dates.length} eventos`,
+            });
+            if (!confirmed) return;
+          }
 
-      if (editingEvent) {
-        await axios.patch(`${API_URL}/events/${editingEvent.id}`, buildEventPayload(), { headers });
-        await syncEventPastorals(
-          editingEvent.id,
-          selectedPastorals,
-          editingEvent.eventPastorals?.map((eventPastoral) => eventPastoral.communityPastoralId) || [],
-          token,
-        );
-        notify.success('Evento atualizado com sucesso!');
-      } else if (formData.isRecurring) {
-        const createdCount = await createRecurringEvents(token);
-        notify.success(`${createdCount} eventos criados com sucesso!`);
-      } else {
-        const response = await axios.post(`${API_URL}/events`, buildEventPayload(), { headers });
-        await syncEventPastorals(response.data.id, selectedPastorals, [], token);
-        notify.success('Evento criado com sucesso!');
+          const total = activePending?.total ?? dates.length;
+          const result = await createRecurringEvents(token, dates);
+          if (result.pastoralFailures > 0) {
+            notify.warning(
+              `Em ${result.pastoralFailures} evento(s) as pastorais não foram vinculadas. Abra cada um na agenda e confira.`,
+            );
+          }
+          if (result.failed.length > 0) {
+            // Parte gravada: o modal fica aberto e o próximo Salvar cria só as datas que faltam
+            setPendingSeries({ key: formKey, dates: result.pending, total });
+            onDataChanged?.();
+            notify.error(
+              `${total - result.pending.length} de ${total} eventos criados. Os demais não foram gravados ` +
+                `(${getErrorMessage(result.failed[0].error, 'erro ao salvar')}): clique em "Criar os que faltam" para tentar só eles.`,
+            );
+            return;
+          }
+          notify.success(`${total} eventos criados com sucesso!`);
+        } else {
+          const response = await axios.post(`${API_URL}/events`, buildEventPayload(), { headers });
+          await syncEventPastorals(response.data.id, selectedPastorals, [], token);
+          notify.success('Evento criado com sucesso!');
+        }
+
+        onSuccess();
+        closeAndReset();
+      } catch (error: any) {
+        console.error('Erro ao salvar evento:', error);
+        notify.error(error.response?.data?.message || 'Erro ao salvar evento');
       }
-
-      onSuccess();
-      closeAndReset();
-    } catch (error: any) {
-      console.error('Erro ao salvar evento:', error);
-      notify.error(error.response?.data?.message || 'Erro ao salvar evento');
-    } finally {
-      setIsSubmitting(false);
-    }
+    });
   };
 
   if (!isOpen) {
@@ -405,15 +529,15 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
   }
 
   return (
-    <div className="modal-overlay create-event-modal-overlay" onClick={closeAndReset}>
-      <div className="modal-content create-event-modal" onClick={(event) => event.stopPropagation()}>
+    <div className="modal-overlay create-event-modal-overlay" {...dialog.overlayProps}>
+      <div className="modal-content create-event-modal" {...dialog.dialogProps}>
         <button className="modal-close" onClick={closeAndReset} type="button" aria-label="Fechar">
           ×
         </button>
 
         <div className="modal-header">
           <div className="modal-headline">
-            <h2>{editingEvent ? 'Editar evento' : 'Criar evento'}</h2>
+            <h2 {...dialog.titleProps}>{editingEvent ? 'Editar evento' : 'Criar evento'}</h2>
             <p className="modal-subtitle">
               Organize dados, recorrência e pastorais antes de salvar na agenda.
             </p>
@@ -436,16 +560,17 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form ref={formRef} onSubmit={handleSubmit}>
           <div className="form-wrapper">
-            <section className={`step-content ${currentStep === 1 ? 'active' : ''}`}>
+            <section className={`step-content ${currentStep === 1 ? 'active' : ''}`} data-step="1">
               <div className="form-section">
                 <h3>Dados do evento</h3>
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Título *</label>
+                    <label htmlFor="evento-titulo">Título *</label>
                     <input
+                      id="evento-titulo"
                       type="text"
                       required
                       value={formData.title}
@@ -455,8 +580,9 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                   </div>
 
                   <div className="form-group">
-                    <label>Tipo *</label>
+                    <label htmlFor="evento-tipo">Tipo *</label>
                     <select
+                      id="evento-tipo"
                       required
                       value={formData.type}
                       onChange={(event) => setFormData({ ...formData, type: event.target.value })}
@@ -472,29 +598,26 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Comunidade *</label>
-                    <select
-                      required
+                    <label htmlFor="evento-comunidade">Comunidade *</label>
+                    <CommunitySearchSelect
+                      id="evento-comunidade"
                       value={formData.communityId}
-                      onChange={(event) => {
-                        setFormData({ ...formData, communityId: event.target.value });
+                      onChange={(communityId, community) => {
+                        setFormData({ ...formData, communityId });
+                        setCommunityLabel(community?.name ?? '');
                         setSelectedPastorals([]);
                         setPastoralSearch('');
                       }}
-                      disabled={currentUser?.role === 'PASTORAL_COORDINATOR'}
-                    >
-                      <option value="">Selecione uma comunidade</option>
-                      {communities.map((community) => (
-                        <option key={community.id} value={community.id}>
-                          {community.parish ? `${community.name} - ${community.parish.name}` : community.name}
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="Selecione uma comunidade"
+                      searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                      selectedLabel={communityLabel || undefined}
+                    />
                   </div>
 
                   <div className="form-group">
-                    <label>Status *</label>
+                    <label htmlFor="evento-status">Status *</label>
                     <select
+                      id="evento-status"
                       required
                       value={formData.status}
                       onChange={(event) => setFormData({ ...formData, status: event.target.value })}
@@ -505,13 +628,18 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                         </option>
                       ))}
                     </select>
+                    {STATUS_HINTS[formData.status] && (
+                      <small className="event-status-hint">{STATUS_HINTS[formData.status]}</small>
+                    )}
                   </div>
                 </div>
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Data/hora início *</label>
+                    <label htmlFor="evento-inicio">Data/hora início *</label>
                     <DateTimeInput
+                      id="evento-inicio"
+                      timeLabel="Hora de início"
                       required
                       value={formData.startDate}
                       onChange={(value) => setFormData({ ...formData, startDate: value })}
@@ -519,8 +647,10 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                   </div>
 
                   <div className="form-group">
-                    <label>Data/hora fim</label>
+                    <label htmlFor="evento-fim">Data/hora fim</label>
                     <DateTimeInput
+                      id="evento-fim"
+                      timeLabel="Hora de término"
                       value={formData.endDate}
                       onChange={(value) => setFormData({ ...formData, endDate: value })}
                     />
@@ -529,13 +659,14 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
               </div>
             </section>
 
-            <section className={`step-content ${currentStep === 2 ? 'active' : ''}`}>
+            <section className={`step-content ${currentStep === 2 ? 'active' : ''}`} data-step="2">
               <div className="form-section">
                 <h3>Detalhes e recorrência</h3>
 
                 <div className="form-group">
-                  <label>Descrição</label>
+                  <label htmlFor="evento-descricao">Descrição</label>
                   <textarea
+                    id="evento-descricao"
                     value={formData.description}
                     onChange={(event) => setFormData({ ...formData, description: event.target.value })}
                     placeholder="Detalhes sobre o evento"
@@ -545,18 +676,23 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label>Local</label>
+                    <label htmlFor="evento-local">Local</label>
                     <RoomSelect
+                      id="evento-local"
                       communityId={formData.communityId || currentUser?.communityId || undefined}
                       value={formData.location}
                       onChange={(location) => setFormData({ ...formData, location })}
                       placeholder="Local do evento"
                     />
+                    <small className="event-status-hint">
+                      Aqui só fica registrado o local. Para reservar o espaço e evitar choque de horário, use Espaços.
+                    </small>
                   </div>
 
                   <div className="form-group">
-                    <label>Máximo de participantes</label>
+                    <label htmlFor="evento-vagas">Máximo de participantes</label>
                     <input
+                      id="evento-vagas"
                       type="number"
                       min="1"
                       value={formData.maxParticipants}
@@ -601,13 +737,14 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                     recurrenceInterval={formData.recurrenceInterval}
                     recurrenceDays={formData.recurrenceDays}
                     recurrenceEndDate={formData.recurrenceEndDate}
+                    startDate={formData.startDate}
                     onChange={(field, value) => setFormData({ ...formData, [field]: value })}
                   />
                 )}
               </div>
             </section>
 
-            <section className={`step-content ${currentStep === 3 ? 'active' : ''}`}>
+            <section className={`step-content ${currentStep === 3 ? 'active' : ''}`} data-step="3">
               <div className="form-section">
                 <h3>Pastorais envolvidas</h3>
                 <p className="section-description">
@@ -618,6 +755,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                   <input
                     type="text"
                     placeholder="Buscar pastoral..."
+                    aria-label="Buscar pastoral"
                     value={pastoralSearch}
                     onChange={(event) => setPastoralSearch(event.target.value)}
                     className="search-input"
@@ -656,6 +794,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                             <div className="pastoral-card-header">
                               <input
                                 type="checkbox"
+                                aria-label={`Selecionar ${pastoral.name}`}
                                 checked={isSelected}
                                 onChange={(event) => {
                                   event.stopPropagation();
@@ -725,8 +864,26 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                 Próximo
               </button>
             ) : (
-              <button key="submit" type="submit" className="btn-submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Salvando...' : editingEvent ? 'Atualizar' : 'Criar'}
+              <button
+                key="submit"
+                type="submit"
+                className="btn-submit"
+                disabled={salvar.busy}
+                onClick={(clickEvent) => {
+                  // Campo recusado numa etapa oculta: volta para ela em vez de o botão parecer quebrado
+                  const invalidField = firstInvalidField();
+                  if (!invalidField) return;
+                  clickEvent.preventDefault();
+                  showInvalidField(invalidField);
+                }}
+              >
+                {salvar.busy
+                  ? 'Salvando…'
+                  : editingEvent
+                    ? 'Atualizar'
+                    : activePending
+                      ? `Criar os ${activePending.dates.length} que faltam`
+                      : 'Criar'}
               </button>
             )}
           </div>

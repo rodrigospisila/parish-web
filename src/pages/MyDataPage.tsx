@@ -4,14 +4,23 @@ import api, { getErrorMessage } from '../services/api';
 import TitleIcon from '../components/TitleIcon';
 import { useAuth } from '../contexts/AuthContext';
 import { notify, Swal } from '../services/notification.service';
+import { confirmAction } from '../components/ui';
 
 type ConsentType = 'DATA_PROCESSING' | 'IMAGE_USE' | 'COMMUNICATIONS';
 
 interface ConsentRow {
   type: ConsentType;
   granted: boolean;
+  /** Sem registro gravado: `granted` é o que o sistema aplica por padrão */
+  implicit?: boolean;
   grantedAt?: string | null;
   revokedAt?: string | null;
+}
+
+/** Menor sob responsabilidade da conta (GET /members/me/dependents). */
+interface Dependent {
+  id: string;
+  fullName: string;
 }
 
 const CONSENT_COPY: Record<ConsentType, { title: string; description: string }> = {
@@ -27,11 +36,58 @@ const CONSENT_COPY: Record<ConsentType, { title: string; description: string }> 
   DATA_PROCESSING: {
     title: 'Tratamento dos dados do cadastro',
     description:
-      'Uso do seu cadastro pela comunidade (pastorais, escalas, sacramentos). Ao revogar, a coordenação deixa de poder usá-lo para isso; para apagar tudo, exclua a conta.',
+      'Uso do seu cadastro pela comunidade (pastorais, escalas, sacramentos). Ao revogar, a sua escolha fica registrada no seu cadastro da paróquia, que deve deixar de usar o dado para isso; para apagar tudo, exclua a conta.',
   },
 };
 
+/** Textos para o cadastro de um filho ou outro dependente. */
+function dependentCopy(type: ConsentType, name: string): { title: string; description: string } {
+  switch (type) {
+    case 'COMMUNICATIONS':
+      return { title: CONSENT_COPY.COMMUNICATIONS.title, description: 'Notícias e lembretes de eventos ligados a este cadastro.' };
+    case 'IMAGE_USE':
+      return {
+        title: CONSENT_COPY.IMAGE_USE.title,
+        description: `Fotos de ${name} em publicações da comunidade (site, redes sociais, murais).`,
+      };
+    default:
+      return {
+        title: CONSENT_COPY.DATA_PROCESSING.title,
+        description: `Uso do cadastro de ${name} pela comunidade (catequese, pastorais, sacramentos). Ao revogar, a sua escolha fica registrada no cadastro da paróquia, que deve deixar de usar o dado para isso.`,
+      };
+  }
+}
+
 const CONSENT_ORDER: ConsentType[] = ['COMMUNICATIONS', 'IMAGE_USE', 'DATA_PROCESSING'];
+
+function consentStatusLabel(row: ConsentRow | undefined): string {
+  if (!row?.granted) return 'Não autorizado';
+  return row.implicit ? 'Autorizado (padrão)' : 'Autorizado';
+}
+
+function saveJson(payload: unknown, fileName: string) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Trecho seguro para nome de arquivo ("Ana Maria" → "ana-maria"). */
+function fileSlug(name: string): string {
+  return (
+    name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'dependente'
+  );
+}
 
 const card: React.CSSProperties = {
   background: '#fff',
@@ -50,10 +106,13 @@ const card: React.CSSProperties = {
 const MyDataPage: React.FC = () => {
   const { logout } = useAuth();
   const [memberId, setMemberId] = useState<string | null>(null);
-  const [consents, setConsents] = useState<ConsentRow[]>([]);
+  /** Consentimentos por cadastro: o da própria conta e os dos dependentes */
+  const [consentsByMember, setConsentsByMember] = useState<Record<string, ConsentRow[]>>({});
+  const [dependents, setDependents] = useState<Dependent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [savingType, setSavingType] = useState<ConsentType | null>(null);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportingDependentId, setExportingDependentId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
@@ -62,12 +121,31 @@ const MyDataPage: React.FC = () => {
       const { data: me } = await api.get('/users/me');
       const id: string | null = me?.member?.id ?? null;
       setMemberId(id);
-      if (id) {
-        const { data } = await api.get<ConsentRow[]>(`/members/${id}/consents`);
-        setConsents(Array.isArray(data) ? data : []);
-      } else {
-        setConsents([]);
+      if (!id) {
+        setConsentsByMember({});
+        setDependents([]);
+        return;
       }
+      const [own, dependentsResult] = await Promise.all([
+        api.get<ConsentRow[]>(`/members/${id}/consents`),
+        // Falha na lista de dependentes não esconde os consentimentos da própria conta
+        api.get<Dependent[]>('/members/me/dependents').catch(() => null),
+      ]);
+      const list = Array.isArray(dependentsResult?.data) ? dependentsResult.data : [];
+      const dependentRows = await Promise.all(
+        list.map((dependent) =>
+          api
+            .get<ConsentRow[]>(`/members/${dependent.id}/consents`)
+            .then((response) => [dependent.id, Array.isArray(response.data) ? response.data : []] as const)
+            .catch(() => null),
+        ),
+      );
+      const next: Record<string, ConsentRow[]> = { [id]: Array.isArray(own.data) ? own.data : [] };
+      for (const entry of dependentRows) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      setConsentsByMember(next);
+      setDependents(list.filter((dependent) => next[dependent.id]));
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível carregar os seus dados'));
     } finally {
@@ -79,33 +157,33 @@ const MyDataPage: React.FC = () => {
     void load();
   }, [load]);
 
-  const toggleConsent = async (type: ConsentType, granted: boolean) => {
-    if (!memberId) return;
+  const toggleConsent = async (ownerId: string, type: ConsentType, granted: boolean, dependentName?: string) => {
     if (type === 'DATA_PROCESSING' && !granted) {
-      const result = await Swal.fire({
-        title: 'Revogar o tratamento do cadastro?',
-        text: CONSENT_COPY.DATA_PROCESSING.description,
-        icon: 'warning',
-        showCancelButton: true,
-        confirmButtonText: 'Revogar',
-        cancelButtonText: 'Cancelar',
-        confirmButtonColor: '#dc3545',
-        reverseButtons: true,
+      const ok = await confirmAction({
+        title: dependentName
+          ? `Revogar o tratamento do cadastro de ${dependentName}?`
+          : 'Revogar o tratamento do cadastro?',
+        text: dependentName
+          ? dependentCopy('DATA_PROCESSING', dependentName).description
+          : CONSENT_COPY.DATA_PROCESSING.description,
+        confirmLabel: 'Revogar',
+        danger: true,
       });
-      if (!result.isConfirmed) return;
+      if (!ok) return;
     }
-    setSavingType(type);
+    const key = `${ownerId}:${type}`;
+    setSavingKey(key);
     try {
-      await api.put(`/members/${memberId}/consents`, { type, granted });
-      setConsents((previous) => {
-        const others = previous.filter((row) => row.type !== type);
-        return [...others, { type, granted }];
+      await api.put(`/members/${ownerId}/consents`, { type, granted });
+      setConsentsByMember((previous) => {
+        const others = (previous[ownerId] ?? []).filter((row) => row.type !== type);
+        return { ...previous, [ownerId]: [...others, { type, granted, implicit: false }] };
       });
       notify.success(granted ? 'Consentimento concedido' : 'Consentimento revogado');
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível salvar a preferência'));
     } finally {
-      setSavingType(null);
+      setSavingKey(null);
     }
   };
 
@@ -121,19 +199,23 @@ const MyDataPage: React.FC = () => {
         account,
         member: memberExport?.member ?? null,
       };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `meus-dados-parish-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      saveJson(payload, `meus-dados-parish-${new Date().toISOString().slice(0, 10)}.json`);
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível gerar o arquivo agora'));
     } finally {
       setExporting(false);
+    }
+  };
+
+  const downloadDependentData = async (dependent: Dependent) => {
+    setExportingDependentId(dependent.id);
+    try {
+      const { data } = await api.get(`/members/${dependent.id}/export`);
+      saveJson(data, `dados-parish-${fileSlug(dependent.fullName)}-${new Date().toISOString().slice(0, 10)}.json`);
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível gerar o arquivo agora'));
+    } finally {
+      setExportingDependentId(null);
     }
   };
 
@@ -195,13 +277,59 @@ const MyDataPage: React.FC = () => {
     }
   };
 
-  const consentOf = (type: ConsentType) => consents.find((row) => row.type === type);
+  /** As três linhas de consentimento de um cadastro (o da conta ou o de um dependente). */
+  const renderConsentRows = (ownerId: string, dependentName?: string) =>
+    CONSENT_ORDER.map((type) => {
+      const row = (consentsByMember[ownerId] ?? []).find((item) => item.type === type);
+      const granted = !!row?.granted;
+      const copy = dependentName ? dependentCopy(type, dependentName) : CONSENT_COPY[type];
+      const inputId = `consent-${ownerId}-${type}`;
+      const statusId = `${inputId}-situacao`;
+      return (
+        <div
+          key={type}
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.5rem 1rem',
+            padding: '0.7rem 0',
+            borderTop: '1px solid #eef2f7',
+          }}
+        >
+          <div style={{ flex: '1 1 260px' }}>
+            <strong>{copy.title}</strong>
+            <p style={{ margin: '0.2rem 0 0', color: '#66788c', fontSize: '0.92rem' }}>{copy.description}</p>
+          </div>
+          {/* Rótulo fixo para a ação ("Autorizo") e a situação à parte: o texto
+              da caixa não muda junto com o valor */}
+          <span style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+            <input
+              id={inputId}
+              type="checkbox"
+              checked={granted}
+              disabled={savingKey === `${ownerId}:${type}`}
+              onChange={(event) => void toggleConsent(ownerId, type, event.target.checked, dependentName)}
+              aria-label={`Autorizo: ${copy.title}${dependentName ? ` de ${dependentName}` : ''}`}
+              aria-describedby={statusId}
+            />
+            <label htmlFor={inputId} style={{ fontWeight: 600 }}>
+              Autorizo
+            </label>
+            <small id={statusId} style={{ color: 'var(--parish-text-muted)', whiteSpace: 'nowrap' }}>
+              Hoje: {consentStatusLabel(row).toLowerCase()}
+            </small>
+          </span>
+        </div>
+      );
+    });
 
   return (
     <div className="members-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="membros" /> Privacidade e meus dados
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="membros" />Privacidade e meus dados
         </h1>
       </div>
 
@@ -214,41 +342,30 @@ const MyDataPage: React.FC = () => {
             Sua conta não tem cadastro de membro numa comunidade, então não há consentimentos a gerir aqui.
           </p>
         ) : (
-          CONSENT_ORDER.map((type) => {
-            const row = consentOf(type);
-            const granted = !!row?.granted;
-            return (
-              <div
-                key={type}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '1rem',
-                  padding: '0.7rem 0',
-                  borderTop: '1px solid #eef2f7',
-                }}
-              >
-                <div>
-                  <strong>{CONSENT_COPY[type].title}</strong>
-                  <p style={{ margin: '0.2rem 0 0', color: '#66788c', fontSize: '0.92rem' }}>
-                    {CONSENT_COPY[type].description}
-                  </p>
-                </div>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', whiteSpace: 'nowrap' }}>
-                  <input
-                    type="checkbox"
-                    checked={granted}
-                    disabled={savingType === type}
-                    onChange={(event) => void toggleConsent(type, event.target.checked)}
-                  />
-                  {granted ? 'Autorizado' : 'Não autorizado'}
-                </label>
-              </div>
-            );
-          })
+          renderConsentRows(memberId)
         )}
       </div>
+
+      {!loading &&
+        dependents.map((dependent) => (
+          <div key={dependent.id} style={card}>
+            <h3 style={{ margin: '0 0 0.3rem' }}>Consentimentos de {dependent.fullName}</h3>
+            <p style={{ margin: '0 0 0.6rem', color: '#66788c', fontSize: '0.92rem' }}>
+              Você é o responsável por este cadastro e pode mudar estas escolhas a qualquer momento.
+            </p>
+            {renderConsentRows(dependent.id, dependent.fullName)}
+            <div style={{ borderTop: '1px solid #eef2f7', paddingTop: '0.8rem' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => void downloadDependentData(dependent)}
+                disabled={exportingDependentId === dependent.id}
+              >
+                {exportingDependentId === dependent.id ? 'Gerando...' : `Baixar os dados de ${dependent.fullName}`}
+              </button>
+            </div>
+          </div>
+        ))}
 
       <div style={card}>
         <h3 style={{ margin: '0 0 0.6rem' }}>Baixar meus dados</h3>

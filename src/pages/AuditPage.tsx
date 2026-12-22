@@ -3,6 +3,8 @@ import TitleIcon from '../components/TitleIcon';
 import { DateInput } from '../components/DateInput';
 import api, { getErrorMessage } from '../services/api';
 import {
+  AUDIT_FILTER_ACTIONS,
+  AUDIT_FILTER_ENTITIES,
   actionLabel,
   entityLabel,
   roleLabel,
@@ -132,8 +134,8 @@ const AuditPage: React.FC = () => {
   return (
     <div className="module-page audit-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="documento" /> Auditoria
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="documento" />Auditoria
         </h1>
       </div>
 
@@ -143,40 +145,52 @@ const AuditPage: React.FC = () => {
       </p>
 
       <form className="filters audit-filters" onSubmit={handleFilter}>
-        <input
-          type="text"
-          className="filter-input"
-          placeholder="Entidade (ex.: FinanceEntry, User)"
+        <select
+          className="filter-select audit-filter-select"
           value={form.entity}
           onChange={(e) => updateForm('entity', e.target.value)}
-          aria-label="Entidade"
-        />
-        <input
-          type="text"
-          className="filter-input"
-          placeholder="Ação (ex.: CREATE, UPDATE, LOGIN)"
+          aria-label="Item"
+        >
+          <option value="">Todos os itens</option>
+          {AUDIT_FILTER_ENTITIES.map((code) => (
+            <option key={code} value={code}>
+              {entityLabel(code)}
+            </option>
+          ))}
+        </select>
+        <select
+          className="filter-select audit-filter-select"
           value={form.action}
           onChange={(e) => updateForm('action', e.target.value)}
           aria-label="Ação"
-        />
-        <label className="audit-date-field">
-          De
+        >
+          <option value="">Todas as ações</option>
+          {AUDIT_FILTER_ACTIONS.map((code) => (
+            <option key={code} value={code}>
+              {actionLabel(code)}
+            </option>
+          ))}
+        </select>
+        <div className="audit-date-field">
+          <label htmlFor="auditoria-de">De</label>
           <DateInput
+            id="auditoria-de"
             className="filter-input"
             value={form.from}
             max={form.to || undefined}
             onChange={(value) => updateForm('from', value)}
           />
-        </label>
-        <label className="audit-date-field">
-          Até
+        </div>
+        <div className="audit-date-field">
+          <label htmlFor="auditoria-ate">Até</label>
           <DateInput
+            id="auditoria-ate"
             className="filter-input"
             value={form.to}
             min={form.from || undefined}
             onChange={(value) => updateForm('to', value)}
           />
-        </label>
+        </div>
         <select
           className="filter-select audit-page-size"
           value={pageSize}
@@ -202,7 +216,7 @@ const AuditPage: React.FC = () => {
         )}
       </form>
 
-      {error && <div className="audit-error">{error}</div>}
+      {error && <div className="audit-error" role="alert">{error}</div>}
 
       <div className="table-container">
         <table className="data-table audit-table">
@@ -211,7 +225,7 @@ const AuditPage: React.FC = () => {
               <th>Quando</th>
               <th>Quem</th>
               <th>Ação</th>
-              <th>Entidade / ID</th>
+              <th>Item</th>
               <th>Resumo</th>
               <th aria-label="Detalhes" />
             </tr>
@@ -242,10 +256,10 @@ const AuditPage: React.FC = () => {
                       className={`audit-row ${expandable ? 'expandable' : ''} ${expanded ? 'expanded' : ''}`}
                       onClick={() => expandable && setExpandedId(expanded ? null : item.id)}
                     >
-                      <td className="audit-when">
+                      <td className="audit-when" data-label="Quando">
                         <time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time>
                       </td>
-                      <td>
+                      <td data-label="Quem">
                         <div className="audit-actor">
                           <span>{item.actorEmail || 'Sistema'}</span>
                           {item.actorRole && (
@@ -253,20 +267,15 @@ const AuditPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Ação">
                         <span className="audit-action" title={item.action}>
                           {actionLabel(item.action)}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Item">
                         <span title={item.entity ?? ''}>{entityLabel(item.entity)}</span>
-                        {item.entityId && (
-                          <code className="audit-id" title={item.entityId}>
-                            {item.entityId}
-                          </code>
-                        )}
                       </td>
-                      <td>
+                      <td data-label="Resumo">
                         {summary ? (
                           <span className="audit-meta" title={summary}>
                             {summary}
@@ -316,6 +325,11 @@ const AuditPage: React.FC = () => {
                           </div>
                           <p className="audit-detail-footer">
                             Registro <code>{item.id}</code>
+                            {item.entityId && (
+                              <>
+                                {' '}· item <code>{item.entityId}</code>
+                              </>
+                            )}
                             {item.actorUserId && (
                               <>
                                 {' '}· usuário <code>{item.actorUserId}</code>

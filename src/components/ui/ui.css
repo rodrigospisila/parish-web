@@ -1,0 +1,271 @@
+/* Peças compartilhadas do painel (src/components/ui). Uso e regras em
+   FUNDACAO-web.md. Todas as classes começam com "ui-" para não colidir com as
+   regras soltas das páginas; importado uma vez em main.tsx, depois de index.css. */
+
+/* ---------- Botões ---------- */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: var(--parish-touch-target);
+  padding: 0.6rem 1.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--parish-radius-sm);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  text-align: center;
+  transition: background-color 0.15s ease;
+}
+
+.ui-btn--primary {
+  background: var(--parish-btn-primary-bg);
+  color: #fff;
+}
+
+.ui-btn--primary:hover:not(:disabled) {
+  background: var(--parish-btn-primary-hover);
+}
+
+.ui-btn--secondary {
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
+}
+
+.ui-btn--secondary:hover:not(:disabled) {
+  background: var(--parish-btn-secondary-hover);
+}
+
+.ui-btn--danger {
+  background: var(--parish-btn-danger-bg);
+  color: #fff;
+}
+
+.ui-btn--danger:hover:not(:disabled) {
+  background: var(--parish-btn-danger-hover);
+}
+
+.ui-btn:disabled,
+.ui-btn[aria-disabled='true'] {
+  background: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: not-allowed;
+}
+
+/* Botão com cara de link (abrir item de lista/cartão pelo teclado) */
+.ui-link-button {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--parish-primary-strong);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ui-link-button:hover {
+  color: var(--parish-navy);
+}
+
+/* ---------- Modal ---------- */
+/* Botão × do modal: primeiro filho do .modal-content (antes do título).
+   Fica fixo no canto enquanto o formulário rola. */
+.ui-modal-close {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  float: right;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--parish-touch-target);
+  height: var(--parish-touch-target);
+  margin: -0.5rem -0.5rem 0 0.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--parish-radius-sm);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--parish-slate);
+  font: inherit;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ui-modal-close:hover {
+  background: var(--parish-neutral-soft);
+  color: var(--parish-ink);
+}
+
+/* Rodapé de ações sempre visível no fim do modal que rola. Acrescentar a
+   classe ao .modal-actions existente (não substitui a classe da tela).
+   O navegador para o rodapé "grudado" ACIMA do padding inferior do modal; a
+   segunda sombra (branca, deslocada para baixo) cobre essa faixa, para o
+   formulário não aparecer por baixo dos botões. Cobre padding de até 2,5rem. */
+.ui-modal-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  flex-wrap: wrap;
+  background: #fff;
+  padding-top: 0.75rem;
+  padding-bottom: 0.25rem;
+  border-top: 1px solid var(--parish-border);
+  box-shadow:
+    0 -6px 12px -10px rgba(0, 0, 0, 0.25),
+    0 2.5rem 0 0 #fff;
+}
+
+/* ---------- Formulário ---------- */
+/* Mensagem de erro de um campo, logo abaixo dele, ligada por aria-describedby */
+.ui-field-error {
+  display: block;
+  margin-top: 0.3rem;
+  color: var(--parish-error-ink);
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+/* ---------- Navegação por teclado ---------- */
+/* "Pular para o conteúdo": escondido até receber foco pelo Tab */
+.ui-skip-link {
+  position: fixed;
+  left: 12px;
+  top: -80px;
+  z-index: var(--parish-z-gate);
+  padding: 0.6rem 1rem;
+  border-radius: var(--parish-radius-sm);
+  background: #fff;
+  color: var(--parish-navy);
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+
+.ui-skip-link:focus {
+  top: 12px;
+}
+
+/* ---------- Estados: carregando, vazio, erro ---------- */
+.ui-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 2.5rem 1rem;
+  text-align: center;
+  color: var(--parish-text-muted);
+}
+
+.ui-state--compact {
+  padding: 1.25rem 1rem;
+}
+
+.ui-state--empty,
+.ui-state--error {
+  border: 1px dashed var(--parish-border);
+  border-radius: var(--parish-radius-md);
+  background: #fff;
+}
+
+.ui-state--error {
+  border-style: solid;
+  border-color: #f1c9cc;
+  background: var(--parish-error-soft);
+}
+
+.ui-state__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--parish-ink);
+}
+
+.ui-state--error .ui-state__title {
+  color: var(--parish-error-ink);
+}
+
+.ui-state__text {
+  margin: 0;
+  max-width: 42rem;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+.ui-state__action {
+  margin-top: 0.4rem;
+}
+
+.ui-spinner {
+  display: inline-block;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 3px solid var(--parish-border);
+  border-top-color: var(--parish-primary-strong);
+  border-radius: 50%;
+  animation: ui-spin 0.8s linear infinite;
+}
+
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- Selos de situação ---------- */
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--parish-neutral-soft);
+  color: var(--parish-neutral-ink);
+}
+
+.ui-badge--success {
+  background: var(--parish-success-soft);
+  color: var(--parish-success-ink);
+}
+
+.ui-badge--warning {
+  background: var(--parish-warning-soft);
+  color: var(--parish-warning-ink);
+}
+
+.ui-badge--error {
+  background: var(--parish-error-soft);
+  color: var(--parish-error-ink);
+}
+
+.ui-badge--info {
+  background: var(--parish-info-soft);
+  color: var(--parish-info-ink);
+}
+
+/* ---------- Rolagem lateral com pista visual ---------- */
+.ui-scroll-hint {
+  overflow-x: auto;
+  background: var(--parish-scroll-hint-bg);
+}
+
+/* ---------- Confirmação (SweetAlert2 via confirmAction) ---------- */
+.swal2-container.ui-confirm {
+  z-index: var(--parish-z-confirm);
+}
+
+.ui-confirm .swal2-actions .ui-btn {
+  margin: 0.3125em;
+}

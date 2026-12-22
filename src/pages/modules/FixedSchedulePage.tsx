@@ -1,10 +1,20 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import TitleIcon from '../../components/TitleIcon';
 import api, { getErrorMessage } from '../../services/api';
 import { notify, confirm } from '../../services/notification.service';
-import SearchSelect from '../../components/SearchSelect';
 import { DateInput, TimeInput } from '../../components/DateInput';
+import {
+  CommunitySearchSelect,
+  EmptyState,
+  confirmAction,
+  ErrorState,
+  ModalCloseButton,
+  SubmitButton,
+  useDialog,
+  useSubmitLock,
+} from '../../components/ui';
+import { isPagedResponse } from '../../utils/useDebouncedValue';
 import {
   descreverRecorrencia,
   ehMensal,
@@ -34,12 +44,6 @@ import './ModulePages.css';
 // Papéis que gerenciam a agenda fixa (criam/editam). O coordenador de pastoral
 // só pode GERAR ESCALA a partir de um horário já configurado.
 const MANAGE_ROLES = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN', 'COMMUNITY_COORDINATOR'];
-
-interface Community {
-  id: string;
-  name: string;
-  parish?: { id: string; name: string };
-}
 
 interface CommunityPastoral {
   id: string;
@@ -75,7 +79,7 @@ interface MassSchedule {
   notes?: string | null;
   isSpecial: boolean;
   specialDate?: string | null;
-  community: { id: string; name: string; parish?: { name: string } | null };
+  community: { id: string; name: string; parish?: { id: string; name: string } | null };
   pastorals?: MassPastoral[];
   /** Datas suspensas ("não haverá") de hoje a +60 dias */
   upcomingCancellations?: { date: string; reason: string | null }[];
@@ -103,6 +107,7 @@ const normalizarHora = (time: string | null | undefined) => {
 
 const FixedSchedulePage: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   // Plano grátis: a agenda fixa é livre, mas escala/pastorais são do plano completo —
   // sem o plano, some tudo que é de escala (e não se chama a rota paga de pendências)
   const { isLocked, ready: planoPronto } = usePlanEntitlements();
@@ -113,14 +118,24 @@ const FixedSchedulePage: React.FC = () => {
   const isPastoralCoord = user?.role === 'PASTORAL_COORDINATOR';
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [schedules, setSchedules] = useState<MassSchedule[]>([]);
-  const [communities, setCommunities] = useState<Community[]>([]);
   // ?community=<id> abre já filtrado (atalho das Sugestões dos fiéis)
   const [searchParams] = useSearchParams();
   const [communityFilter, setCommunityFilter] = useState(() => searchParams.get('community') ?? '');
+  // Nome e paróquia da comunidade do filtro (o seletor busca no servidor, sem lista inteira)
+  const [filterInfo, setFilterInfo] = useState<{ name: string; parishId: string } | null>(null);
+  // Plataforma (país inteiro): a agenda fixa só com uma comunidade escolhida
+  const [needsCommunity, setNeedsCommunity] = useState(false);
+  // Pároco sem nenhuma comunidade cadastrada (paróquia recém-aprovada)
+  const [communityTotal, setCommunityTotal] = useState<number | null>(null);
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<MassSchedule | null>(null);
+  const [formParishId, setFormParishId] = useState('');
+  const [formCommunityName, setFormCommunityName] = useState('');
+  const [formBaseline, setFormBaseline] = useState('');
+  const salvar = useSubmitLock();
   const [form, setForm] = useState({
     communityId: '',
     type: 'MASS' as MassSchedule['type'],
@@ -183,7 +198,7 @@ const FixedSchedulePage: React.FC = () => {
   planoRef.current = { pronto: planoPronto, bloqueadas: escalasBloqueadas };
   const listaCarregada = useRef(false);
   const loadPending = useCallback(() => {
-    if (!planoRef.current.pronto || planoRef.current.bloqueadas) {
+    if (!planoRef.current.pronto || planoRef.current.bloqueadas || (user?.role === 'SYSTEM_ADMIN' && !communityFilter)) {
       setPendingByMass({});
       return;
     }
@@ -201,17 +216,24 @@ const FixedSchedulePage: React.FC = () => {
         setPendingByMass(map);
       })
       .catch(() => setPendingByMass({}));
-  }, [communityFilter]);
+  }, [communityFilter, user?.role]);
 
   const fetchData = useCallback(async () => {
+    setLoadError(null);
+    // Sem comunidade, a plataforma pediria os horários do país inteiro
+    if (user?.role === 'SYSTEM_ADMIN' && !communityFilter) {
+      setNeedsCommunity(true);
+      setSchedules([]);
+      setLoading(false);
+      return;
+    }
+    setNeedsCommunity(false);
     try {
-      const [schedulesRes, communitiesRes] = await Promise.all([
-        api.get('/mass-schedules/managed', { params: { communityId: communityFilter || undefined } }),
-        api.get('/communities'),
-      ]);
+      const schedulesRes = await api.get('/mass-schedules/managed', {
+        params: { communityId: communityFilter || undefined },
+      });
       setSchedules(schedulesRes.data);
       setLiveLoadedAt(Date.now());
-      setCommunities(communitiesRes.data);
 
       // Selo "N datas suspensas": usa upcomingCancellations; se a listagem não
       // trouxer o campo, conta pelas ocorrências dos próximos 60 dias
@@ -245,15 +267,37 @@ const FixedSchedulePage: React.FC = () => {
       listaCarregada.current = true;
       loadPending();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar a agenda fixa'));
+      setSchedules([]);
+      // 400 sem comunidade: escopo grande demais para listar de uma vez
+      if (!communityFilter && (error as { response?: { status?: number } })?.response?.status === 400) {
+        setNeedsCommunity(true);
+      } else {
+        setLoadError(getErrorMessage(error, 'Erro ao carregar a agenda fixa'));
+      }
     } finally {
       setLoading(false);
     }
-  }, [communityFilter, loadPending]);
+  }, [communityFilter, loadPending, user?.role]);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  useEffect(() => {
+    if (user?.role !== 'PARISH_ADMIN') return;
+    let active = true;
+    api
+      .get('/communities', { params: { page: 1, pageSize: 1 } })
+      .then(({ data }) => {
+        if (active) setCommunityTotal(isPagedResponse(data) ? data.total : Array.isArray(data) ? data.length : null);
+      })
+      .catch(() => {
+        if (active) setCommunityTotal(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
 
   // Entitlements chegaram (ou mudaram) depois da lista: só as pendências são refeitas
   useEffect(() => {
@@ -269,10 +313,9 @@ const FixedSchedulePage: React.FC = () => {
     }
     let active = true;
     // Ministérios de outras comunidades da MESMA paróquia também podem servir
-    const parish = communities.find((c) => c.id === form.communityId)?.parish;
     api
       .get('/pastorals/community', {
-        params: parish ? { parishId: parish.id } : { communityId: form.communityId },
+        params: formParishId ? { parishId: formParishId } : { communityId: form.communityId },
       })
       .then((res) => {
         if (active) setCommunityPastorals(res.data || []);
@@ -283,11 +326,22 @@ const FixedSchedulePage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [showModal, form.communityId]);
+  }, [showModal, form.communityId, formParishId]);
+
+  const filterCommunityName =
+    filterInfo?.name ?? schedules.find((s) => s.community.id === communityFilter)?.community.name ?? '';
+
+  const closeModal = () => setShowModal(false);
+  const formDialog = useDialog({
+    open: showModal,
+    onClose: closeModal,
+    isDirty: JSON.stringify([form, selectedPastorals]) !== formBaseline,
+  });
+  const linkDialog = useDialog({ open: !!linkTarget, onClose: () => setLinkTarget(null) });
+  const genDialog = useDialog({ open: !!genTarget, onClose: () => setGenTarget(null) });
 
   const openCreate = () => {
-    setEditing(null);
-    setForm({
+    const initialForm: typeof form = {
       communityId: communityFilter || '',
       type: 'MASS',
       dayOfWeek: 0,
@@ -299,14 +353,22 @@ const FixedSchedulePage: React.FC = () => {
       notes: '',
       isSpecial: false,
       specialDate: '',
-    });
+    };
+    setEditing(null);
+    setForm(initialForm);
+    setFormParishId(
+      communityFilter
+        ? filterInfo?.parishId ?? schedules.find((s) => s.community.id === communityFilter)?.community.parish?.id ?? ''
+        : '',
+    );
+    setFormCommunityName(communityFilter ? filterCommunityName : '');
     setSelectedPastorals([]);
+    setFormBaseline(JSON.stringify([initialForm, []]));
     setShowModal(true);
   };
 
   const openEdit = (schedule: MassSchedule) => {
-    setEditing(schedule);
-    setForm({
+    const initialForm: typeof form = {
       communityId: schedule.community.id,
       type: schedule.type,
       dayOfWeek: schedule.dayOfWeek ?? 0,
@@ -320,14 +382,18 @@ const FixedSchedulePage: React.FC = () => {
       notes: schedule.notes ?? '',
       isSpecial: schedule.isSpecial,
       specialDate: schedule.specialDate ? schedule.specialDate.slice(0, 10) : '',
-    });
-    setSelectedPastorals(
-      (schedule.pastorals ?? []).map((p) => ({
-        communityPastoralId: p.communityPastoral.id,
-        name: p.communityPastoral.globalPastoral?.name || 'Pastoral',
-        requiredPeople: p.requiredPeople ?? 0,
-      })),
-    );
+    };
+    const initialPastorals = (schedule.pastorals ?? []).map((p) => ({
+      communityPastoralId: p.communityPastoral.id,
+      name: p.communityPastoral.globalPastoral?.name || 'Pastoral',
+      requiredPeople: p.requiredPeople ?? 0,
+    }));
+    setEditing(schedule);
+    setForm(initialForm);
+    setFormParishId(schedule.community.parish?.id ?? '');
+    setFormCommunityName(schedule.community.name);
+    setSelectedPastorals(initialPastorals);
+    setFormBaseline(JSON.stringify([initialForm, initialPastorals]));
     setShowModal(true);
   };
 
@@ -347,6 +413,10 @@ const FixedSchedulePage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    await salvar.run(() => saveSchedule());
+  };
+
+  const saveSchedule = async () => {
     if (!form.communityId) {
       notify.warning('Selecione a comunidade.');
       return;
@@ -460,7 +530,13 @@ const FixedSchedulePage: React.FC = () => {
 
   const handleUnlink = async (schedule: MassSchedule, pastoral: MassPastoral) => {
     const name = pastoral.communityPastoral.globalPastoral?.name || 'a pastoral';
-    if (!window.confirm(`Desvincular ${name} deste horário? Escalas já geradas não mudam.`)) return;
+    const confirmed = await confirmAction({
+      title: `Desvincular ${name} deste horário?`,
+      text: 'A pastoral deixa de entrar nas próximas escalas geradas deste horário. As escalas já geradas não mudam.',
+      confirmLabel: 'Desvincular',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await api.delete(`/mass-schedules/${schedule.id}/pastorals/${pastoral.communityPastoral.id}`);
       notify.success('Pastoral desvinculada.');
@@ -557,9 +633,9 @@ const FixedSchedulePage: React.FC = () => {
   return (
     <div className={`module-page${escalasBloqueadas ? ' fixed-sem-escalas' : ''}`}>
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="missa-proxima" /> Agenda Fixa</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="missa-proxima" /> Agenda fixa</h1>
         <div className="header-actions">
-          {canManage && <button className="btn-primary" onClick={openCreate}>+ Novo Horário Fixo</button>}
+          {canManage && <button className="btn-primary" onClick={openCreate}>+ Novo horário fixo</button>}
         </div>
       </div>
 
@@ -582,13 +658,17 @@ const FixedSchedulePage: React.FC = () => {
       </div>
 
       <div className="filters">
-        <SearchSelect
-          options={communities.map((c) => ({ value: c.id, label: c.name, sublabel: c.parish?.name }))}
+        <CommunitySearchSelect
+          ariaLabel="Filtrar por comunidade"
           value={communityFilter}
-          onChange={setCommunityFilter}
+          onChange={(id, community) => {
+            setCommunityFilter(id);
+            setFilterInfo(community ? { name: community.name, parishId: community.parish?.id ?? '' } : null);
+          }}
           placeholder="Todas as comunidades"
           allOption
-          searchPlaceholder="Buscar comunidade..."
+          searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+          selectedLabel={filterCommunityName || undefined}
         />
       </div>
 
@@ -608,8 +688,27 @@ const FixedSchedulePage: React.FC = () => {
           </div>
         ))}
 
-      {Object.keys(grouped).length === 0 ? (
-        <div className="empty-state">Nenhum horário fixo cadastrado ainda.</div>
+      {loadError && schedules.length === 0 ? (
+        <ErrorState message={loadError} onRetry={() => void fetchData()} />
+      ) : needsCommunity ? (
+        <EmptyState
+          title="Escolha uma comunidade no filtro para ver os horários fixos"
+          description="Sem filtro, a lista seria a do país inteiro."
+        />
+      ) : Object.keys(grouped).length === 0 ? (
+        user?.role === 'PARISH_ADMIN' && communityTotal === 0 && !communityFilter ? (
+          <EmptyState
+            title="A paróquia ainda não tem comunidade cadastrada"
+            description="Cadastre a primeira comunidade (a igreja matriz) para lançar os horários de Missa e Confissão."
+            action={{ label: 'Cadastrar comunidade', onClick: () => navigate('/admin/communities') }}
+          />
+        ) : (
+          <EmptyState
+            title="Nenhum horário fixo cadastrado ainda"
+            description={canManage ? 'Cadastre os horários de Missa, Confissão e as demais celebrações da comunidade.' : undefined}
+            action={canManage ? { label: '+ Novo horário fixo', onClick: openCreate } : undefined}
+          />
+        )
       ) : (
         Object.entries(grouped).map(([communityName, list]) => (
           <div key={communityName} className="detail-section">
@@ -635,7 +734,7 @@ const FixedSchedulePage: React.FC = () => {
                         <td>
                           <span className={`status-badge ${meta.color}`}>{meta.icon} {meta.label}</span>
                         </td>
-                        <td>
+                        <td data-label="Dia">
                           {schedule.isSpecial && schedule.specialDate
                             ? `Especial · ${formatCivilDate(schedule.specialDate)}`
                             : descreverRecorrencia(schedule)}
@@ -671,7 +770,7 @@ const FixedSchedulePage: React.FC = () => {
                             );
                           })()}
                         </td>
-                        <td>
+                        <td data-label="Horário">
                           <strong style={{ whiteSpace: 'nowrap' }}>{timeRange(schedule.time, schedule.endTime)}</strong>
                           {isLiveNow(schedule) && (
                             <span
@@ -687,9 +786,9 @@ const FixedSchedulePage: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="col-escala">
+                        <td className="col-escala" data-label="Pastorais">
                           {pastorals.length === 0 ? (
-                            <span style={{ color: '#999' }}>—</span>
+                            <span style={{ color: 'var(--parish-text-muted)' }}>—</span>
                           ) : (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                               {pastorals.map((p) => {
@@ -703,7 +802,7 @@ const FixedSchedulePage: React.FC = () => {
                                     title={
                                       p.communityPastoral.communityId &&
                                       p.communityPastoral.communityId !== schedule.community.id
-                                        ? `Ministério de ${p.communityPastoral.community?.name ?? 'outra comunidade'}`
+                                        ? `Pastoral de ${p.communityPastoral.community?.name ?? 'outra comunidade'}`
                                         : undefined
                                     }
                                   >
@@ -738,11 +837,11 @@ const FixedSchedulePage: React.FC = () => {
                             </div>
                           )}
                         </td>
-                        <td className="col-escala">
+                        <td className="col-escala" data-label="Pendências">
                           {(() => {
                             const pendingDates = pendingByMass[schedule.id] ?? [];
                             if (pastorals.length === 0) {
-                              return <span style={{ color: '#999' }}>—</span>;
+                              return <span style={{ color: 'var(--parish-text-muted)' }}>—</span>;
                             }
                             if (pendingDates.length === 0) {
                               return <span className="status-badge green">✓ Em dia (30d)</span>;
@@ -819,24 +918,30 @@ const FixedSchedulePage: React.FC = () => {
       )}
 
       {showModal && (
-        <div className="module-modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>{editing ? 'Editar horário fixo' : 'Novo horário fixo'}</h2>
+        <div className="module-modal-overlay" {...formDialog.overlayProps}>
+          <div className="module-modal" {...formDialog.dialogProps}>
+            <ModalCloseButton onClick={closeModal} />
+            <h2 {...formDialog.titleProps}>{editing ? 'Editar horário fixo' : 'Novo horário fixo'}</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label>Comunidade *</label>
-                <SearchSelect
-                  options={communities.map((c) => ({ value: c.id, label: c.name, sublabel: c.parish?.name }))}
+                <label htmlFor="horario-comunidade">Comunidade *</label>
+                <CommunitySearchSelect
+                  id="horario-comunidade"
                   value={form.communityId}
-                  onChange={(communityId) => setForm({ ...form, communityId })}
+                  onChange={(communityId, community) => {
+                    setForm({ ...form, communityId });
+                    setFormParishId(community?.parish?.id ?? '');
+                    setFormCommunityName(community?.name ?? '');
+                  }}
                   placeholder="Selecione a comunidade"
-                  searchPlaceholder="Buscar comunidade..."
+                  searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                  selectedLabel={formCommunityName || undefined}
                 />
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Tipo *</label>
-                  <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as MassSchedule['type'] })}>
+                  <label htmlFor="fixed-type">Tipo *</label>
+                  <select id="fixed-type" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as MassSchedule['type'] })}>
                     {Object.entries(TYPE_META).map(([value, meta]) => (
                       <option key={value} value={value}>{meta.icon} {meta.label}</option>
                     ))}
@@ -857,7 +962,7 @@ const FixedSchedulePage: React.FC = () => {
 
               <div className="form-group">
                 <label htmlFor="fixed-end-time">
-                  Termina às <span style={{ fontWeight: 400, color: '#8a97a6' }}>(opcional)</span>
+                  Termina às <span style={{ fontWeight: 400, color: 'var(--parish-text-muted)' }}>(opcional)</span>
                 </label>
                 <TimeInput
                   id="fixed-end-time"
@@ -907,14 +1012,15 @@ const FixedSchedulePage: React.FC = () => {
 
               {form.isSpecial ? (
                 <div className="form-group">
-                  <label>Data especial *</label>
-                  <DateInput required value={form.specialDate} onChange={(value) => setForm({ ...form, specialDate: value })} />
+                  <label htmlFor="fixed-special-date">Data especial *</label>
+                  <DateInput id="fixed-special-date" required value={form.specialDate} onChange={(value) => setForm({ ...form, specialDate: value })} />
                 </div>
               ) : (
                 <>
                   <div className="form-group">
-                    <label>Com que frequência *</label>
+                    <label htmlFor="fixed-recurrence">Com que frequência *</label>
                     <select
+                      id="fixed-recurrence"
                       value={form.recurrence}
                       onChange={(e) => setForm({ ...form, recurrence: e.target.value as MassRecurrence })}
                     >
@@ -926,8 +1032,9 @@ const FixedSchedulePage: React.FC = () => {
 
                   {form.recurrence === 'MONTHLY_DAY' ? (
                     <div className="form-group">
-                      <label>Dia do mês *</label>
+                      <label htmlFor="fixed-day-of-month">Dia do mês *</label>
                       <input
+                        id="fixed-day-of-month"
                         type="number"
                         min={1}
                         max={31}
@@ -941,16 +1048,16 @@ const FixedSchedulePage: React.FC = () => {
                   ) : (
                     <>
                       <div className="form-group">
-                        <label>Dia da semana *</label>
-                        <select value={form.dayOfWeek} onChange={(e) => setForm({ ...form, dayOfWeek: Number(e.target.value) })}>
+                        <label htmlFor="fixed-weekday">Dia da semana *</label>
+                        <select id="fixed-weekday" value={form.dayOfWeek} onChange={(e) => setForm({ ...form, dayOfWeek: Number(e.target.value) })}>
                           {WEEKDAYS.map((day, i) => <option key={day} value={i}>{day}</option>)}
                         </select>
                       </div>
 
                       {form.recurrence === 'MONTHLY_NTH' && (
                         <div className="form-group">
-                          <label>Quais ocorrências do mês *</label>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                          <label id="fixed-weeks-label">Quais ocorrências do mês *</label>
+                          <div role="group" aria-labelledby="fixed-weeks-label" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                             {SEMANAS_DO_MES.map(({ valor, rotulo }) => {
                               const marcada = form.weeksOfMonth.includes(valor);
                               return (
@@ -1005,24 +1112,24 @@ const FixedSchedulePage: React.FC = () => {
               )}
 
               <div className="form-group">
-                <label>Observação</label>
-                <input type="text" placeholder="Ex.: Missa com bênção das crianças" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+                <label htmlFor="fixed-notes">Observação</label>
+                <input id="fixed-notes" type="text" placeholder="Ex.: Missa com bênção das crianças" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
               </div>
 
               {/* Pastorais vinculadas */}
               <div className="form-group col-escala">
-                <label>
+                <label id="fixed-pastorals-label">
                   Pastorais que servem neste horário
                   {selectedPastorals.length > 0 && (
                     <span style={{ color: '#075AA9', fontWeight: 700 }}> · {selectedPastorals.length} selecionada{selectedPastorals.length > 1 ? 's' : ''}</span>
                   )}
                 </label>
                 {!form.communityId ? (
-                  <p style={{ color: '#888', fontSize: '0.85rem', margin: 0 }}>Selecione a comunidade para listar as pastorais.</p>
+                  <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.85rem', margin: 0 }}>Selecione a comunidade para listar as pastorais.</p>
                 ) : communityPastorals.length === 0 ? (
-                  <p style={{ color: '#888', fontSize: '0.85rem', margin: 0 }}>Nenhuma pastoral cadastrada nesta comunidade.</p>
+                  <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.85rem', margin: 0 }}>Nenhuma pastoral cadastrada nesta comunidade.</p>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto', padding: 2 }}>
+                  <div role="group" aria-labelledby="fixed-pastorals-label" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto', padding: 2 }}>
                     {communityPastorals.map((p) => {
                       const sel = selectedPastorals.find((s) => s.communityPastoralId === p.id);
                       return (
@@ -1041,6 +1148,7 @@ const FixedSchedulePage: React.FC = () => {
                         >
                           <button
                             type="button"
+                            aria-pressed={!!sel}
                             onClick={() => togglePastoral(p)}
                             style={{
                               display: 'flex',
@@ -1105,14 +1213,14 @@ const FixedSchedulePage: React.FC = () => {
                     })}
                   </div>
                 )}
-                <p style={{ color: '#888', fontSize: '0.78rem', margin: '6px 2px 0' }}>
+                <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.78rem', margin: '6px 2px 0' }}>
                   As pastorais marcadas são copiadas para a escala ao clicar em “Gerar escala”. “Vagas” = quantidade sugerida de pessoas.
                 </p>
               </div>
 
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setShowModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">{editing ? 'Salvar' : 'Criar'}</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={closeModal}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={salvar.busy}>{editing ? 'Salvar' : 'Criar'}</SubmitButton>
               </div>
             </form>
           </div>
@@ -1121,9 +1229,10 @@ const FixedSchedulePage: React.FC = () => {
 
       {/* Modal de vincular a própria pastoral (coordenador de pastoral) */}
       {linkTarget && (
-        <div className="module-modal-overlay" onClick={() => setLinkTarget(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
-            <h2>Vincular minha pastoral</h2>
+        <div className="module-modal-overlay" {...linkDialog.overlayProps}>
+          <div className="module-modal" {...linkDialog.dialogProps} style={{ maxWidth: 460 }}>
+            <ModalCloseButton onClick={() => setLinkTarget(null)} />
+            <h2 {...linkDialog.titleProps}>Vincular minha pastoral</h2>
             <p style={{ color: '#555', marginBottom: 12 }}>
               {TYPE_META[linkTarget.type].label} ·{' '}
               {linkTarget.isSpecial && linkTarget.specialDate
@@ -1132,8 +1241,8 @@ const FixedSchedulePage: React.FC = () => {
               às <strong>{timeRange(linkTarget.time, linkTarget.endTime)}</strong> · {linkTarget.community.name}
             </p>
             <div className="form-group">
-              <label>Pastoral *</label>
-              <select value={linkPastoralId} onChange={(e) => setLinkPastoralId(e.target.value)}>
+              <label htmlFor="link-pastoral">Pastoral *</label>
+              <select id="link-pastoral" value={linkPastoralId} onChange={(e) => setLinkPastoralId(e.target.value)}>
                 {myPastorals
                   .filter((p) => !(linkTarget.pastorals ?? []).some((lp) => lp.communityPastoral.id === p.id))
                   .map((p) => (
@@ -1147,15 +1256,15 @@ const FixedSchedulePage: React.FC = () => {
               </select>
             </div>
             <div className="form-group">
-              <label>Vagas sugeridas (0 = sem número fixo)</label>
-              <input type="number" min={0} value={linkRequired} onChange={(e) => setLinkRequired(e.target.value)} />
+              <label htmlFor="link-required">Vagas sugeridas (0 = sem número fixo)</label>
+              <input id="link-required" type="number" min={0} value={linkRequired} onChange={(e) => setLinkRequired(e.target.value)} />
             </div>
             <p style={{ fontSize: '0.85rem', color: '#666' }}>
               A pastoral vinculada é copiada para as escalas geradas deste horário. Você vincula e
               desvincula apenas as pastorais que <strong>coordena</strong> — as demais seguem com a
               coordenação da comunidade.
             </p>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button type="button" className="btn-cancel" onClick={() => setLinkTarget(null)}>Cancelar</button>
               <button type="button" className="btn-submit" disabled={linking || !linkPastoralId} onClick={() => void handleLink()}>
                 {linking ? 'Vinculando…' : 'Vincular'}
@@ -1189,22 +1298,23 @@ const FixedSchedulePage: React.FC = () => {
 
       {/* Modal de gerar escala */}
       {genTarget && (
-        <div className="module-modal-overlay" onClick={() => setGenTarget(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
-            <h2>Gerar escala</h2>
+        <div className="module-modal-overlay" {...genDialog.overlayProps}>
+          <div className="module-modal" {...genDialog.dialogProps} style={{ maxWidth: 460 }}>
+            <ModalCloseButton onClick={() => setGenTarget(null)} />
+            <h2 {...genDialog.titleProps}>Gerar escala</h2>
             <p style={{ color: '#555', marginBottom: 12 }}>
               {TYPE_META[genTarget.type].label} das <strong>{genTarget.time}</strong> ·{' '}
               {genTarget.community.name}
             </p>
             <div className="form-group">
-              <label>Data da celebração *</label>
-              <DateInput value={genDate} onChange={(value) => setGenDate(value)} />
+              <label htmlFor="gen-date">Data da celebração *</label>
+              <DateInput id="gen-date" value={genDate} onChange={(value) => setGenDate(value)} />
             </div>
             <p style={{ fontSize: '0.85rem', color: '#666' }}>
               As pastorais vinculadas ({(genTarget.pastorals ?? []).length}) serão copiadas para a escala.
               As atribuições de membros são feitas na página <strong>Escalas</strong>.
             </p>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button type="button" className="btn-cancel" onClick={() => setGenTarget(null)}>Cancelar</button>
               <button type="button" className="btn-submit" disabled={generating || !genDate} onClick={handleGenerate}>
                 {generating ? 'Gerando...' : 'Gerar escala'}

@@ -28,7 +28,7 @@
 }
 
 .module-page .btn-primary {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 0.75rem 1.5rem;
@@ -39,12 +39,12 @@
 }
 
 .module-page .btn-primary:hover {
-  background: #075AA9;
+  background: var(--parish-btn-primary-hover);
 }
 
 .module-page .btn-secondary {
-  background: #6c757d;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
@@ -53,7 +53,7 @@
 }
 
 .module-page .btn-secondary:hover {
-  background: #545b62;
+  background: var(--parish-btn-secondary-hover);
 }
 
 .module-page .btn-small {
@@ -71,8 +71,12 @@
 }
 
 .module-page .btn-small.success {
-  background: #28a745;
+  background: var(--parish-btn-success-bg);
   color: white;
+}
+
+.module-page .btn-small.success:hover {
+  background: var(--parish-btn-success-hover);
 }
 
 .module-page .btn-small.danger {
@@ -86,7 +90,8 @@
 }
 
 .module-page .btn-small:disabled {
-  opacity: 0.5;
+  background: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
   cursor: not-allowed;
 }
 
@@ -111,8 +116,8 @@
 }
 
 .module-tabs .tab-btn.active {
-  color: #007bff;
-  border-bottom-color: #007bff;
+  color: var(--parish-primary-strong);
+  border-bottom-color: var(--parish-primary-strong);
   font-weight: 600;
 }
 
@@ -135,6 +140,22 @@
   background: white;
 }
 
+/* Filtro é filtro, não campo de formulário: largura própria, sem esticar
+   (o '.filter-select { flex: 1 }' de outras folhas vaza no bundle) */
+.module-page .filters .filter-select,
+.module-page .filters .filter-input {
+  flex: 0 1 260px;
+}
+
+/* Data/mês no filtro: o campo encolhe para o ícone do calendário ficar ao
+   lado dele (com os 200 px acima, o ícone caía para a linha de baixo) */
+.module-page .filters .date-br > .filter-input {
+  min-width: 0;
+  /* base 0, não auto: com 'width: 100%' no campo, a base auto ocupava a
+     linha toda e o ícone quebrava para baixo (o .date-br tem flex-wrap) */
+  flex: 1 1 0;
+}
+
 /* Cards de resumo (financeiro etc.) */
 .summary-cards {
   display: grid;
@@ -151,7 +172,7 @@
 }
 
 .summary-card .label {
-  color: #777;
+  color: var(--parish-text-muted);
   font-size: 0.85rem;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -217,13 +238,14 @@
 .module-page .empty-state {
   padding: 2.5rem;
   text-align: center;
-  color: #888;
+  color: var(--parish-text-muted);
 }
 
 /* Cards genéricos */
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  /* min(100%, …): no celular de 360 px a coluna mínima não passa da tela */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: 1.25rem;
 }
 
@@ -265,6 +287,8 @@
   border-radius: 12px;
   font-size: 0.78rem;
   font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
   background: #e9ecef;
   color: #555;
   white-space: nowrap;
@@ -293,6 +317,44 @@
 .status-badge.gray {
   background: #e2e3e5;
   color: #41464b;
+}
+
+/* Selo com texto longo (ex.: alcance da mensagem com o nome da comunidade): quebra linha */
+.module-page .status-badge.status-badge--wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Linha ou cartão cujo detalhe está aberto */
+.module-page .data-table tr.is-selected td {
+  background: var(--parish-primary-soft);
+}
+
+.module-page .module-card.is-selected {
+  box-shadow: 0 0 0 2px var(--parish-focus-ring), 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+/* Título do painel recebe o foco ao abrir: sem contorno no clique, com contorno no teclado */
+.module-page .detail-panel [tabindex='-1']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Recado curto abaixo do cabeçalho (ex.: quem pode cadastrar) */
+.module-page .module-hint {
+  margin: -0.5rem 0 1rem;
+  color: var(--parish-text-muted);
+  font-size: 0.92rem;
+}
+
+/* Aviso de ação definitiva dentro do modal */
+.module-modal .module-warning-note {
+  background: #fff8e6;
+  border: 1px solid #ffe1a1;
+  border-radius: 8px;
+  padding: 0.6rem 0.85rem;
+  color: #7a5b00;
+  font-size: 0.88rem;
+  margin: 0 0 1rem;
 }
 
 /* Painel de detalhe (mestre-detalhe) */
@@ -416,16 +478,20 @@
 }
 
 .module-modal .btn-cancel {
-  background: #e9ecef;
-  color: #333;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 0.65rem 1.25rem;
   border-radius: 8px;
   cursor: pointer;
 }
 
+.module-modal .btn-cancel:hover {
+  background: var(--parish-btn-secondary-hover);
+}
+
 .module-modal .btn-submit {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 0.65rem 1.25rem;
@@ -433,8 +499,11 @@
   cursor: pointer;
 }
 
+.module-modal .btn-submit:hover {
+  background: var(--parish-btn-primary-hover);
+}
+
 .module-modal .btn-submit:disabled {
-  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -510,6 +579,11 @@
   border-color: #86b7fe;
 }
 
+.saint-picker-search:focus-visible {
+  outline: 2px solid var(--parish-focus-ring);
+  outline-offset: -2px;
+}
+
 .saint-picker-list {
   border: 1px solid #ddd;
   border-top: none;
@@ -560,7 +634,7 @@
 
 .saint-picker-item .picker-meta {
   font-size: 0.78rem;
-  color: #888;
+  color: var(--parish-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -575,7 +649,7 @@
 .saint-picker-empty {
   padding: 1.25rem;
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   font-size: 0.9rem;
 }
 
@@ -767,7 +841,7 @@
 }
 
 .entity-field-label {
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.78rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -785,6 +859,8 @@
 
 .entity-card-footer {
   display: flex;
+  /* Até 5 ações (Usuários): sem quebra, as últimas eram cortadas pelo cartão */
+  flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.85rem 1.25rem;
   border-top: 1px solid #f0f2f5;
@@ -837,7 +913,9 @@
 }
 
 .entity-btn:disabled {
-  opacity: 0.45;
+  background: var(--parish-btn-disabled-bg);
+  border-color: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
   cursor: not-allowed;
 }
 
@@ -852,7 +930,7 @@
 
 .entity-table table th {
   background: #fafbfc;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -945,18 +1023,60 @@
   color: #444;
 }
 
+/* Visitadores: busca + lista de caixas de seleção (substitui o select múltiplo) */
+.module-modal .visitor-picker {
+  border: 0;
+  padding: 0;
+  margin-inline: 0;
+  min-width: 0;
+}
+
+.module-modal .visitor-picker legend {
+  padding: 0;
+  margin-bottom: 0.4rem;
+  font-weight: 600;
+}
+
+.module-modal .visitor-picker-list {
+  margin-top: 0.5rem;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+
+.module-modal .visitor-picker-list label {
+  min-height: var(--parish-touch-target);
+  font-weight: 400;
+}
+
+.module-modal .visitor-picker-list input {
+  padding: 0;
+}
+
 /* Kanban simplificado de processos */
+/* 170 px: as 6 etapas cabem numa linha em 1440 px (com 230 px quebrava em 4 + 2) */
 .kanban {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 1rem;
   align-items: start;
 }
 
+/* Fundo e borda próprios: o cinza antigo era o mesmo do fundo do painel */
 .kanban-column {
-  background: #f4f6f8;
+  background: #eef1f5;
+  border: 1px solid #e2e7ee;
   border-radius: 12px;
   padding: 0.85rem;
+}
+
+.kanban-column .kanban-empty {
+  margin: 0;
+  color: var(--parish-text-muted);
+  font-size: 0.85rem;
+  text-align: center;
 }
 
 .kanban-column h4 {
@@ -991,6 +1111,30 @@
   margin-top: 0.5rem;
 }
 
+/* Ação destrutiva discreta no cartão (contorno vermelho, não fundo sólido) */
+.module-page .kanban-card .btn-small.danger-ghost {
+  background: #fff;
+  color: var(--parish-btn-danger-bg);
+  border: 1px solid #f0c4c6;
+}
+
+.module-page .kanban-card .btn-small.danger-ghost:hover {
+  background: #fdeaea;
+  border-color: var(--parish-btn-danger-bg);
+}
+
+/* Cartão estreito (6 etapas numa linha): "Docs" e "Editar" lado a lado e o
+   cancelar sozinho na última linha */
+.module-page .kanban-card .kanban-actions .btn-small {
+  padding-left: 0.55rem;
+  padding-right: 0.55rem;
+}
+
+.module-page .kanban-card .kanban-actions .btn-small.danger-ghost {
+  flex: 1 1 100%;
+  white-space: nowrap;
+}
+
 /* Campanhas (Financeiro): barra de progresso da meta */
 .campaign-progress {
   height: 8px;
@@ -1011,4 +1155,65 @@
 
 .campaign-progress.over > span {
   background: #0d6efd;
+}
+
+/* Celular: margem da página, cabeçalho à esquerda e pista de rolagem lateral
+   nas tabelas (vale para todas as telas de módulo) */
+@media (max-width: 768px) {
+  .module-page {
+    padding: var(--parish-page-padding-mobile);
+  }
+
+  .module-page .page-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .module-page .page-header h1 {
+    font-size: var(--parish-page-title-size-mobile);
+  }
+
+  .module-page .table-container {
+    background: var(--parish-scroll-hint-bg);
+  }
+
+  /* Área de toque dos botões pequenos (Detalhes, Arquivar, «, », Esquecer...) */
+  .module-page .btn-small {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--parish-touch-target);
+    padding: 0.55rem 0.95rem;
+    font-size: 0.92rem;
+  }
+}
+
+/* Celular estreito: formulários dos modais em uma coluna e filtros na largura toda */
+@media (max-width: 600px) {
+  .module-modal {
+    padding: 1.25rem;
+  }
+
+  .module-modal .form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .module-page .search-input,
+  .module-page .filter-select,
+  .module-page .filter-input,
+  .module-page .search-select,
+  .module-modal .search-select {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .module-page .filters .filter-select,
+  .module-page .filters .filter-input {
+    flex: 1 1 100%;
+  }
+
+  /* Processos sacramentais: uma etapa por linha, cartão na largura toda */
+  .module-page .kanban {
+    grid-template-columns: 1fr;
+  }
 }

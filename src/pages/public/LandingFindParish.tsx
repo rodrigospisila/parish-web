@@ -18,6 +18,8 @@ interface GeoHit {
   latitude: number;
   longitude: number;
   label: string;
+  /** place_rank do geocodificador: maior = lugar mais específico (cidade > centro do município). */
+  rank?: number | null;
 }
 
 interface NearbyCommunity {
@@ -26,6 +28,8 @@ interface NearbyCommunity {
   city: string;
   state: string;
   distanceKm: number | null;
+  /** Pino no centro da cidade/povoado: a distância não diz onde a igreja fica. */
+  approximate?: boolean;
   parish: { id: string; name: string } | null;
 }
 
@@ -35,10 +39,18 @@ interface ParishGroup {
   city: string;
   state: string;
   distanceKm: number | null;
+  /** Todas as igrejas da paróquia têm pino aproximado. */
+  approximate: boolean;
   communities: string[];
 }
 
 const RAIO_KM = 12;
+/** Teto do servidor para o mapa público: com os pinos aproximados, cidade grande passa de 150 igrejas. */
+const LIMITE_IGREJAS = 500;
+/** A partir de quantas paróquias aparece o filtro pelo nome. */
+const FILTRO_A_PARTIR_DE = 8;
+
+const semAcento = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** Junta as igrejas por paróquia, da mais perto à mais longe. */
 function agrupar(rows: NearbyCommunity[]): ParishGroup[] {
@@ -48,6 +60,7 @@ function agrupar(rows: NearbyCommunity[]): ParishGroup[] {
     const g = map.get(c.parish.id);
     if (g) {
       g.communities.push(c.name);
+      if (!c.approximate) g.approximate = false;
       if (c.distanceKm !== null && (g.distanceKm === null || c.distanceKm < g.distanceKm)) g.distanceKm = c.distanceKm;
     } else {
       map.set(c.parish.id, {
@@ -56,11 +69,23 @@ function agrupar(rows: NearbyCommunity[]): ParishGroup[] {
         city: c.city,
         state: c.state,
         distanceKm: c.distanceKm,
+        approximate: c.approximate === true,
         communities: [c.name],
       });
     }
   }
-  return [...map.values()].sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999)).slice(0, 12);
+  return [...map.values()].sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
+}
+
+/** Lugares com o mesmo rótulo (ex.: município e cidade): fica o mais específico (maior rank). */
+function juntarLugaresIguais(hits: GeoHit[]): GeoHit[] {
+  const porRotulo = new Map<string, GeoHit>();
+  for (const h of hits) {
+    const chave = semAcento(h.label.trim());
+    const atual = porRotulo.get(chave);
+    if (!atual || (h.rank ?? -1) > (atual.rank ?? -1)) porRotulo.set(chave, h);
+  }
+  return hits.filter((h) => porRotulo.get(semAcento(h.label.trim())) === h);
 }
 
 const km = (v: number | null) => (v === null ? '' : v < 1 ? 'menos de 1 km' : `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} km`);
@@ -75,6 +100,8 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
   const [lugares, setLugares] = useState<GeoHit[] | null>(null);
   const [lugar, setLugar] = useState<GeoHit | null>(null);
   const [paroquias, setParoquias] = useState<ParishGroup[] | null>(null);
+  const [truncado, setTruncado] = useState(false);
+  const [filtro, setFiltro] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
 
@@ -88,15 +115,19 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
     setLugares(null);
     setCarregando(true);
     setErro('');
+    setFiltro('');
     try {
+      // approx=1: a lista é por paróquia, então igreja com pino no centro da cidade também conta
       const { data } = await api.get('/public/map/nearby', {
-        params: { lat: hit.latitude, lng: hit.longitude, radiusKm: RAIO_KM, days: 1, limit: 150 },
+        params: { lat: hit.latitude, lng: hit.longitude, radiusKm: RAIO_KM, days: 1, limit: LIMITE_IGREJAS, approx: 1 },
         timeout: 15_000,
       });
       const rows: NearbyCommunity[] = Array.isArray(data?.communities) ? data.communities : [];
       setParoquias(agrupar(rows));
+      setTruncado(data?.truncated === true);
     } catch (e) {
       setParoquias(null);
+      setTruncado(false);
       setErro(erroDeRede(e));
     } finally {
       setCarregando(false);
@@ -113,12 +144,15 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
     setErro('');
     setCarregando(true);
     setParoquias(null);
+    setTruncado(false);
     setLugar(null);
     try {
       const { data } = await api.get('/public/map/geocode', { params: { q: texto }, timeout: 15_000 });
-      const hits: GeoHit[] = (Array.isArray(data) ? data : [])
-        .filter((h: any) => h && Number.isFinite(h.latitude) && Number.isFinite(h.longitude))
-        .slice(0, 5);
+      const hits: GeoHit[] = juntarLugaresIguais(
+        (Array.isArray(data) ? data : []).filter(
+          (h: any) => h && Number.isFinite(h.latitude) && Number.isFinite(h.longitude) && typeof h.label === 'string',
+        ),
+      ).slice(0, 5);
       if (hits.length === 0) {
         setLugares([]);
         setCarregando(false);
@@ -136,6 +170,13 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
       setCarregando(false);
     }
   };
+
+  const termo = semAcento(filtro.trim());
+  const paroquiasVisiveis = paroquias
+    ? termo
+      ? paroquias.filter((p) => semAcento(p.name).includes(termo))
+      : paroquias
+    : [];
 
   return (
     <div className="lp-find">
@@ -185,19 +226,44 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
           <>
             <p className="lp-muted">
               {paroquias.length
-                ? `Paróquias com igrejas a até ${RAIO_KM} km de ${lugar.label.split(',')[0]}:`
+                ? `${paroquias.length} ${paroquias.length === 1 ? 'paróquia' : 'paróquias'} com igrejas a até ${RAIO_KM} km de ${lugar.label.split(',')[0]}:`
                 : `Nenhuma igreja cadastrada a até ${RAIO_KM} km deste ponto. Peça uma demonstração que nós incluímos a sua paróquia.`}
             </p>
-            {paroquias.length > 0 && (
-              <ul className="lp-find-lista">
-                {paroquias.map((p) => (
+            {truncado && (
+              <p className="lp-muted">Há mais igrejas nesta região. Se não achar a sua paróquia, busque pelo bairro.</p>
+            )}
+            {paroquias.length > FILTRO_A_PARTIR_DE && (
+              <div className="lp-find-filtro">
+                <label htmlFor="lp-find-filtro">Filtrar pelo nome da paróquia</label>
+                <input
+                  id="lp-find-filtro"
+                  type="search"
+                  value={filtro}
+                  onChange={(e) => setFiltro(e.target.value)}
+                  placeholder="Ex.: Santa Rita"
+                  maxLength={80}
+                  autoComplete="off"
+                />
+              </div>
+            )}
+            {paroquiasVisiveis.length === 0 && paroquias.length > 0 && (
+              <p className="lp-muted">
+                Nenhuma paróquia com esse nome nesta região.{' '}
+                <button type="button" className="lp-find-limpar" onClick={() => setFiltro('')}>
+                  Limpar o filtro
+                </button>
+              </p>
+            )}
+            {paroquiasVisiveis.length > 0 && (
+              <ul className={`lp-find-lista${paroquiasVisiveis.length > FILTRO_A_PARTIR_DE ? ' lp-find-lista--longa' : ''}`}>
+                {paroquiasVisiveis.map((p) => (
                   <li key={p.id} className="lp-find-item">
                     <div>
                       <strong>{p.name}</strong>
                       <span className="lp-find-sub">
                         {p.city}/{p.state}
-                        {p.distanceKm !== null ? ` · ${km(p.distanceKm)}` : ''} · {p.communities.length}{' '}
-                        {p.communities.length === 1 ? 'igreja' : 'igrejas'}
+                        {p.approximate ? ' · localização aproximada' : p.distanceKm !== null ? ` · ${km(p.distanceKm)}` : ''} ·{' '}
+                        {p.communities.length} {p.communities.length === 1 ? 'igreja' : 'igrejas'}
                       </span>
                     </div>
                     <div className="lp-find-acoes">
@@ -229,8 +295,9 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
       </div>
 
       <p className="lp-muted lp-find-rodape">
-        É fiel e quer ver os horários de missa? Eles estão no app Parish
-        {appLinks?.iosUrl || appLinks?.androidUrl ? ': ' : '.'}
+        {appLinks?.iosUrl || appLinks?.androidUrl
+          ? 'É fiel e quer ver os horários de missa? Eles estão no app Parish: '
+          : 'É fiel? O app Parish com os horários de missa está chegando às lojas.'}
         {appLinks?.iosUrl && (
           <a href={appLinks.iosUrl} target="_blank" rel="noopener noreferrer">
             iPhone

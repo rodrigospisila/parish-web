@@ -51,6 +51,8 @@ export interface Gift {
   receiptSentAt: string | null;
   createdAt: string;
   note: string | null;
+  /** Paróquia que recebe a oferta (ausente na API antiga). */
+  parish?: { id: string; name: string; logoUrl: string | null } | null;
 }
 
 export interface CreateGiftPayload {
@@ -104,13 +106,14 @@ export function isNotFoundError(error: unknown): boolean {
 /** Mensagem amigável: `message` do backend (pt-BR), 429 e falha de rede. */
 export function publicErrorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
-    if (error.response?.status === 429) {
-      return 'Muitas tentativas em pouco tempo. Aguarde um instante e tente novamente.';
-    }
     const body: unknown = error.response?.data;
     const message = body && typeof body === 'object' ? (body as { message?: unknown }).message : undefined;
     if (Array.isArray(message)) return message.map(String).join('; ');
+    // Vale também para o 429: o texto do servidor diz se é para esperar um pouco ou tentar amanhã
     if (typeof message === 'string' && message.trim()) return message;
+    if (error.response?.status === 429) {
+      return 'Muitas tentativas em pouco tempo. Aguarde um instante e tente novamente.';
+    }
     if (!error.response) {
       return 'Não foi possível falar com o servidor. Verifique sua conexão e tente novamente.';
     }

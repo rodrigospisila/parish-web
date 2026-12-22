@@ -1,19 +1,21 @@
 import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
-import api, { adoptTokens, endServerSession, getErrorMessage, PROFILE_STALE_EVENT } from '../services/api';
+import api, { adoptTokens, endServerSession, getErrorMessage, PROFILE_STALE_EVENT, SESSION_ENDED_EVENT } from '../services/api';
 import { notify } from '../services/notification.service';
+import { phoneForApi } from '../utils/phone';
 
 /** Intervalo mínimo entre recargas do perfil ao voltar à aba (eng-acessos-26). */
 const PROFILE_FOCUS_REFRESH_MS = 5 * 60_000;
 /** Intervalo mínimo entre recargas pedidas por 403/ações que mudam papel. */
 const PROFILE_STALE_REFRESH_MS = 15_000;
 
-const ROLE_LABELS: Record<string, string> = {
-  SYSTEM_ADMIN: 'Administrador do Sistema',
-  DIOCESAN_ADMIN: 'Administração Diocesana',
-  PARISH_ADMIN: 'Administração Paroquial',
-  COMMUNITY_COORDINATOR: 'Coordenação de Comunidade',
-  PASTORAL_COORDINATOR: 'Coordenação de Pastoral',
+/** Nome do papel por extenso — o mesmo em toda tela que mostra o papel da conta. */
+export const ROLE_LABELS: Record<string, string> = {
+  SYSTEM_ADMIN: 'Administração do sistema',
+  DIOCESAN_ADMIN: 'Administração diocesana',
+  PARISH_ADMIN: 'Administração paroquial',
+  COMMUNITY_COORDINATOR: 'Coordenação de comunidade',
+  PASTORAL_COORDINATOR: 'Coordenação de pastoral',
   VOLUNTEER: 'Voluntário(a)',
   FAITHFUL: 'Fiel',
 };
@@ -131,8 +133,8 @@ interface LoginResponse {
 interface AuthContextType {
   user: User | null;
   token: string | null;
-  /** Etapa 1: e-mail + senha. Pode devolver um desafio 2FA em vez de sessão. */
-  login: (email: string, password: string) => Promise<LoginResult>;
+  /** Etapa 1: e-mail ou celular + senha. Pode devolver um desafio 2FA em vez de sessão. */
+  login: (identifier: string, password: string) => Promise<LoginResult>;
   /** Etapa 2: código do autenticador (ou de recuperação) para concluir o desafio. */
   loginWithTwoFactor: (challengeToken: string, code: string) => Promise<LoginResult>;
   /** Sai DESTE navegador (os outros aparelhos seguem logados) */
@@ -203,12 +205,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { requiresTwoFactor: false, newDevice: Boolean(data.newDevice) };
   };
 
-  const login = async (email: string, password: string): Promise<LoginResult> => {
+  const login = async (identifier: string, password: string): Promise<LoginResult> => {
+    const value = identifier.trim();
+    // Com "@" é e-mail; sem "@", celular (conta criada por convite só com o
+    // celular). Nunca os dois: o servidor recusa
+    const credentials = value.includes('@') ? { email: value } : { phone: phoneForApi(value) };
     try {
-      const response = await api.post<LoginResponse>('/auth/login', { email, password });
+      const response = await api.post<LoginResponse>('/auth/login', { ...credentials, password });
       return applyLoginResponse(response.data);
     } catch (error) {
-      throw toAuthError(error, 'Erro ao fazer login');
+      throw toAuthError(error, 'Não foi possível entrar');
     }
   };
 
@@ -316,7 +322,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!mapped.id) return;
         lastProfileRefresh.current = Date.now();
         const previous = userRef.current;
-        if (previous && previous.id !== mapped.id) return;
+        // Outra conta entrou neste navegador (outra aba): a tela não pode seguir
+        // com o nome e o menu de uma pessoa e a sessão de outra
+        if (previous && previous.id !== mapped.id) {
+          window.location.reload();
+          return;
+        }
         // Campos que o /users/me não traz ficam como estavam
         const next: User = previous ? { ...previous, ...mapped } : mapped;
         if (previous && JSON.stringify(previous) === JSON.stringify(next)) return;
@@ -333,6 +344,60 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       profileInFlight.current = null;
     });
     return profileInFlight.current;
+  }, []);
+
+  // Sessão recusada pelo servidor (o interceptor já limpou o armazenamento):
+  // fora do painel não há redirecionamento, então o estado em memória também
+  // precisa sair de "conectado"
+  useEffect(() => {
+    const onSessionEnded = () => {
+      setToken(null);
+      setUser(null);
+      delete axios.defaults.headers.common['Authorization'];
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, onSessionEnded);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, onSessionEnded);
+  }, []);
+
+  // Outra aba saiu ou entrou com outra conta (computador compartilhado): o
+  // evento `storage` só chega às OUTRAS abas. Saída: esta aba sai junto (no
+  // painel, o ProtectedRoute leva ao login). Conta diferente: recarrega, para
+  // nome, menu e sessão voltarem a ser da mesma pessoa
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      if (event.key !== null && event.key !== 'token' && event.key !== 'user') return;
+      const storedToken = localStorage.getItem('token');
+      if (!storedToken) {
+        setToken(null);
+        setUser(null);
+        delete axios.defaults.headers.common['Authorization'];
+        return;
+      }
+      let storedUser: User | null = null;
+      try {
+        storedUser = JSON.parse(localStorage.getItem('user') || 'null');
+      } catch {
+        storedUser = null;
+      }
+      if (!storedUser?.id) return;
+      const current = userRef.current;
+      if (current && current.id !== storedUser.id) {
+        window.location.reload();
+        return;
+      }
+      // Mesma pessoa (perfil relido ou sessão aberta em outra aba): acompanha.
+      // Renovação do token em outra aba não muda nada aqui (o interceptor já
+      // lê o token guardado a cada requisição)
+      if (!current || JSON.stringify(current) !== JSON.stringify(storedUser)) {
+        userRef.current = storedUser;
+        setUser(storedUser);
+      }
+      setToken((previous) => previous ?? storedToken);
+      axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   // Boot: o perfil guardado no login pode estar velho (promoção, nova pastoral)

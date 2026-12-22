@@ -15,21 +15,6 @@
   margin: 0;
 }
 
-.btn-primary {
-  background: #007bff;
-  color: white;
-  border: none;
-  padding: 0.75rem 1.5rem;
-  border-radius: 8px;
-  font-size: 1rem;
-  cursor: pointer;
-  transition: background 0.3s;
-}
-
-.btn-primary:hover {
-  background: #075AA9;
-}
-
 .filters {
   margin-bottom: 2rem;
 }
@@ -48,55 +33,6 @@
   gap: 1.5rem;
 }
 
-.community-card {
-  background: white;
-  border-radius: 12px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-  overflow: hidden;
-  transition: transform 0.3s, box-shadow 0.3s;
-}
-
-.community-card:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-}
-
-.card-header {
-  background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
-  padding: 1.5rem;
-  color: white;
-}
-
-.card-header h3 {
-  margin: 0 0 0.75rem 0;
-  font-size: 1.25rem;
-}
-
-.badges {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.parish-badge,
-.diocese-badge {
-  display: inline-block;
-  background: rgba(255, 255, 255, 0.3);
-  padding: 0.25rem 0.75rem;
-  border-radius: 12px;
-  font-size: 0.85rem;
-}
-
-.card-body {
-  padding: 1.5rem;
-}
-
-.card-body p {
-  margin: 0.5rem 0;
-  color: #555;
-  font-size: 0.95rem;
-}
-
 .card-actions {
   display: flex;
   gap: 0.5rem;
@@ -104,38 +40,9 @@
   border-top: 1px solid #eee;
 }
 
-.btn-edit,
-.btn-delete {
-  flex: 1;
-  padding: 0.5rem;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.9rem;
-  transition: opacity 0.3s;
-}
-
-.btn-edit {
-  background: #28a745;
-  color: white;
-}
-
-.btn-edit:hover {
-  opacity: 0.9;
-}
-
-.btn-delete {
-  background: #dc3545;
-  color: white;
-}
-
-.btn-delete:hover {
-  opacity: 0.9;
-}
-
 .no-results {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   font-size: 1.1rem;
   padding: 3rem;
 }
@@ -147,110 +54,75 @@
   color: #666;
 }
 
-/* Modal */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
+/* Modal: overlay, caixa, título, campos, rodapé e botões vêm do piso
+   (src/styles/base.css); aqui só o que é desta tela. */
 
-.modal-content {
-  background: white;
-  border-radius: 12px;
-  padding: 2rem;
-  width: 90%;
-  max-width: 600px;
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-.modal-content h2 {
-  margin-top: 0;
-  color: #2c3e50;
-}
-
-.form-group {
-  margin-bottom: 1.5rem;
-}
-
-.form-group label {
-  display: block;
-  margin-bottom: 0.5rem;
-  color: #555;
-  font-weight: 500;
-}
-
-.form-group input,
-.form-group select,
-.form-group textarea {
+/* Largura do piso presa à tela: o .modal-content solto de outras folhas
+   (90% / 500 px) vence o piso no bundle e apertava o formulário. */
+.communities-page .modal-overlay .modal-content {
   width: 100%;
-  padding: 0.75rem;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-  font-size: 1rem;
+  max-width: 600px;
 }
 
-.form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1rem;
+/* Botões de apoio do bloco do mapa (Localizar, Aplicar, Limpar) no tamanho do
+   texto; o flex: 1 do piso é para o rodapé Cancelar/Salvar. */
+.communities-page .modal-content .form-group .btn-cancel {
+  flex: 0 0 auto;
 }
 
-.modal-actions {
-  display: flex;
-  gap: 1rem;
-  margin-top: 2rem;
+/* Pino posto pelo endereço: aviso e confirmação "O pino está no lugar certo" */
+.communities-page .communities-pin-check {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--parish-warning-soft);
+  color: var(--parish-warning-ink);
+  font-size: 13px;
 }
 
-.btn-cancel,
-.btn-submit {
-  flex: 1;
-  padding: 0.75rem;
-  border: none;
-  border-radius: 6px;
-  font-size: 1rem;
+.communities-page .communities-pin-check p {
+  margin: 0 0 8px;
+}
+
+/* Cabeçalho ordenável da tabela: botão com a cara do texto do cabeçalho */
+.communities-page .communities-sort-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
   cursor: pointer;
-  transition: opacity 0.3s;
-}
-
-.btn-cancel {
-  background: #6c757d;
-  color: white;
-}
-
-.btn-cancel:hover {
-  opacity: 0.9;
-}
-
-.btn-submit {
-  background: #007bff;
-  color: white;
-}
-
-.btn-submit:hover {
-  opacity: 0.9;
 }
 
 @media (max-width: 768px) {
+  .communities-page {
+    padding: var(--parish-page-padding-mobile);
+  }
+
   .communities-grid {
     grid-template-columns: 1fr;
   }
 
-  .form-row {
+  .communities-page .form-row {
     grid-template-columns: 1fr;
   }
 
-  .page-header {
+  .communities-page .page-header {
     flex-direction: column;
     align-items: flex-start;
     gap: 1rem;
+  }
+
+  .communities-page .page-header h1 {
+    font-size: var(--parish-page-title-size-mobile);
+  }
+
+  /* Botão principal em largura total, com a altura do próprio texto */
+  .communities-page .page-header .btn-primary {
+    align-self: stretch;
   }
 }
 
@@ -267,7 +139,7 @@
   gap: 16px;
 }
 
-.filters {
+.communities-page .filters {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
@@ -302,7 +174,7 @@
   cursor: pointer;
   font-size: 0.9rem;
   font-weight: 500;
-  color: #6c757d;
+  color: var(--parish-text-muted);
   transition: all 0.2s ease;
 }
 
@@ -312,7 +184,7 @@
 }
 
 .view-toggle-btn.active {
-  background: #007bff;
+  background: var(--parish-primary-strong);
   color: white;
 }
 
@@ -344,11 +216,11 @@
 
 .selected-count {
   font-weight: 600;
-  color: #007bff;
+  color: var(--parish-primary-strong);
 }
 
 .btn-bulk-delete {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -360,11 +232,11 @@
 }
 
 .btn-bulk-delete:hover {
-  background: #c82333;
+  background: var(--parish-btn-danger-hover);
 }
 
 .btn-clear-selection {
-  background: #6c757d;
+  background: var(--parish-btn-muted-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -376,7 +248,7 @@
 }
 
 .btn-clear-selection:hover {
-  background: #5a6268;
+  background: var(--parish-btn-muted-hover);
 }
 
 .table-controls {
@@ -386,7 +258,7 @@
 }
 
 .btn-export {
-  background: #28a745;
+  background: var(--parish-btn-success-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -398,7 +270,7 @@
 }
 
 .btn-export:hover {
-  background: #218838;
+  background: var(--parish-btn-success-hover);
 }
 
 .items-per-page {
@@ -463,17 +335,6 @@
   max-width: 200px;
 }
 
-.parish-badge-small {
-  display: inline-block;
-  padding: 4px 10px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
-  color: white;
-  font-size: 0.75rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
 .actions-cell {
   white-space: nowrap;
 }
@@ -490,14 +351,6 @@
 
 .btn-action:hover {
   background: #e9ecef;
-}
-
-.btn-edit-small:hover {
-  background: #e3f2fd;
-}
-
-.btn-delete-small:hover {
-  background: #ffebee;
 }
 
 /* Paginação */
@@ -524,9 +377,9 @@
 }
 
 .pagination-btn:hover:not(:disabled) {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
-  border-color: #007bff;
+  border-color: var(--parish-btn-primary-bg);
 }
 
 .pagination-btn:disabled {
@@ -535,7 +388,7 @@
 }
 
 .pagination-info {
-  color: #6c757d;
+  color: var(--parish-text-muted);
   font-size: 0.9rem;
   margin: 0 12px;
 }
@@ -556,6 +409,11 @@
 @media (max-width: 1024px) {
   .table-container {
     overflow-x: auto;
+  }
+
+  /* Sombra na borda indica que a tabela continua para o lado */
+  .communities-page .table-container {
+    background: var(--parish-scroll-hint-bg);
   }
 
   .data-table {
@@ -583,7 +441,7 @@
     justify-content: center;
   }
 
-  .filters {
+  .communities-page .filters {
     flex-direction: column;
   }
 

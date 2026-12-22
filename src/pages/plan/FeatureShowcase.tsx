@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useModuleAccess } from '../../hooks/useModuleAccess';
-import { usePlanEntitlements } from '../../hooks/usePlanEntitlements';
+import { refreshPlanEntitlements, usePlanEntitlements } from '../../hooks/usePlanEntitlements';
 import { COORDINATION_ROLES, canOpen, coordinatesAnyPastoral } from '../../components/accessRules';
 import { PLAN_FEATURES_PATH } from '../../services/planErrors';
 import { FREE_PLAN_ITEMS, featureInfo } from './featureCatalog';
@@ -21,10 +21,15 @@ const FeatureShowcase: React.FC<{ feature: string; forceLocked?: boolean }> = ({
   const info = featureInfo(feature);
   const seesIndex = (COORDINATION_ROLES as readonly string[]).includes(user?.role ?? '') || coordinatesAnyPastoral(user);
 
-  if (!info) return <Navigate to={PLAN_FEATURES_PATH} replace />;
-
   // `forceLocked`: o backend acabou de recusar este recurso (guarda suave do PlanGate)
-  const locked = forceLocked || isLocked(info.key);
+  const locked = !!info && (forceLocked || isLocked(info.key));
+
+  // A vitrine não chama rota paga: confere de novo o plano (pago, teste ou ativação feitos em outro lugar)
+  useEffect(() => {
+    if (locked) refreshPlanEntitlements();
+  }, [locked, info?.key]);
+
+  if (!info) return <Navigate to={PLAN_FEATURES_PATH} replace />;
   // Bloqueio incerto (recurso de nível paróquia): sem selo; o botão abre a tela e o backend decide
   const uncertain = !locked && isSoftLocked(info.key);
   // Fora do modo "on" nada é bloqueado: o recurso está liberado neste período, mas é do plano completo

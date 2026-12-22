@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import TitleIcon from '../../components/TitleIcon';
 import axios from 'axios';
-import { notify, confirm } from '../../services/notification.service';
+import { notify } from '../../services/notification.service';
+import { getErrorMessage } from '../../services/api';
 import { initials } from '../../components/SaintAvatar';
+import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton, confirmAction, ErrorState } from '../../components/ui';
 import './PastoralsPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
@@ -23,6 +25,7 @@ interface GlobalPastoral {
 const GlobalPastoralsPage: React.FC = () => {
   const [pastorals, setPastorals] = useState<GlobalPastoral[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingPastoral, setEditingPastoral] = useState<GlobalPastoral | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -36,6 +39,19 @@ const GlobalPastoralsPage: React.FC = () => {
     status: 'ACTIVE',
     isCatechesis: false,
   });
+  // Formulário como foi aberto: com alteração, clicar fora não fecha e o Esc pergunta
+  const [formSnapshot, setFormSnapshot] = useState('');
+  const salvar = useSubmitLock();
+
+  const closeModal = () => {
+    setShowModal(false);
+    resetForm();
+  };
+  const dialog = useDialog({
+    open: showModal,
+    onClose: closeModal,
+    isDirty: showModal && JSON.stringify(formData) !== formSnapshot,
+  });
 
   useEffect(() => {
     fetchPastorals();
@@ -48,9 +64,10 @@ const GlobalPastoralsPage: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
       });
       setPastorals(response.data);
+      setLoadError('');
     } catch (error) {
-      console.error('Erro ao carregar pastorais globais:', error);
-      notify.error('Erro ao carregar pastorais globais');
+      // Sem a lista, a tela mostra o erro com "Tentar de novo" em vez de "nenhuma pastoral"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar as pastorais globais.'));
     } finally {
       setLoading(false);
     }
@@ -58,31 +75,46 @@ const GlobalPastoralsPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const token = localStorage.getItem('token');
-      const url = editingPastoral
-        ? `${API_URL}/pastorals/global/${editingPastoral.id}`
-        : `${API_URL}/pastorals/global`;
+    await salvar.run(async () => {
+      // "É a Catequese" muda na hora quem vê a catequese no Início, em todas as comunidades
+      const wasCatechesis = editingPastoral?.isCatechesis === true;
+      if (formData.isCatechesis !== wasCatechesis) {
+        const ok = await confirmAction({
+          title: formData.isCatechesis
+            ? `Marcar "${formData.name.trim()}" como a Catequese?`
+            : `Desmarcar "${formData.name.trim()}" como a Catequese?`,
+          text: formData.isCatechesis
+            ? 'Em todas as comunidades, quem coordena esta pastoral passa a ver as turmas, pendências e alertas da catequese no Início.'
+            : 'Em todas as comunidades, quem coordena esta pastoral deixa de ver as turmas, pendências e alertas da catequese no Início.',
+          confirmLabel: formData.isCatechesis ? 'Marcar' : 'Desmarcar',
+        });
+        if (!ok) return;
+      }
+      try {
+        const token = localStorage.getItem('token');
+        const url = editingPastoral
+          ? `${API_URL}/pastorals/global/${editingPastoral.id}`
+          : `${API_URL}/pastorals/global`;
       
-      const method = editingPastoral ? 'patch' : 'post';
+        const method = editingPastoral ? 'patch' : 'post';
 
-      await axios[method](url, formData, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+        await axios[method](url, formData, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
 
-      notify.success(editingPastoral ? 'Pastoral atualizada com sucesso!' : 'Pastoral criada com sucesso!');
-      setShowModal(false);
-      resetForm();
-      fetchPastorals();
-    } catch (error: any) {
-      console.error('Erro ao salvar pastoral:', error);
-      notify.error(error.response?.data?.message || 'Erro ao salvar pastoral');
-    }
+        notify.success(editingPastoral ? 'Pastoral atualizada com sucesso!' : 'Pastoral criada com sucesso!');
+        setShowModal(false);
+        resetForm();
+        fetchPastorals();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a pastoral.'));
+      }
+    });
   };
 
   const handleEdit = (pastoral: GlobalPastoral) => {
     setEditingPastoral(pastoral);
-    setFormData({
+    const loaded = {
       name: pastoral.name,
       description: pastoral.description || '',
       mission: pastoral.mission || '',
@@ -90,29 +122,37 @@ const GlobalPastoralsPage: React.FC = () => {
       colorHex: pastoral.colorHex || '#075AA9',
       status: pastoral.status,
       isCatechesis: pastoral.isCatechesis === true,
-    });
+    };
+    setFormData(loaded);
+    setFormSnapshot(JSON.stringify(loaded));
     setShowModal(true);
   };
 
-  const handleDelete = async (id: string) => {
-    const confirmed = await confirm.delete('esta pastoral global');
+  const handleDelete = async (pastoral: GlobalPastoral) => {
+    // Excluir apagaria a pastoral de todas as comunidades: o servidor recusa se
+    // estiver em uso e a mensagem orienta a marcar como Inativa
+    const confirmed = await confirmAction({
+      title: `Excluir a pastoral global "${pastoral.name}"?`,
+      text: 'Só é possível excluir uma pastoral que nenhuma comunidade usa. Se ela estiver em uso, edite e marque como Inativa. Esta ação não pode ser desfeita.',
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
       const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/pastorals/global/${id}`, {
+      await axios.delete(`${API_URL}/pastorals/global/${pastoral.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       notify.success('Pastoral excluída com sucesso!');
       fetchPastorals();
-    } catch (error: any) {
-      console.error('Erro ao excluir pastoral:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir pastoral');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir a pastoral.'));
     }
   };
 
   const resetForm = () => {
-    setFormData({
+    const empty = {
       name: '',
       description: '',
       mission: '',
@@ -120,7 +160,9 @@ const GlobalPastoralsPage: React.FC = () => {
       colorHex: '#075AA9',
       status: 'ACTIVE',
       isCatechesis: false,
-    });
+    };
+    setFormData(empty);
+    setFormSnapshot(JSON.stringify(empty));
     setEditingPastoral(null);
   };
 
@@ -133,14 +175,15 @@ const GlobalPastoralsPage: React.FC = () => {
   return (
     <div className="pastorals-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="igreja" /> Pastorais Globais</h1>
-        <p>Cadastro global de pastorais (apenas SYSTEM_ADMIN)</p>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="igreja" /> Pastorais globais</h1>
+        <p>Cadastro global de pastorais (somente administradores da plataforma)</p>
       </div>
 
       <div className="actions-bar">
         <input
           type="text"
-          placeholder="🔍 Buscar pastoral..."
+          placeholder="Buscar pastoral..."
+          aria-label="Buscar pastoral"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="search-input"
@@ -198,7 +241,7 @@ const GlobalPastoralsPage: React.FC = () => {
               <button onClick={() => handleEdit(pastoral)} className="entity-btn primary">
                 Editar
               </button>
-              <button onClick={() => handleDelete(pastoral.id)} className="entity-btn danger">
+              <button onClick={() => handleDelete(pastoral)} className="entity-btn danger">
                 Excluir
               </button>
             </div>
@@ -206,21 +249,34 @@ const GlobalPastoralsPage: React.FC = () => {
         ))}
       </div>
 
-      {filteredPastorals.length === 0 && (
+      {loadError && (
+        <ErrorState
+          title="Não foi possível carregar as pastorais globais"
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchPastorals();
+          }}
+        />
+      )}
+
+      {!loadError && filteredPastorals.length === 0 && (
         <div className="empty-state">
           <p>Nenhuma pastoral global encontrada.</p>
         </div>
       )}
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <h2>{editingPastoral ? 'Editar Pastoral Global' : 'Nova Pastoral Global'}</h2>
+        <div className="modal-overlay" {...dialog.overlayProps}>
+          <div className="modal-content" {...dialog.dialogProps}>
+            <ModalCloseButton onClick={closeModal} />
+            <h2 {...dialog.titleProps}>{editingPastoral ? 'Editar Pastoral Global' : 'Nova Pastoral Global'}</h2>
 
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label>Nome *</label>
+                <label htmlFor="pastoral-global-nome">Nome *</label>
                 <input
+                  id="pastoral-global-nome"
                   type="text"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
@@ -229,8 +285,9 @@ const GlobalPastoralsPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Descrição</label>
+                <label htmlFor="pastoral-global-descricao">Descrição</label>
                 <textarea
+                  id="pastoral-global-descricao"
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   rows={3}
@@ -238,8 +295,9 @@ const GlobalPastoralsPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Missão</label>
+                <label htmlFor="pastoral-global-missao">Missão</label>
                 <textarea
+                  id="pastoral-global-missao"
                   value={formData.mission}
                   onChange={(e) => setFormData({ ...formData, mission: e.target.value })}
                   rows={3}
@@ -248,8 +306,9 @@ const GlobalPastoralsPage: React.FC = () => {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label>Cor</label>
+                  <label htmlFor="pastoral-global-cor">Cor</label>
                   <input
+                    id="pastoral-global-cor"
                     type="color"
                     value={formData.colorHex}
                     onChange={(e) => setFormData({ ...formData, colorHex: e.target.value })}
@@ -257,8 +316,9 @@ const GlobalPastoralsPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label>Status</label>
+                  <label htmlFor="pastoral-global-status">Status</label>
                   <select
+                    id="pastoral-global-status"
                     value={formData.status}
                     onChange={(e) => setFormData({ ...formData, status: e.target.value })}
                   >
@@ -287,20 +347,13 @@ const GlobalPastoralsPage: React.FC = () => {
                 </label>
               </div>
 
-              <div className="form-actions">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowModal(false);
-                    resetForm();
-                  }}
-                  className="btn-secondary"
-                >
+              <div className="form-actions ui-modal-footer">
+                <button type="button" onClick={closeModal} className="btn-secondary">
                   Cancelar
                 </button>
-                <button type="submit" className="btn-primary">
+                <SubmitButton className="btn-primary" busy={salvar.busy}>
                   {editingPastoral ? 'Atualizar' : 'Criar'}
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>

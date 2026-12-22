@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api from '../../../services/api';
 import { notify } from '../../../services/notification.service';
-import { downloadBlob, formatBRL, friendlyError, plural } from './financeShared';
+import { useDialog, ModalCloseButton } from '../../../components/ui';
+import { downloadBlob, formatBRL, friendlyError, plural, STICKY_ACTIONS_CELL, STICKY_ACTIONS_HEAD } from './financeShared';
 
 /**
  * Aba "Retenção" do Financeiro (Dízimo D4.4): em que estágio está cada dizimista
@@ -341,15 +342,11 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
     setHistoryLoading(false);
   }, []);
 
-  // Escape fecha o modal (não durante o salvamento)
-  useEffect(() => {
-    if (!actionTarget) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !savingAction) closeAction();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [actionTarget, savingAction, closeAction]);
+  // Esc, × e clique no fundo fecham o modal (não durante o salvamento; com observação digitada, pergunta antes)
+  const closeActionIfIdle = () => {
+    if (!savingAction) closeAction();
+  };
+  const actionDialog = useDialog({ open: !!actionTarget, onClose: closeActionIfIdle, isDirty: !!actionForm.note.trim() });
 
   const loadHistory = async (memberId: string) => {
     const requestId = ++historyRequestRef.current;
@@ -651,7 +648,7 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
                     <th title="3 últimos meses de referência comparados aos 3 anteriores">Tendência</th>
                     <th>Ação sugerida</th>
                     <th>Última ação</th>
-                    <th />
+                    <th style={STICKY_ACTIONS_HEAD}><span className="sr-only">Ações</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -694,8 +691,8 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
                             <span style={{ color: '#999' }}>—</span>
                           )}
                         </td>
-                        <td className="actions-cell">
-                          <button type="button" className="btn-small" onClick={() => openAction(row)}>Registrar ação</button>
+                        <td style={STICKY_ACTIONS_CELL}>
+                          <button type="button" className="btn-small" aria-label={`Registrar ação pastoral para ${row.fullName}`} onClick={() => openAction(row)}>Registrar ação</button>
                         </td>
                       </tr>
                     );
@@ -708,16 +705,10 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
       )}
 
       {actionTarget && (
-        <div className="module-modal-overlay" onClick={() => { if (!savingAction) closeAction(); }}>
-          <div
-            className="module-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="retention-action-title"
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: 560 }}
-          >
-            <h2 id="retention-action-title">Registrar ação pastoral</h2>
+        <div className="module-modal-overlay" {...actionDialog.overlayProps}>
+          <div className="module-modal" {...actionDialog.dialogProps} style={{ maxWidth: 560 }}>
+            <ModalCloseButton onClick={closeActionIfIdle} />
+            <h2 {...actionDialog.titleProps}>Registrar ação pastoral</h2>
             <p style={{ fontSize: '0.9rem', color: '#444', margin: '0 0 0.4rem' }}>
               <strong>{actionTarget.fullName}</strong>
               {actionTarget.registrationNumber ? ` · nº ${actionTarget.registrationNumber}` : ''}{' '}

@@ -17,9 +17,9 @@
   color: #17324d;
 }
 
-.platform-page .pf-mudo { color: #8b97a4; }
+.platform-page .pf-mudo { color: var(--parish-text-muted); }
 .platform-page .pf-meta { font-size: 13px; color: #52606d; margin: 6px 0; }
-.platform-page .pf-vazio { font-size: 13px; color: #8b97a4; padding: 10px 6px; text-align: center; }
+.platform-page .pf-vazio { font-size: 13px; color: var(--parish-text-muted); padding: 10px 6px; text-align: center; }
 .platform-page .pf-urgente { color: #b4541a; font-weight: 700; }
 .platform-page .pf-erro {
   background: #fdecec;
@@ -296,7 +296,7 @@
 .platform-page .pf-nome { color: #17324d; }
 .platform-page .pf-sub { display: block; font-size: 12px; color: #6b7785; margin-top: 2px; }
 .platform-page .data-table tr.pf-linha-on td { background: #eef5fd; }
-.platform-page .data-table tr.pf-inativa td { color: #8b97a4; }
+.platform-page .data-table tr.pf-inativa td { color: var(--parish-text-muted); }
 
 /* ── Planos ── */
 .platform-page .pf-libera {
@@ -378,11 +378,12 @@
   letter-spacing: 0.06em;
 }
 .platform-page .pf-plano-linha { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.platform-page .pf-acesso { font-size: 12px; font-weight: 700; color: #8b97a4; }
+.platform-page .pf-acesso { font-size: 12px; font-weight: 700; color: var(--parish-text-muted); }
 .platform-page .pf-acesso.on { color: #1f7a4a; }
 .platform-page .pf-dl { display: grid; grid-template-columns: 140px 1fr; gap: 5px 10px; margin: 0; font-size: 13px; }
 .platform-page .pf-dl dt { color: #6b7785; }
 .platform-page .pf-dl dd { margin: 0; color: #17324d; font-weight: 600; overflow-wrap: anywhere; }
+.platform-page .pf-drawer .pf-dl a { color: #075aa9; }
 .platform-page .pf-acoes-plano { display: flex; flex-wrap: wrap; gap: 6px; }
 .platform-page .pf-form-acao { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef1f5; }
 .platform-page .pf-form-linha { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -392,7 +393,7 @@
 .platform-page .pf-historico li:last-child { border-bottom: none; }
 .platform-page .pf-historico-topo { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: #17324d; }
 .platform-page .pf-historico-topo .pf-mudo { font-size: 12px; }
-.platform-page .pf-historico-status { margin: 4px 0; display: flex; align-items: center; gap: 6px; font-size: 12px; color: #8b97a4; }
+.platform-page .pf-historico-status { margin: 4px 0; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--parish-text-muted); }
 .platform-page .pf-historico-nota { margin: 3px 0; font-size: 12.5px; color: #3e4c59; font-style: italic; }
 .platform-page .pf-historico small { font-size: 11.5px; }
 
@@ -481,7 +482,8 @@
 }
 
 @media (max-width: 900px) {
-  .platform-page .pf-ov-duas { grid-template-columns: 1fr; }
+  /* minmax(0, …): a coluna não cresce até a largura mínima do conteúdo (rolagem lateral no celular) */
+  .platform-page .pf-ov-duas { grid-template-columns: minmax(0, 1fr); }
   .platform-page .pf-claim .pf-dl { grid-template-columns: 1fr; }
   .platform-page .pf-claim .pf-dl dd { margin-bottom: 4px; }
 }
@@ -497,3 +499,55 @@
 .platform-page .pf-lote-falhas li { margin-bottom: 2px; }
 .platform-page .pf-claim-titulo { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .platform-page .pf-claim-check { width: 20px; height: 20px; margin: 2px 0 0; flex: 0 0 auto; cursor: pointer; accent-color: #075aa9; }
+
+/* Rótulos, dicas e vazio dos cartões de indicador e gráficos: cinza legível (Charts.css usa #7b8794) */
+.platform-page .stat__label,
+.platform-page .stat__hint,
+.platform-page .chart-empty { color: var(--parish-text-muted); }
+
+/* Tabelas: a regra genérica "@media (max-width: 1024px) { .data-table { min-width: 800px } }" de outras
+   telas vale no bundle único. Tabela pequena dentro de cartão e tabela vazia cabem na tela. */
+.platform-page .pf-caixa .data-table,
+.platform-page .table-container .data-table:has(td.pf-vazio) { min-width: 0; }
+/* Planos: "Ponta Grossa/PR" numa linha só (o link "todas desta paróquia" alarga a 1ª coluna) */
+.platform-page .pf-tabela-planos .pf-cidade { white-space: nowrap; }
+@media (max-width: 1024px) {
+  /* Planos: "Gerenciar" sempre à vista enquanto a tabela rola de lado */
+  .platform-page .pf-tabela-planos td.pf-direita {
+    position: sticky;
+    right: 0;
+    background: #fff;
+    box-shadow: -6px 0 8px -6px rgba(0, 0, 0, 0.15);
+  }
+}
+@media (max-width: 768px) {
+  .platform-page .data-table { min-width: 640px; }
+  /* Tabela vazia: os cabeçalhos (nowrap) passam da tela e cortam a mensagem; sem eles, ela cabe inteira */
+  .platform-page .table-container .data-table:has(td.pf-vazio) thead { display: none; }
+}
+@media (max-width: 600px) {
+  .platform-page .pf-form-linha { grid-template-columns: 1fr; }
+}
+
+/* Reivindicações: aviso que ficou para mandar à mão, aprovação desfeita, link novo */
+.platform-page .pf-alerta-forte {
+  background: #fdecec;
+  border-color: #f1b7b7;
+  color: #7a1f24;
+}
+.platform-page .pf-alerta-forte a { color: #7a1f24; font-weight: 700; }
+.platform-page .pf-aviso-manual { margin-top: 12px; }
+.platform-page .pf-aviso-manual .pf-meta { color: #6b4f0e; }
+.platform-page .pf-aviso-texto {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #f1dca6;
+  color: #22303e;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.platform-page .pf-gerar-link { margin-left: 4px; vertical-align: middle; }
+.platform-page .pf-link.pf-link-mini { font-size: 12px; font-weight: 600; padding: 0; }

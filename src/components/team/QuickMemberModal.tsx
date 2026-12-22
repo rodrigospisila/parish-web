@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import SearchSelect, { type SearchSelectOption } from '../SearchSelect';
 import api, { getErrorMessage } from '../../services/api';
 import { isPagedResponse } from '../../utils/useDebouncedValue';
 import { maskBrPhone, phoneForApi, whatsappNumber } from '../../utils/phone';
+import { CommunitySearchSelect, useDialog } from '../ui';
 import '../../pages/modules/ModulePages.css';
 import './team.css';
 
@@ -25,11 +26,17 @@ export interface QuickMemberCreated {
   phone?: string | null;
   communityId: string;
   communityName?: string;
+  /** Paróquia da comunidade escolhida (busca no servidor), para o convite */
+  parish?: { id: string; name: string } | null;
 }
 
 interface Props {
   communityOptions: SearchSelectOption[];
+  /** Escopo amplo: a comunidade é buscada no servidor (communityOptions vem vazio) */
+  serverCommunitySearch?: boolean;
   defaultCommunityId?: string;
+  /** Nome da comunidade de defaultCommunityId (busca no servidor) */
+  defaultCommunityName?: string;
   /** Quem pode convidar vê o atalho "Convidar para o app" depois de cadastrar */
   canInvite: boolean;
   onClose: () => void;
@@ -40,7 +47,9 @@ interface Props {
 
 const QuickMemberModal: React.FC<Props> = ({
   communityOptions,
+  serverCommunitySearch = false,
   defaultCommunityId,
+  defaultCommunityName,
   canInvite,
   onClose,
   onCreated,
@@ -50,6 +59,10 @@ const QuickMemberModal: React.FC<Props> = ({
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [communityId, setCommunityId] = useState(defaultCommunityId ?? (communityOptions.length === 1 ? communityOptions[0].value : ''));
+  // Comunidade escolhida na busca do servidor (nome e paróquia para a confirmação e o convite)
+  const [pickedCommunity, setPickedCommunity] = useState<{ name: string; parish?: { id: string; name: string } | null } | null>(
+    defaultCommunityId && defaultCommunityName ? { name: defaultCommunityName } : null,
+  );
   const [duplicates, setDuplicates] = useState<Duplicate[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -58,14 +71,14 @@ const QuickMemberModal: React.FC<Props> = ({
 
   const dirty = Boolean(fullName.trim() || phone.trim());
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      // Esc só fecha sem dados digitados (não apaga o que a pessoa escreveu)
-      if (event.key === 'Escape' && !busy && (!dirty || created)) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, busy, dirty, created]);
+  // Com dados digitados (e ainda não cadastrados), o fundo não fecha e o Esc pergunta
+  const dialog = useDialog({
+    open: true,
+    onClose: () => {
+      if (!busy) onClose();
+    },
+    isDirty: dirty && !created,
+  });
 
   /** Mesmo nome (check-duplicates) e mesmo celular (busca por dígitos no servidor novo). */
   const findDuplicates = async (): Promise<Duplicate[]> => {
@@ -135,7 +148,8 @@ const QuickMemberModal: React.FC<Props> = ({
         fullName: data?.fullName ?? fullName.trim(),
         phone: data?.phone ?? phoneForApi(phone),
         communityId,
-        communityName: communityOptions.find((option) => option.value === communityId)?.label,
+        communityName: communityOptions.find((option) => option.value === communityId)?.label ?? pickedCommunity?.name,
+        parish: pickedCommunity?.parish ?? null,
       };
       setCreated(member);
       setDuplicates(null);
@@ -157,9 +171,9 @@ const QuickMemberModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="module-modal-overlay">
-      <div className="module-modal team-modal" role="dialog" aria-modal="true" aria-labelledby="quick-member-title">
-        <h2 id="quick-member-title" className="team-modal__title">
+    <div className="module-modal-overlay" {...dialog.overlayProps}>
+      <div className="module-modal team-modal" {...dialog.dialogProps}>
+        <h2 className="team-modal__title" {...dialog.titleProps}>
           Cadastro rápido
         </h2>
 
@@ -225,18 +239,29 @@ const QuickMemberModal: React.FC<Props> = ({
               />
             </div>
             <div className="form-group">
-              <span id="quick-community-label" style={{ fontSize: '0.9rem', color: '#555', fontWeight: 600 }}>
-                Comunidade *
-              </span>
-              <div aria-labelledby="quick-community-label" role="group">
+              <label htmlFor="quick-community">Comunidade *</label>
+              {serverCommunitySearch ? (
+                <CommunitySearchSelect
+                  id="quick-community"
+                  value={communityId}
+                  onChange={(id, community) => {
+                    setCommunityId(id);
+                    setPickedCommunity(community ? { name: community.name, parish: community.parish } : null);
+                  }}
+                  placeholder="Selecione a comunidade"
+                  searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                  selectedLabel={defaultCommunityId === communityId ? defaultCommunityName : undefined}
+                />
+              ) : (
                 <SearchSelect
+                  id="quick-community"
                   options={communityOptions}
                   value={communityId}
                   onChange={setCommunityId}
                   placeholder="Selecione a comunidade"
                   searchPlaceholder="Buscar comunidade..."
                 />
-              </div>
+              )}
             </div>
 
             {duplicates && duplicates.length > 0 && (

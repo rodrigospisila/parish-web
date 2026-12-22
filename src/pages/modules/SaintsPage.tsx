@@ -4,6 +4,9 @@ import api, { getErrorMessage } from '../../services/api';
 import { notify, confirm } from '../../services/notification.service';
 import { useAuth } from '../../contexts/AuthContext';
 import SaintAvatar from '../../components/SaintAvatar';
+import SearchSelect from '../../components/SearchSelect';
+import { CommunitySearchSelect, ModalCloseButton, SubmitButton, useDialog, useSubmitLock } from '../../components/ui';
+import { isPagedResponse, useDebouncedValue } from '../../utils/useDebouncedValue';
 import './ModulePages.css';
 
 interface Saint {
@@ -35,11 +38,14 @@ interface Option {
   name: string;
 }
 
+const EMPTY_FORM = { name: '', feastMonth: '', feastDay: '', patronOf: '', biography: '', imageUrl: '' };
+
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 
 const SaintsPage: React.FC = () => {
   const { user } = useAuth();
-  const canManageCatalog = user?.role === 'SYSTEM_ADMIN' || user?.role === 'DIOCESAN_ADMIN';
+  // O catálogo de santos é mantido pela equipe do Parish; a diocese só vincula padroeiros
+  const canManageCatalog = user?.role === 'SYSTEM_ADMIN';
   const canLink = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN', 'COMMUNITY_COORDINATOR'].includes(user?.role ?? '');
 
   const [loading, setLoading] = useState(true);
@@ -50,16 +56,35 @@ const SaintsPage: React.FC = () => {
 
   const [dioceses, setDioceses] = useState<Option[]>([]);
   const [parishes, setParishes] = useState<Option[]>([]);
-  const [communities, setCommunities] = useState<Option[]>([]);
+  const [parishTotal, setParishTotal] = useState(0);
+  const [parishText, setParishText] = useState('');
+  const parishSearch = useDebouncedValue(parishText.trim(), 350);
+  // Guarda a paróquia escolhida: ela pode sair da lista quando a busca muda
+  const [pickedParish, setPickedParish] = useState<Option | null>(null);
 
   const [detail, setDetail] = useState<SaintDetail | null>(null);
 
   const [showModal, setShowModal] = useState(false);
   const [editingSaint, setEditingSaint] = useState<Saint | null>(null);
-  const [form, setForm] = useState({ name: '', feastMonth: '', feastDay: '', patronOf: '', biography: '', imageUrl: '' });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [formBaseline, setFormBaseline] = useState(JSON.stringify(EMPTY_FORM));
 
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [linkForm, setLinkForm] = useState({ level: 'community', targetId: '', isPrimary: true, notes: '' });
+
+  const salvarSanto = useSubmitLock();
+  const salvarVinculo = useSubmitLock();
+  const detailDialog = useDialog({ open: !!detail, onClose: () => setDetail(null) });
+  const formDialog = useDialog({
+    open: showModal,
+    onClose: () => setShowModal(false),
+    isDirty: JSON.stringify(form) !== formBaseline,
+  });
+  const linkDialog = useDialog({
+    open: showLinkModal && !!detail,
+    onClose: () => setShowLinkModal(false),
+    isDirty: !!(linkForm.targetId || linkForm.notes),
+  });
 
   const fetchData = useCallback(async () => {
     try {
@@ -82,9 +107,31 @@ const SaintsPage: React.FC = () => {
 
   useEffect(() => {
     api.get('/dioceses').then((res) => setDioceses(res.data)).catch(() => setDioceses([]));
-    api.get('/parishes').then((res) => setParishes(res.data)).catch(() => setParishes([]));
-    api.get('/communities').then((res) => setCommunities(res.data)).catch(() => setCommunities([]));
   }, []);
+
+  // Paróquias só quando o vínculo é por paróquia, 30 por busca: a lista
+  // inteira, para a plataforma, seria a do país todo
+  const needParishes = showLinkModal && linkForm.level === 'parish';
+  useEffect(() => {
+    if (!needParishes) return;
+    let alive = true;
+    api
+      .get('/parishes', { params: { page: 1, pageSize: 30, search: parishSearch || undefined } })
+      .then(({ data }) => {
+        if (!alive) return;
+        const items: Option[] = isPagedResponse<Option>(data) ? data.items : Array.isArray(data) ? data : [];
+        setParishes(items);
+        setParishTotal(isPagedResponse<Option>(data) ? data.total : items.length);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setParishes([]);
+        setParishTotal(0);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [needParishes, parishSearch]);
 
   const openDetail = async (id: string) => {
     try {
@@ -95,45 +142,58 @@ const SaintsPage: React.FC = () => {
     }
   };
 
+  const openCreate = () => {
+    setEditingSaint(null);
+    setForm(EMPTY_FORM);
+    setFormBaseline(JSON.stringify(EMPTY_FORM));
+    setShowModal(true);
+  };
+
   const openEdit = (saint: Saint) => {
-    setEditingSaint(saint);
-    setForm({
+    const initialForm = {
       name: saint.name,
       feastMonth: saint.feastMonth ? String(saint.feastMonth) : '',
       feastDay: saint.feastDay ? String(saint.feastDay) : '',
       patronOf: saint.patronOf ?? '',
       biography: saint.biography ?? '',
       imageUrl: saint.imageUrl ?? '',
-    });
+    };
+    setEditingSaint(saint);
+    setForm(initialForm);
+    setFormBaseline(JSON.stringify(initialForm));
     setShowModal(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Na edição, campo esvaziado vai como null (apaga); undefined manteria o valor antigo
+    const cleared = editingSaint ? null : undefined;
     const payload = {
       name: form.name,
-      feastMonth: form.feastMonth ? Number(form.feastMonth) : undefined,
-      feastDay: form.feastDay ? Number(form.feastDay) : undefined,
-      patronOf: form.patronOf || undefined,
-      biography: form.biography || undefined,
-      imageUrl: form.imageUrl || undefined,
+      feastMonth: form.feastMonth ? Number(form.feastMonth) : cleared,
+      feastDay: form.feastDay ? Number(form.feastDay) : cleared,
+      patronOf: form.patronOf || cleared,
+      biography: form.biography || cleared,
+      imageUrl: form.imageUrl || cleared,
     };
-    try {
-      if (editingSaint) {
-        await api.patch(`/saints/${editingSaint.id}`, payload);
-        notify.success('Santo atualizado!');
-      } else {
-        await api.post('/saints', payload);
-        notify.success('Santo cadastrado!');
+    await salvarSanto.run(async () => {
+      try {
+        if (editingSaint) {
+          await api.patch(`/saints/${editingSaint.id}`, payload);
+          notify.success('Santo atualizado!');
+        } else {
+          await api.post('/saints', payload);
+          notify.success('Santo cadastrado!');
+        }
+        setShowModal(false);
+        setEditingSaint(null);
+        setForm(EMPTY_FORM);
+        fetchData();
+        if (detail && editingSaint?.id === detail.id) openDetail(detail.id);
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Erro ao salvar santo'));
       }
-      setShowModal(false);
-      setEditingSaint(null);
-      setForm({ name: '', feastMonth: '', feastDay: '', patronOf: '', biography: '', imageUrl: '' });
-      fetchData();
-      if (detail && editingSaint?.id === detail.id) openDetail(detail.id);
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar santo'));
-    }
+    });
   };
 
   const handleDelete = async (saint: Saint) => {
@@ -152,20 +212,26 @@ const SaintsPage: React.FC = () => {
   const handleLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!detail) return;
+    if (!linkForm.targetId) {
+      notify.warning('Escolha a comunidade, a paróquia ou a diocese.');
+      return;
+    }
     const payload: Record<string, unknown> = { isPrimary: linkForm.isPrimary, notes: linkForm.notes || undefined };
     if (linkForm.level === 'diocese') payload.dioceseId = linkForm.targetId;
     if (linkForm.level === 'parish') payload.parishId = linkForm.targetId;
     if (linkForm.level === 'community') payload.communityId = linkForm.targetId;
-    try {
-      await api.post(`/saints/${detail.id}/patronages`, payload);
-      notify.success('Padroeiro vinculado!');
-      setShowLinkModal(false);
-      setLinkForm({ level: 'community', targetId: '', isPrimary: true, notes: '' });
-      openDetail(detail.id);
-      fetchData();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao vincular padroeiro'));
-    }
+    await salvarVinculo.run(async () => {
+      try {
+        await api.post(`/saints/${detail.id}/patronages`, payload);
+        notify.success('Padroeiro vinculado!');
+        setShowLinkModal(false);
+        setLinkForm({ level: 'community', targetId: '', isPrimary: true, notes: '' });
+        openDetail(detail.id);
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Erro ao vincular padroeiro'));
+      }
+    });
   };
 
   const handleUnlink = async (patronage: Patronage) => {
@@ -193,11 +259,10 @@ const SaintsPage: React.FC = () => {
     return { level: '—', name: '—' };
   };
 
-  const levelOptions: Record<string, Option[]> = {
-    diocese: dioceses,
-    parish: parishes,
-    community: communities,
-  };
+  const parishOptions = parishes.map((p) => ({ value: p.id, label: p.name }));
+  if (pickedParish && pickedParish.id === linkForm.targetId && !parishes.some((p) => p.id === pickedParish.id)) {
+    parishOptions.unshift({ value: pickedParish.id, label: pickedParish.name });
+  }
 
   if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
 
@@ -207,7 +272,7 @@ const SaintsPage: React.FC = () => {
         <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="santo" /> Santos</h1>
         <div className="header-actions">
           {canManageCatalog && (
-            <button className="btn-primary" onClick={() => { setEditingSaint(null); setShowModal(true); }}>
+            <button className="btn-primary" onClick={openCreate}>
               + Novo Santo
             </button>
           )}
@@ -227,10 +292,11 @@ const SaintsPage: React.FC = () => {
           type="text"
           className="search-input"
           placeholder="Buscar por nome..."
+          aria-label="Buscar santo por nome"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select className="filter-select" value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)}>
+        <select className="filter-select" aria-label="Filtrar por mês da festa" value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)}>
           <option value="">Todos os meses</option>
           {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
         </select>
@@ -261,12 +327,13 @@ const SaintsPage: React.FC = () => {
       {saints.length === 0 && <div className="empty-state">Nenhum santo no catálogo ainda.</div>}
 
       {detail && (
-        <div className="module-modal-overlay" onClick={() => setDetail(null)}>
-          <div className="module-modal wide" onClick={(e) => e.stopPropagation()}>
+        <div className="module-modal-overlay" {...detailDialog.overlayProps}>
+          <div className="module-modal wide" {...detailDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setDetail(null)} />
             <div className="card-with-avatar" style={{ marginBottom: '1rem' }}>
               <SaintAvatar saint={detail} large />
               <div className="card-avatar-info">
-                <h2 style={{ margin: 0 }}>{detail.name}</h2>
+                <h2 {...detailDialog.titleProps} style={{ margin: 0 }}>{detail.name}</h2>
                 <p style={{ margin: '0.25rem 0 0 0', color: '#666' }}>
                   <strong>Festa:</strong> {feastLabel(detail)}
                   {detail.patronOf ? <> · <strong>Padroeiro(a) de:</strong> {detail.patronOf}</> : null}
@@ -303,7 +370,7 @@ const SaintsPage: React.FC = () => {
               {detail.patronages.length === 0 && <div className="empty-state">Sem vínculos de padroado ainda.</div>}
             </div>
 
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button type="button" className="btn-cancel" onClick={() => setDetail(null)}>Fechar</button>
               {canManageCatalog && (
                 <button type="button" className="btn-small" style={{ padding: '0.65rem 1.25rem' }} onClick={() => openEdit(detail)}>
@@ -321,42 +388,43 @@ const SaintsPage: React.FC = () => {
       )}
 
       {showModal && (
-        <div className="module-modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>{editingSaint ? `Editar ${editingSaint.name}` : 'Novo Santo'}</h2>
+        <div className="module-modal-overlay" {...formDialog.overlayProps}>
+          <div className="module-modal" {...formDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowModal(false)} />
+            <h2 {...formDialog.titleProps}>{editingSaint ? `Editar ${editingSaint.name}` : 'Novo Santo'}</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label>Nome *</label>
-                <input type="text" required placeholder="Ex.: São Francisco de Assis" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                <label htmlFor="santo-nome">Nome *</label>
+                <input id="santo-nome" type="text" required placeholder="Ex.: São Francisco de Assis" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Mês da festa</label>
-                  <select value={form.feastMonth} onChange={(e) => setForm({ ...form, feastMonth: e.target.value })}>
+                  <label htmlFor="santo-mes">Mês da festa</label>
+                  <select id="santo-mes" value={form.feastMonth} onChange={(e) => setForm({ ...form, feastMonth: e.target.value })}>
                     <option value="">—</option>
                     {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Dia da festa</label>
-                  <input type="number" min={1} max={31} value={form.feastDay} onChange={(e) => setForm({ ...form, feastDay: e.target.value })} />
+                  <label htmlFor="santo-dia">Dia da festa</label>
+                  <input id="santo-dia" type="number" min={1} max={31} value={form.feastDay} onChange={(e) => setForm({ ...form, feastDay: e.target.value })} />
                 </div>
               </div>
               <div className="form-group">
-                <label>Padroeiro(a) de</label>
-                <input type="text" placeholder="Ex.: dos animais e da ecologia" value={form.patronOf} onChange={(e) => setForm({ ...form, patronOf: e.target.value })} />
+                <label htmlFor="santo-padroeiro-de">Padroeiro(a) de</label>
+                <input id="santo-padroeiro-de" type="text" placeholder="Ex.: dos animais e da ecologia" value={form.patronOf} onChange={(e) => setForm({ ...form, patronOf: e.target.value })} />
               </div>
               <div className="form-group">
-                <label>Biografia / história</label>
-                <textarea rows={4} value={form.biography} onChange={(e) => setForm({ ...form, biography: e.target.value })} />
+                <label htmlFor="santo-biografia">Biografia / história</label>
+                <textarea id="santo-biografia" rows={4} value={form.biography} onChange={(e) => setForm({ ...form, biography: e.target.value })} />
               </div>
               <div className="form-group">
-                <label>Imagem (URL)</label>
-                <input type="url" placeholder="https://..." value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} />
+                <label htmlFor="santo-imagem">Imagem (URL)</label>
+                <input id="santo-imagem" type="url" placeholder="https://..." value={form.imageUrl} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} />
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">{editingSaint ? 'Salvar' : 'Cadastrar'}</button>
+                <SubmitButton className="btn-submit" busy={salvarSanto.busy}>{editingSaint ? 'Salvar' : 'Cadastrar'}</SubmitButton>
               </div>
             </form>
           </div>
@@ -364,25 +432,51 @@ const SaintsPage: React.FC = () => {
       )}
 
       {showLinkModal && detail && (
-        <div className="module-modal-overlay" onClick={() => setShowLinkModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Vincular {detail.name} como padroeiro</h2>
+        <div className="module-modal-overlay" {...linkDialog.overlayProps}>
+          <div className="module-modal" {...linkDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowLinkModal(false)} />
+            <h2 {...linkDialog.titleProps}>Vincular {detail.name} como padroeiro</h2>
             <form onSubmit={handleLink}>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Nível *</label>
-                  <select value={linkForm.level} onChange={(e) => setLinkForm({ ...linkForm, level: e.target.value, targetId: '' })}>
+                  <label htmlFor="vinculo-nivel">Nível *</label>
+                  <select id="vinculo-nivel" value={linkForm.level} onChange={(e) => setLinkForm({ ...linkForm, level: e.target.value, targetId: '' })}>
                     <option value="community">Comunidade</option>
                     <option value="parish">Paróquia</option>
                     <option value="diocese">Diocese</option>
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Entidade *</label>
-                  <select required value={linkForm.targetId} onChange={(e) => setLinkForm({ ...linkForm, targetId: e.target.value })}>
-                    <option value="">Selecione</option>
-                    {(levelOptions[linkForm.level] ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                  </select>
+                  <label htmlFor="vinculo-entidade">Entidade *</label>
+                  {linkForm.level === 'community' ? (
+                    // Busca no servidor: a lista inteira, para a plataforma, seria o país todo
+                    <CommunitySearchSelect
+                      id="vinculo-entidade"
+                      value={linkForm.targetId}
+                      onChange={(targetId) => setLinkForm({ ...linkForm, targetId })}
+                      placeholder="Selecione a comunidade"
+                      searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                    />
+                  ) : linkForm.level === 'parish' ? (
+                    <SearchSelect
+                      id="vinculo-entidade"
+                      options={parishOptions}
+                      value={linkForm.targetId}
+                      onChange={(targetId) => {
+                        setPickedParish(parishes.find((p) => p.id === targetId) ?? (pickedParish?.id === targetId ? pickedParish : null));
+                        setLinkForm({ ...linkForm, targetId });
+                      }}
+                      placeholder="Selecione a paróquia"
+                      searchPlaceholder="Buscar paróquia pelo nome ou cidade"
+                      onSearchChange={setParishText}
+                      footer={parishTotal > parishes.length ? `${parishes.length} de ${parishTotal.toLocaleString('pt-BR')} — digite para refinar` : undefined}
+                    />
+                  ) : (
+                    <select id="vinculo-entidade" required value={linkForm.targetId} onChange={(e) => setLinkForm({ ...linkForm, targetId: e.target.value })}>
+                      <option value="">Selecione</option>
+                      {dioceses.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                    </select>
+                  )}
                 </div>
               </div>
               <label className="form-check">
@@ -390,12 +484,12 @@ const SaintsPage: React.FC = () => {
                 Padroeiro principal (desmarque para co-padroeiro)
               </label>
               <div className="form-group">
-                <label>Observações</label>
-                <input type="text" value={linkForm.notes} onChange={(e) => setLinkForm({ ...linkForm, notes: e.target.value })} />
+                <label htmlFor="vinculo-observacoes">Observações</label>
+                <input id="vinculo-observacoes" type="text" value={linkForm.notes} onChange={(e) => setLinkForm({ ...linkForm, notes: e.target.value })} />
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowLinkModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Vincular</button>
+                <SubmitButton className="btn-submit" busy={salvarVinculo.busy}>Vincular</SubmitButton>
               </div>
             </form>
           </div>

@@ -31,4 +31,27 @@ const AccessDenied: React.FC<{ reason?: AccessDeniedReason }> = ({ reason = 'rol
   );
 };
 
+/**
+ * Endereço do painel que não existe (link antigo ou digitado errado): diz o
+ * que aconteceu, em vez de levar ao Início em silêncio, e mantém o menu.
+ */
+export const PageNotFound: React.FC = () => {
+  const navigate = useNavigate();
+  return (
+    <div className="access-denied" role="alert">
+      <div className="access-denied__card">
+        <h2 className="access-denied__title">Página não encontrada</h2>
+        <p className="access-denied__text">
+          Este endereço não existe ou mudou. Use o menu para chegar à tela que você procura.
+        </p>
+        <div className="access-denied__actions">
+          <button type="button" className="access-denied__btn access-denied__btn--primary" onClick={() => navigate('/admin', { replace: true })}>
+            Voltar ao início
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export default AccessDenied;

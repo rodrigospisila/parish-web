@@ -1,3 +1,5 @@
+import { ROLE_LABELS } from '../../contexts/AuthContext';
+
 /**
  * Nomes dos eventos de uso (ProductEvent) em português. Evento sem rótulo
  * aparece com o nome técnico — a lista branca de verdade é a do backend.
@@ -38,13 +40,4 @@ export const eventLabel = (name: string) => LABELS[name] ?? name;
 
 export const PLATFORM_LABEL: Record<string, string> = { web: 'Painel web', app: 'App' };
 
-export const ROLE_LABEL: Record<string, string> = {
-  '': 'Sem login',
-  SYSTEM_ADMIN: 'Administrador do sistema',
-  DIOCESAN_ADMIN: 'Administração diocesana',
-  PARISH_ADMIN: 'Administração paroquial',
-  COMMUNITY_COORDINATOR: 'Coordenação de comunidade',
-  PASTORAL_COORDINATOR: 'Coordenação de pastoral',
-  VOLUNTEER: 'Voluntário(a)',
-  FAITHFUL: 'Fiel',
-};
+export const ROLE_LABEL: Record<string, string> = { '': 'Sem login', ...ROLE_LABELS };

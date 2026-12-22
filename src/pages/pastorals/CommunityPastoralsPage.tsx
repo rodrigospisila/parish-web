@@ -4,9 +4,20 @@ import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { useCoordinatedPastoralIds } from '../../hooks/useCoordinatedPastoralIds';
 import { useAuth } from '../../contexts/AuthContext';
-import { notify, confirm } from '../../services/notification.service';
+import { notify } from '../../services/notification.service';
+import { getErrorMessage } from '../../services/api';
 import { initials } from '../../components/SaintAvatar';
 import { DateInput } from '../../components/DateInput';
+import { formatCivilDate } from '../../utils/dateFormat';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  ErrorState,
+  CommunitySearchSelect,
+} from '../../components/ui';
 import './PastoralsPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
@@ -15,6 +26,7 @@ interface GlobalPastoral {
   id: string;
   name: string;
   colorHex?: string;
+  status?: string;
 }
 
 interface Parish {
@@ -52,8 +64,8 @@ const CommunityPastoralsPage: React.FC = () => {
   const coordinatedIds = useCoordinatedPastoralIds();
   const [pastorals, setPastorals] = useState<CommunityPastoral[]>([]);
   const [globalPastorals, setGlobalPastorals] = useState<GlobalPastoral[]>([]);
-  const [communities, setCommunities] = useState<Community[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingPastoral, setEditingPastoral] = useState<CommunityPastoral | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -71,20 +83,29 @@ const CommunityPastoralsPage: React.FC = () => {
     scheduleCouplesTogether: false,
     scheduleByGroup: false,
   });
+  // Formulário como foi aberto: com alteração, clicar fora não fecha e o Esc pergunta
+  const [formSnapshot, setFormSnapshot] = useState('');
+  const salvar = useSubmitLock();
+
+  const closeModal = () => {
+    setShowModal(false);
+    resetForm();
+  };
+  const dialog = useDialog({
+    open: showModal,
+    onClose: closeModal,
+    isDirty: showModal && JSON.stringify(formData) !== formSnapshot,
+  });
 
   // Verificar se o usuário pode gerenciar pastorais
   const canManagePastorals = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN', 'COMMUNITY_COORDINATOR', 'PASTORAL_COORDINATOR'].includes(currentUser?.role || '');
 
-  // Filtrar comunidades disponíveis baseado no role
-  const scopedCommunities = communities.filter((community) => {
-    if (currentUser?.role === 'COMMUNITY_COORDINATOR') {
-      return community.id === currentUser.communityId;
-    }
-    if (currentUser?.role === 'PASTORAL_COORDINATOR') {
-      return community.id === currentUser.communityId;
-    }
-    return true;
-  });
+  // Coordenador de pastoral só gere membros, grupos e agenda das pastorais que coordena;
+  // criar, editar e excluir a pastoral fica com a coordenação da comunidade
+  const canEditPastorals = canManagePastorals && currentUser?.role !== 'PASTORAL_COORDINATOR';
+  // Quem cuida de uma comunidade só não precisa escolher comunidade no filtro
+  const showCommunityFilter =
+    currentUser?.role !== 'PASTORAL_COORDINATOR' && currentUser?.role !== 'COMMUNITY_COORDINATOR';
 
   // Filtrar pastorais disponíveis baseado no role
   const scopedPastorals = pastorals.filter((pastoral) => {
@@ -107,21 +128,20 @@ const CommunityPastoralsPage: React.FC = () => {
       const token = localStorage.getItem('token');
       const headers = { Authorization: `Bearer ${token}` };
 
-      const [pastoralsRes, globalRes, communitiesRes] = await Promise.all([
+      const [pastoralsRes, globalRes] = await Promise.all([
         axios.get(
           `${API_URL}/pastorals/community${filterCommunity ? `?communityId=${filterCommunity}` : ''}`,
           { headers }
         ),
         axios.get(`${API_URL}/pastorals/global`, { headers }),
-        axios.get(`${API_URL}/communities`, { headers }),
       ]);
 
       setPastorals(pastoralsRes.data);
       setGlobalPastorals(globalRes.data);
-      setCommunities(communitiesRes.data);
+      setLoadError('');
     } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-      notify.error('Erro ao carregar dados');
+      // Sem a lista, a tela mostra o erro com "Tentar de novo" em vez de "nenhuma pastoral"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar as pastorais.'));
     } finally {
       setLoading(false);
     }
@@ -130,51 +150,56 @@ const CommunityPastoralsPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!canManagePastorals) {
+    if (!canEditPastorals) {
       notify.error('Você não tem permissão para gerenciar pastorais');
       return;
     }
-
-    try {
-      const token = localStorage.getItem('token');
-      const url = editingPastoral
-        ? `${API_URL}/pastorals/community/${editingPastoral.id}`
-        : `${API_URL}/pastorals/community`;
-
-      const method = editingPastoral ? 'patch' : 'post';
-
-      // Campos opcionais vazios viram null (o backend rejeita '' em foundedAt;
-      // null passa no @IsOptional e limpa o campo na edição)
-      const payload = {
-        globalPastoralId: formData.globalPastoralId,
-        communityId: formData.communityId,
-        status: formData.status,
-        description: formData.description.trim() || null,
-        mission: formData.mission.trim() || null,
-        photoUrl: formData.photoUrl.trim() || null,
-        notes: formData.notes.trim() || null,
-        foundedAt: formData.foundedAt || null,
-        scheduleCouplesTogether: formData.scheduleCouplesTogether,
-        scheduleByGroup: formData.scheduleByGroup,
-      };
-
-      await axios[method](url, payload, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      notify.success(editingPastoral ? 'Pastoral atualizada!' : 'Pastoral criada!');
-      setShowModal(false);
-      resetForm();
-      fetchData();
-    } catch (error: any) {
-      console.error('Erro ao salvar pastoral:', error);
-      notify.error(error.response?.data?.message || 'Erro ao salvar pastoral');
+    if (!formData.communityId) {
+      notify.warning('Escolha a comunidade da pastoral.');
+      return;
     }
+
+    await salvar.run(async () => {
+      try {
+        const token = localStorage.getItem('token');
+        const url = editingPastoral
+          ? `${API_URL}/pastorals/community/${editingPastoral.id}`
+          : `${API_URL}/pastorals/community`;
+
+        const method = editingPastoral ? 'patch' : 'post';
+
+        // Campos opcionais vazios viram null (o backend rejeita '' em foundedAt;
+        // null passa no @IsOptional e limpa o campo na edição)
+        const payload = {
+          globalPastoralId: formData.globalPastoralId,
+          communityId: formData.communityId,
+          status: formData.status,
+          description: formData.description.trim() || null,
+          mission: formData.mission.trim() || null,
+          photoUrl: formData.photoUrl.trim() || null,
+          notes: formData.notes.trim() || null,
+          foundedAt: formData.foundedAt || null,
+          scheduleCouplesTogether: formData.scheduleCouplesTogether,
+          scheduleByGroup: formData.scheduleByGroup,
+        };
+
+        await axios[method](url, payload, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        notify.success(editingPastoral ? 'Pastoral atualizada!' : 'Pastoral criada!');
+        setShowModal(false);
+        resetForm();
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a pastoral.'));
+      }
+    });
   };
 
   const handleEdit = (pastoral: CommunityPastoral) => {
     setEditingPastoral(pastoral);
-    setFormData({
+    const loaded = {
       globalPastoralId: pastoral.globalPastoral.id,
       communityId: pastoral.community.id,
       description: pastoral.description || '',
@@ -185,29 +210,37 @@ const CommunityPastoralsPage: React.FC = () => {
       status: pastoral.status,
       scheduleCouplesTogether: pastoral.scheduleCouplesTogether ?? false,
       scheduleByGroup: pastoral.scheduleByGroup ?? false,
-    });
+    };
+    setFormData(loaded);
+    setFormSnapshot(JSON.stringify(loaded));
     setShowModal(true);
   };
 
-  const handleDelete = async (id: string) => {
-    const confirmed = await confirm.delete('esta pastoral');
+  const handleDelete = async (pastoral: CommunityPastoral) => {
+    const confirmed = await confirmAction({
+      title: `Excluir a ${pastoral.globalPastoral.name} da comunidade ${pastoral.community.name}?`,
+      text:
+        'A pastoral sai das listas, das escalas e do aplicativo desta comunidade. ' +
+        'Para só pausar, edite e marque como Inativa.',
+      confirmLabel: 'Excluir pastoral',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
       const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/pastorals/community/${id}`, {
+      await axios.delete(`${API_URL}/pastorals/community/${pastoral.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      notify.success('Pastoral excluída!');
+      notify.success('Pastoral excluída.');
       fetchData();
-    } catch (error: any) {
-      console.error('Erro ao excluir pastoral:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir pastoral');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir a pastoral.'));
     }
   };
 
   const resetForm = () => {
-    setFormData({
+    const empty = {
       globalPastoralId: '',
       communityId: '',
       description: '',
@@ -218,7 +251,9 @@ const CommunityPastoralsPage: React.FC = () => {
       status: 'ACTIVE',
       scheduleCouplesTogether: false,
       scheduleByGroup: false,
-    });
+    };
+    setFormData(empty);
+    setFormSnapshot(JSON.stringify(empty));
     setEditingPastoral(null);
   };
 
@@ -250,36 +285,54 @@ const CommunityPastoralsPage: React.FC = () => {
       <div className="actions-bar">
         <input
           type="text"
-          placeholder="🔍 Buscar pastoral ou comunidade..."
+          placeholder="Buscar pastoral ou comunidade..."
+          aria-label="Buscar pastoral ou comunidade"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="search-input"
         />
-        <select
-          value={filterCommunity}
-          onChange={(e) => setFilterCommunity(e.target.value)}
-          className="search-input"
-          style={{ flex: '0 0 300px' }}
-        >
-          <option value="">Todas as Comunidades</option>
-          {scopedCommunities.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.parish ? `${c.parish.name} › ${c.name}` : c.name}
-            </option>
-          ))}
-        </select>
-        <button
-          onClick={() => {
-            resetForm();
-            setShowModal(true);
-          }}
-          className="btn-primary"
-          disabled={currentUser?.role === 'PASTORAL_COORDINATOR'}
-          title={currentUser?.role === 'PASTORAL_COORDINATOR' ? 'Coordenadores de pastoral não podem criar novas pastorais' : ''}
-        >
-          + Nova Pastoral
-        </button>
+        {showCommunityFilter && (
+          <div className="pastorals-community-filter">
+            <CommunitySearchSelect
+              value={filterCommunity}
+              onChange={(id) => setFilterCommunity(id)}
+              placeholder="Todas as comunidades"
+              allOption
+              searchPlaceholder="Buscar comunidade..."
+              ariaLabel="Filtrar por comunidade"
+            />
+          </div>
+        )}
+        {canEditPastorals && (
+          <button
+            onClick={() => {
+              resetForm();
+              setShowModal(true);
+            }}
+            className="btn-primary"
+          >
+            + Nova Pastoral
+          </button>
+        )}
       </div>
+
+      {!canEditPastorals && (
+        <p className="pastorals-scope-note">
+          Aqui aparecem as pastorais que você coordena. Para criar, editar ou excluir uma pastoral,
+          fale com a coordenação da comunidade.
+        </p>
+      )}
+
+      {loadError && (
+        <ErrorState
+          title="Não foi possível carregar as pastorais"
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchData();
+          }}
+        />
+      )}
 
       <div className="pastorals-grid">
         {filteredPastorals.map((pastoral) => (
@@ -322,14 +375,14 @@ const CommunityPastoralsPage: React.FC = () => {
               </div>
               {pastoral.subGroups.length > 0 && (
                 <div className="entity-field">
-                  <span className="entity-field-label">Sub-grupos</span>
+                  <span className="entity-field-label">Grupos</span>
                   <span className="entity-field-value">{pastoral.subGroups.length}</span>
                 </div>
               )}
               {pastoral.foundedAt && (
                 <div className="entity-field">
                   <span className="entity-field-label">Fundada em</span>
-                  <span className="entity-field-value">{new Date(pastoral.foundedAt).toLocaleDateString('pt-BR')}</span>
+                  <span className="entity-field-value">{formatCivilDate(pastoral.foundedAt)}</span>
                 </div>
               )}
               {pastoral.description && (
@@ -341,76 +394,80 @@ const CommunityPastoralsPage: React.FC = () => {
               <button onClick={() => navigate(`/admin/pastorals/community/${pastoral.id}`)} className="entity-btn accent">
                 Ver Detalhes
               </button>
-              <button
-                onClick={() => handleEdit(pastoral)}
-                className="entity-btn primary"
-                disabled={currentUser?.role === 'PASTORAL_COORDINATOR'}
-                title={currentUser?.role === 'PASTORAL_COORDINATOR' ? 'Coordenadores de pastoral não podem editar pastorais' : ''}
-              >
-                Editar
-              </button>
-              <button
-                onClick={() => handleDelete(pastoral.id)}
-                className="entity-btn danger"
-                disabled={currentUser?.role === 'PASTORAL_COORDINATOR'}
-                title={currentUser?.role === 'PASTORAL_COORDINATOR' ? 'Coordenadores de pastoral não podem excluir pastorais' : ''}
-              >
-                Excluir
-              </button>
+              {canEditPastorals && (
+                <>
+                  <button onClick={() => handleEdit(pastoral)} className="entity-btn primary">
+                    Editar
+                  </button>
+                  <button onClick={() => handleDelete(pastoral)} className="entity-btn danger">
+                    Excluir
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ))}
       </div>
 
-      {filteredPastorals.length === 0 && (
+      {!loadError && filteredPastorals.length === 0 && (
         <div className="empty-state">
           <p>Nenhuma pastoral encontrada.</p>
         </div>
       )}
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <h2>{editingPastoral ? 'Editar Pastoral' : 'Nova Pastoral'}</h2>
+        <div className="modal-overlay" {...dialog.overlayProps}>
+          <div className="modal-content" {...dialog.dialogProps}>
+            <ModalCloseButton onClick={closeModal} />
+            <h2 {...dialog.titleProps}>{editingPastoral ? 'Editar Pastoral' : 'Nova Pastoral'}</h2>
 
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label>Pastoral Global *</label>
+                <label htmlFor="pastoral-global">Pastoral Global *</label>
                 <select
+                  id="pastoral-global"
                   value={formData.globalPastoralId}
                   onChange={(e) => setFormData({ ...formData, globalPastoralId: e.target.value })}
                   required
                   disabled={!!editingPastoral}
                 >
                   <option value="">Selecione...</option>
-                  {globalPastorals.map((gp) => (
-                    <option key={gp.id} value={gp.id}>
-                      {gp.name}
-                    </option>
-                  ))}
+                  {/* Pastoral global inativa não entra em pastoral nova; na edição continua aparecendo */}
+                  {globalPastorals
+                    .filter((gp) => gp.status !== 'INACTIVE' || gp.id === formData.globalPastoralId)
+                    .map((gp) => (
+                      <option key={gp.id} value={gp.id}>
+                        {gp.name}
+                      </option>
+                    ))}
                 </select>
               </div>
 
               <div className="form-group">
-                <label>Comunidade *</label>
-                <select
-                  value={formData.communityId}
-                  onChange={(e) => setFormData({ ...formData, communityId: e.target.value })}
-                  required
-                  disabled={!!editingPastoral}
-                >
-                  <option value="">Selecione...</option>
-                  {communities.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.parish ? `${c.parish.name} › ${c.name}` : c.name}
-                    </option>
-                  ))}
-                </select>
+                <label htmlFor="pastoral-comunidade">Comunidade *</label>
+                {editingPastoral ? (
+                  <input
+                    id="pastoral-comunidade"
+                    type="text"
+                    value={editingPastoral.community.name}
+                    readOnly
+                    disabled
+                  />
+                ) : (
+                  <CommunitySearchSelect
+                    id="pastoral-comunidade"
+                    value={formData.communityId}
+                    onChange={(id) => setFormData({ ...formData, communityId: id })}
+                    placeholder="Selecione a comunidade"
+                    searchPlaceholder="Buscar comunidade..."
+                  />
+                )}
               </div>
 
               <div className="form-group">
-                <label>Descrição</label>
+                <label htmlFor="pastoral-descricao">Descrição</label>
                 <textarea
+                  id="pastoral-descricao"
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   rows={3}
@@ -418,8 +475,9 @@ const CommunityPastoralsPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Missão</label>
+                <label htmlFor="pastoral-missao">Missão</label>
                 <textarea
+                  id="pastoral-missao"
                   value={formData.mission}
                   onChange={(e) => setFormData({ ...formData, mission: e.target.value })}
                   rows={3}
@@ -428,16 +486,18 @@ const CommunityPastoralsPage: React.FC = () => {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label>Data de Fundação</label>
+                  <label htmlFor="pastoral-fundacao">Data de Fundação</label>
                   <DateInput
+                    id="pastoral-fundacao"
                     value={formData.foundedAt}
                     onChange={(value) => setFormData({ ...formData, foundedAt: value })}
                   />
                 </div>
 
                 <div className="form-group">
-                  <label>Status</label>
+                  <label htmlFor="pastoral-status">Status</label>
                   <select
+                    id="pastoral-status"
                     value={formData.status}
                     onChange={(e) => setFormData({ ...formData, status: e.target.value })}
                   >
@@ -448,8 +508,9 @@ const CommunityPastoralsPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Observações</label>
+                <label htmlFor="pastoral-observacoes">Observações</label>
                 <textarea
+                  id="pastoral-observacoes"
                   value={formData.notes}
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
                   rows={2}
@@ -488,20 +549,13 @@ const CommunityPastoralsPage: React.FC = () => {
                 </small>
               </div>
 
-              <div className="form-actions">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowModal(false);
-                    resetForm();
-                  }}
-                  className="btn-secondary"
-                >
+              <div className="form-actions ui-modal-footer">
+                <button type="button" onClick={closeModal} className="btn-secondary">
                   Cancelar
                 </button>
-                <button type="submit" className="btn-primary">
+                <SubmitButton className="btn-primary" busy={salvar.busy}>
                   {editingPastoral ? 'Atualizar' : 'Criar'}
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>

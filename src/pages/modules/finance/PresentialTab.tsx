@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../../services/api';
 import { notify } from '../../../services/notification.service';
 import { DateInput } from '../../../components/DateInput';
+import { confirmAction } from '../../../components/ui';
 import { downloadBlob, formatBRL, friendlyError } from './financeShared';
 import type { Campaign } from './CampaignsTab';
 
@@ -344,7 +345,13 @@ const PresentialTab: React.FC<PresentialTabProps> = ({ parishIdParam, onDataChan
 
   const undo = async (item: AgentContribution) => {
     const who = item.member?.fullName ?? 'o fiel';
-    if (!window.confirm(`Desfazer o lançamento de ${formatBRL(item.amount)} de ${who}? A contribuição é cancelada e a receita sai do Financeiro.`)) return;
+    const ok = await confirmAction({
+      title: 'Desfazer este lançamento?',
+      text: `${formatBRL(item.amount)} de ${who}. A contribuição é cancelada e a receita sai do Financeiro.`,
+      confirmLabel: 'Desfazer lançamento',
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(item.id);
     try {
       const res = await api.post<{ id: string; status: string }>(`/tithe/agent/contributions/${item.id}/undo`, {});

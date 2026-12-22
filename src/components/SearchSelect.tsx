@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import '../pages/modules/ModulePages.css';
 
 /**
@@ -35,6 +35,10 @@ interface SearchSelectProps {
   onSearchChange?: (text: string) => void;
   /** Linha de rodapé da lista (ex.: "20 de 1.234 — refine a busca") */
   footer?: string;
+  /** id do botão, para o `<label htmlFor>` vizinho */
+  id?: string;
+  /** Nome para leitor de tela quando não há `<label>` (ex.: "Filtrar por comunidade") */
+  ariaLabel?: string;
 }
 
 const SearchSelect: React.FC<SearchSelectProps> = ({
@@ -46,10 +50,14 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
   searchPlaceholder,
   onSearchChange,
   footer,
+  id,
+  ariaLabel,
 }) => {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const valueId = useId();
 
   useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
@@ -68,6 +76,7 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
       !search.trim() ||
       normalize(`${option.label} ${option.sublabel ?? ''}`).includes(normalize(search)),
   );
+  const currentLabel = selected ? selected.label : placeholder;
 
   const pick = (nextValue: string) => {
     onChange(nextValue);
@@ -76,14 +85,41 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
     onSearchChange?.('');
   };
 
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape' || !open) return;
+    // Esc fecha só a lista (não o modal em volta) e devolve o foco ao botão
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(false);
+    buttonRef.current?.focus();
+  };
+
+  const handleBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    // Saiu com Tab para fora do componente: fecha. Sem destino (clique fora) o
+    // mousedown do documento já cuida, e no Safari o clique numa opção não dá foco.
+    const next = event.relatedTarget as Node | null;
+    if (next && !event.currentTarget.contains(next)) setOpen(false);
+  };
+
   return (
-    <div className="search-select" ref={rootRef}>
-      <button type="button" className="search-select-toggle" onClick={() => setOpen(!open)}>
-        <span className={`search-select-value ${selected ? '' : 'search-select-placeholder'}`}>
+    <div className="search-select" ref={rootRef} onKeyDown={handleKeyDown} onBlur={handleBlur}>
+      <button
+        ref={buttonRef}
+        id={id}
+        type="button"
+        className="search-select-toggle"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel ? `${ariaLabel}: ${currentLabel}` : undefined}
+        // Com <label htmlFor> o nome vira o rótulo; a opção escolhida segue como descrição
+        aria-describedby={id && !ariaLabel ? valueId : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        <span id={valueId} className={`search-select-value ${selected ? '' : 'search-select-placeholder'}`}>
           {selected?.icon}
-          {selected ? selected.label : placeholder}
+          {currentLabel}
         </span>
-        <span className="search-select-caret">▾</span>
+        <span className="search-select-caret" aria-hidden="true">▾</span>
       </button>
 
       {open && (
@@ -93,6 +129,7 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
             type="text"
             className="saint-picker-search"
             placeholder={searchPlaceholder ?? 'Buscar...'}
+            aria-label={searchPlaceholder ? searchPlaceholder.replace(/(\.\.\.|…)$/, '') : 'Buscar opção'}
             value={search}
             onChange={(event) => {
               setSearch(event.target.value);
@@ -104,12 +141,13 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
               <button
                 type="button"
                 className={`saint-picker-item ${!value ? 'selected' : ''}`}
+                aria-pressed={!value}
                 onClick={() => pick('')}
               >
                 <span className="picker-info">
                   <span className="picker-name">{placeholder}</span>
                 </span>
-                {!value && <span className="picker-check">✓</span>}
+                {!value && <span className="picker-check" aria-hidden="true">✓</span>}
               </button>
             )}
             {filtered.map((option) => (
@@ -117,6 +155,7 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
                 key={option.value}
                 type="button"
                 className={`saint-picker-item ${value === option.value ? 'selected' : ''}`}
+                aria-pressed={value === option.value}
                 onClick={() => pick(option.value)}
               >
                 {option.icon}
@@ -126,7 +165,7 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
                     <span className="picker-meta" style={{ display: 'block' }}>{option.sublabel}</span>
                   )}
                 </span>
-                {value === option.value && <span className="picker-check">✓</span>}
+                {value === option.value && <span className="picker-check" aria-hidden="true">✓</span>}
               </button>
             ))}
             {filtered.length === 0 && (

@@ -5,6 +5,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import BaseMapLayers from '../components/BaseMapLayers';
 import api from '../services/api';
+import { useDialog, ModalCloseButton, useSubmitLock, confirmAction } from '../components/ui';
 import { UFS, dataBR, haQuanto, mensagemDeErro, num } from './platform/platformShared';
 import { SEMANAS_DO_MES, type MassRecurrence } from '../utils/recorrencia';
 import './modules/ModulePages.css';
@@ -487,17 +488,34 @@ const iconeContador = (count: number, on: boolean) => {
 interface CartaoProps {
   p: Proposta;
   selecionada: boolean;
+  /** Alguma ação (desta ou de outra proposta) está gravando: tudo fica travado. */
   ocupado: boolean;
+  /** É esta proposta (ou o lote) que está gravando. */
+  gravando: boolean;
   erro?: string;
   mostrarComunidade: boolean;
   onToggle: () => void;
   onAprovar: () => void;
   onEditar: () => void;
   onRejeitar: (nota: string) => void;
+  onReabrir: () => void;
   onAbrirComunidade: () => void;
 }
 
-const CartaoProposta: React.FC<CartaoProps> = ({ p, selecionada, ocupado, erro, mostrarComunidade, onToggle, onAprovar, onEditar, onRejeitar, onAbrirComunidade }) => {
+const CartaoProposta: React.FC<CartaoProps> = ({
+  p,
+  selecionada,
+  ocupado,
+  gravando,
+  erro,
+  mostrarComunidade,
+  onToggle,
+  onAprovar,
+  onEditar,
+  onRejeitar,
+  onReabrir,
+  onAbrirComunidade,
+}) => {
   const [rejeitando, setRejeitando] = useState(false);
   const [nota, setNota] = useState('');
   const d = descrever(p);
@@ -597,6 +615,13 @@ const CartaoProposta: React.FC<CartaoProps> = ({ p, selecionada, ocupado, erro, 
           {p.reviewNote ? ` — ${p.reviewNote}` : ''}
         </p>
       )}
+      {p.status === 'REJECTED' && (
+        <div className="pf-acoes dp-acoes">
+          <button type="button" className="pf-btn pf-btn-mini" onClick={onReabrir} disabled={ocupado}>
+            {gravando ? 'Gravando…' : 'Reabrir'}
+          </button>
+        </div>
+      )}
 
       {erro && <p className="pf-erro dp-erro-cartao">{erro}</p>}
 
@@ -612,7 +637,7 @@ const CartaoProposta: React.FC<CartaoProps> = ({ p, selecionada, ocupado, erro, 
           ) : (
             <>
               <button type="button" className="pf-btn pf-btn-mini pf-btn-ok" onClick={onAprovar} disabled={ocupado}>
-                {ocupado ? 'Gravando…' : 'Aprovar'}
+                {gravando ? 'Gravando…' : 'Aprovar'}
               </button>
               {p.kind !== 'SCHEDULE_DELETE' && (
                 <button type="button" className="pf-btn pf-btn-mini" onClick={onEditar} disabled={ocupado}>
@@ -640,7 +665,7 @@ const CartaoProposta: React.FC<CartaoProps> = ({ p, selecionada, ocupado, erro, 
           </label>
           <div className="pf-acoes">
             <button type="submit" className="pf-btn pf-btn-mini pf-btn-perigo-cheio" disabled={ocupado}>
-              {ocupado ? 'Gravando…' : 'Confirmar rejeição'}
+              {gravando ? 'Gravando…' : 'Confirmar rejeição'}
             </button>
             <button type="button" className="pf-btn pf-btn-mini" onClick={() => setRejeitando(false)} disabled={ocupado}>
               Cancelar
@@ -690,7 +715,9 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
   const [comunidadeInfo, setComunidadeInfo] = useState<{ id: string; name: string; parish?: string | null; lat?: number | null; lng?: number | null } | null>(null);
 
   const [selecionadas, setSelecionadas] = useState<Set<string>>(new Set());
+  // Qual proposta (ou 'lote') está gravando, para o rótulo; a trava vale para TODAS as ações
   const [ocupado, setOcupado] = useState<string | null>(null);
+  const trava = useSubmitLock();
   const [errosCartao, setErrosCartao] = useState<Record<string, string>>({});
   const [notaLote, setNotaLote] = useState('');
 
@@ -808,43 +835,87 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
     recarregarResumo();
   };
 
-  const aprovar = async (p: Proposta, payload?: Record<string, unknown>, note?: string): Promise<string | null> => {
-    setOcupado(p.id);
-    setAviso(null);
-    setErrosCartao((m) => semChave(m, p.id));
-    try {
-      const corpo: Record<string, unknown> = {};
-      if (note) corpo.note = note;
-      if (payload) corpo.payload = payload;
-      const { data } = await api.post(`/platform/data-proposals/${p.id}/approve`, corpo);
-      setAviso({ tipo: 'ok', texto: typeof data?.message === 'string' && data.message ? data.message : `${KIND_LABEL[p.kind]}: aprovada.` });
-      depoisDaAcao();
-      return null;
-    } catch (e) {
-      const msg = mensagemDeErro(e, 'Não foi possível aprovar a proposta.');
-      setErrosCartao((m) => ({ ...m, [p.id]: msg }));
-      return msg;
-    } finally {
-      setOcupado(null);
+  /** Devolve a mensagem de erro, `null` quando gravou ou `undefined` quando outra ação ainda grava. */
+  const aprovar = (p: Proposta, payload?: Record<string, unknown>, note?: string) =>
+    trava.run(async (): Promise<string | null> => {
+      setOcupado(p.id);
+      setAviso(null);
+      setErrosCartao((m) => semChave(m, p.id));
+      try {
+        const corpo: Record<string, unknown> = {};
+        if (note) corpo.note = note;
+        if (payload) corpo.payload = payload;
+        const { data } = await api.post(`/platform/data-proposals/${p.id}/approve`, corpo);
+        setAviso({ tipo: 'ok', texto: typeof data?.message === 'string' && data.message ? data.message : `${KIND_LABEL[p.kind]}: aprovada.` });
+        depoisDaAcao();
+        return null;
+      } catch (e) {
+        const msg = mensagemDeErro(e, 'Não foi possível aprovar a proposta.');
+        setErrosCartao((m) => ({ ...m, [p.id]: msg }));
+        return msg;
+      } finally {
+        setOcupado(null);
+      }
+    });
+
+  /** Aprovar direto do cartão: remover horário e trocar de paróquia pedem confirmação (não há como desfazer). */
+  const aprovarDoCartao = async (p: Proposta) => {
+    if (trava.busy) return;
+    const nome = p.community?.name ?? 'esta comunidade';
+    if (p.kind === 'SCHEDULE_DELETE') {
+      const ok = await confirmAction({
+        title: `Remover o horário de “${nome}”?`,
+        text: 'O horário sai do cadastro e do app assim que você aprovar. A aprovação não pode ser desfeita.',
+        confirmLabel: 'Remover horário',
+        danger: true,
+      });
+      if (!ok) return;
+    } else if (p.kind === 'COMMUNITY_PARISH') {
+      const ok = await confirmAction({
+        title: `Mudar “${nome}” de paróquia?`,
+        text: 'A comunidade passa para a paróquia proposta assim que você aprovar. A aprovação não pode ser desfeita.',
+        confirmLabel: 'Mudar de paróquia',
+        danger: true,
+      });
+      if (!ok) return;
     }
+    await aprovar(p);
   };
 
-  const rejeitar = async (p: Proposta, note: string) => {
-    setOcupado(p.id);
-    setAviso(null);
-    setErrosCartao((m) => semChave(m, p.id));
-    try {
-      await api.post(`/platform/data-proposals/${p.id}/reject`, note ? { note } : {});
-      setAviso({ tipo: 'ok', texto: `${KIND_LABEL[p.kind]}: rejeitada.` });
-      depoisDaAcao();
-    } catch (e) {
-      setErrosCartao((m) => ({ ...m, [p.id]: mensagemDeErro(e, 'Não foi possível rejeitar a proposta.') }));
-    } finally {
-      setOcupado(null);
-    }
-  };
+  const rejeitar = (p: Proposta, note: string) =>
+    trava.run(async () => {
+      setOcupado(p.id);
+      setAviso(null);
+      setErrosCartao((m) => semChave(m, p.id));
+      try {
+        await api.post(`/platform/data-proposals/${p.id}/reject`, note ? { note } : {});
+        setAviso({ tipo: 'ok', texto: `${KIND_LABEL[p.kind]}: rejeitada. Se foi engano, ela pode ser reaberta na aba Rejeitadas.` });
+        depoisDaAcao();
+      } catch (e) {
+        setErrosCartao((m) => ({ ...m, [p.id]: mensagemDeErro(e, 'Não foi possível rejeitar a proposta.') }));
+      } finally {
+        setOcupado(null);
+      }
+    });
+
+  const reabrir = (p: Proposta) =>
+    trava.run(async () => {
+      setOcupado(p.id);
+      setAviso(null);
+      setErrosCartao((m) => semChave(m, p.id));
+      try {
+        const { data } = await api.post(`/platform/data-proposals/${p.id}/reopen`);
+        setAviso({ tipo: 'ok', texto: typeof data?.message === 'string' && data.message ? `${data.message}.` : 'Proposta devolvida à fila.' });
+        depoisDaAcao();
+      } catch (e) {
+        setErrosCartao((m) => ({ ...m, [p.id]: mensagemDeErro(e, 'Não foi possível reabrir a proposta.') }));
+      } finally {
+        setOcupado(null);
+      }
+    });
 
   const emLote = async (acao: 'approve' | 'reject') => {
+    if (trava.busy) return;
     let ids = [...selecionadas];
     let fora = 0;
     if (acao === 'approve') {
@@ -860,45 +931,72 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
       return;
     }
     ids = ids.slice(0, 200);
-    setOcupado('lote');
-    setAviso(null);
-    try {
-      const corpo: Record<string, unknown> = { ids, action: acao };
-      if (notaLote.trim()) corpo.note = notaLote.trim();
-      const { data } = await api.post('/platform/data-proposals/bulk', corpo);
-      const resultados: Array<{ id: string; ok: boolean; message?: string }> = Array.isArray(data?.results) ? data.results : [];
-      const ok = resultados.filter((r) => r.ok).length;
-      const falhas = resultados.filter((r) => !r.ok);
-      const nomeDe = (id: string) => {
+    const n = ids.length;
+    if (acao === 'approve') {
+      // Resumo por tipo: "Aprovar 37 propostas: 30 × Novo horário, 2 × Remover horário"
+      const porTipo = new Map<string, number>();
+      for (const id of ids) {
         const p = itens.find((x) => x.id === id);
-        return p ? `${KIND_LABEL[p.kind]} — ${p.community?.name ?? p.parish?.name ?? p.city ?? id}` : id;
-      };
-      setErrosCartao((m) => {
-        const n = { ...m };
-        for (const r of resultados) {
-          if (r.ok) delete n[r.id];
-          else n[r.id] = r.message || 'Não foi possível concluir.';
-        }
-        return n;
+        const rotulo = p ? KIND_LABEL[p.kind] ?? p.kind : 'Outra';
+        porTipo.set(rotulo, (porTipo.get(rotulo) ?? 0) + 1);
+      }
+      const resumoTipos = [...porTipo.entries()].map(([rotulo, qtd]) => `${num(qtd)} × ${rotulo}`).join(', ');
+      const ok = await confirmAction({
+        title: n === 1 ? 'Aprovar 1 proposta?' : `Aprovar ${num(n)} propostas?`,
+        text: `${resumoTipos}. Tudo é gravado no cadastro na hora; a aprovação não pode ser desfeita.`,
+        confirmLabel: 'Aprovar',
       });
-      const verbo = acao === 'approve' ? 'aprovada' : 'rejeitada';
-      setAviso({
-        tipo: falhas.length ? 'erro' : 'ok',
-        texto:
-          `${num(ok)} ${verbo}${ok === 1 ? '' : 's'}` +
-          (falhas.length ? `, ${num(falhas.length)} com erro` : '') +
-          (fora ? ` · ${num(fora)} precisa${fora === 1 ? '' : 'm'} de edição e ficou${fora === 1 ? '' : 'aram'} de fora` : '') +
-          '.',
-        detalhes: falhas.map((f) => `${nomeDe(f.id)}: ${f.message || 'erro'}`),
+      if (!ok) return;
+    } else {
+      const ok = await confirmAction({
+        title: n === 1 ? 'Rejeitar 1 proposta?' : `Rejeitar ${num(n)} propostas?`,
+        text: 'Elas saem da fila. Se for engano, cada uma pode ser reaberta na aba Rejeitadas.',
+        confirmLabel: 'Rejeitar',
+        danger: true,
       });
-      setSelecionadas(new Set(falhas.map((f) => f.id)));
-      setNotaLote('');
-      depoisDaAcao();
-    } catch (e) {
-      setAviso({ tipo: 'erro', texto: mensagemDeErro(e, 'Não foi possível concluir a ação em lote.') });
-    } finally {
-      setOcupado(null);
+      if (!ok) return;
     }
+    await trava.run(async () => {
+      setOcupado('lote');
+      setAviso(null);
+      try {
+        const corpo: Record<string, unknown> = { ids, action: acao };
+        if (notaLote.trim()) corpo.note = notaLote.trim();
+        const { data } = await api.post('/platform/data-proposals/bulk', corpo);
+        const resultados: Array<{ id: string; ok: boolean; message?: string }> = Array.isArray(data?.results) ? data.results : [];
+        const ok = resultados.filter((r) => r.ok).length;
+        const falhas = resultados.filter((r) => !r.ok);
+        const nomeDe = (id: string) => {
+          const p = itens.find((x) => x.id === id);
+          return p ? `${KIND_LABEL[p.kind]} — ${p.community?.name ?? p.parish?.name ?? p.city ?? id}` : id;
+        };
+        setErrosCartao((m) => {
+          const novo = { ...m };
+          for (const r of resultados) {
+            if (r.ok) delete novo[r.id];
+            else novo[r.id] = r.message || 'Não foi possível concluir.';
+          }
+          return novo;
+        });
+        const verbo = acao === 'approve' ? 'aprovada' : 'rejeitada';
+        setAviso({
+          tipo: falhas.length ? 'erro' : 'ok',
+          texto:
+            `${num(ok)} ${verbo}${ok === 1 ? '' : 's'}` +
+            (falhas.length ? `, ${num(falhas.length)} com erro` : '') +
+            (fora ? ` · ${num(fora)} precisa${fora === 1 ? '' : 'm'} de edição e ficou${fora === 1 ? '' : 'aram'} de fora` : '') +
+            '.',
+          detalhes: falhas.map((f) => `${nomeDe(f.id)}: ${f.message || 'erro'}`),
+        });
+        setSelecionadas(new Set(falhas.map((f) => f.id)));
+        setNotaLote('');
+        depoisDaAcao();
+      } catch (e) {
+        setAviso({ tipo: 'erro', texto: mensagemDeErro(e, 'Não foi possível concluir a ação em lote.') });
+      } finally {
+        setOcupado(null);
+      }
+    });
   };
 
   const salvarEdicao = async (e: React.FormEvent) => {
@@ -910,6 +1008,8 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
       return;
     }
     const msg = await aprovar(editando.p, r.payload, editando.nota.trim() || undefined);
+    // undefined: outra ação ainda estava gravando e esta não foi enviada
+    if (msg === undefined) return;
     if (msg) setEditando((ed) => (ed ? { ...ed, erro: msg } : ed));
     else setEditando(null);
   };
@@ -926,12 +1026,21 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
   const setHorario = (mud: Partial<FormHorario>) =>
     setEditando((ed) => (ed && ed.form.horario ? { ...ed, form: { ...ed.form, horario: { ...ed.form.horario, ...mud } }, erro: '' } : ed));
 
+  // Enquanto grava, o modal não fecha (nem pelo Esc nem pelo fundo)
+  const gravandoEdicao = !!editando && ocupado === editando.p.id;
+  const fecharEdicao = () => {
+    if (!gravandoEdicao) setEditando(null);
+  };
+  const edicaoAlterada =
+    !!editando && (!!editando.nota.trim() || JSON.stringify(editando.form) !== JSON.stringify(formInicial(editando.p)));
+  const dialogEdicao = useDialog({ open: !!editando, onClose: fecharEdicao, isDirty: edicaoAlterada });
+
   return (
     <div className="platform-page dp">
       <p className="dp-explica">
         Horários e correções de cadastro que os agentes acharam em <strong>fonte oficial</strong> mas que não entraram sozinhos. Leia o trecho,
         abra o link se precisar e decida: <strong>Aprovar</strong> grava no cadastro; <strong>Editar e aprovar</strong> ajusta antes de gravar;{' '}
-        <strong>Rejeitar</strong> descarta.
+        <strong>Rejeitar</strong> tira da fila (dá para reabrir na aba Rejeitadas). A aprovação não tem volta.
       </p>
 
       <section className="pf-filtros dp-filtros">
@@ -1044,10 +1153,10 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
               </strong>
               <input value={notaLote} onChange={(e) => setNotaLote(e.target.value)} placeholder="Observação (opcional)" aria-label="Observação do lote" />
               <div className="pf-acoes">
-                <button type="button" className="pf-btn pf-btn-mini pf-btn-ok" onClick={() => void emLote('approve')} disabled={!!ocupado}>
+                <button type="button" className="pf-btn pf-btn-mini pf-btn-ok" onClick={() => void emLote('approve')} disabled={trava.busy}>
                   {ocupado === 'lote' ? 'Gravando…' : 'Aprovar selecionadas'}
                 </button>
-                <button type="button" className="pf-btn pf-btn-mini pf-btn-perigo" onClick={() => void emLote('reject')} disabled={!!ocupado}>
+                <button type="button" className="pf-btn pf-btn-mini pf-btn-perigo" onClick={() => void emLote('reject')} disabled={trava.busy}>
                   Rejeitar selecionadas
                 </button>
                 <button type="button" className="pf-link" onClick={() => setSelecionadas(new Set())}>
@@ -1090,7 +1199,8 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
                 key={p.id}
                 p={p}
                 selecionada={selecionadas.has(p.id)}
-                ocupado={ocupado === p.id || ocupado === 'lote'}
+                ocupado={trava.busy}
+                gravando={ocupado === p.id || ocupado === 'lote'}
                 erro={errosCartao[p.id]}
                 mostrarComunidade={!comunidade}
                 onToggle={() =>
@@ -1101,9 +1211,10 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
                     return n;
                   })
                 }
-                onAprovar={() => void aprovar(p)}
+                onAprovar={() => void aprovarDoCartao(p)}
                 onEditar={() => setEditando({ p, form: formInicial(p), nota: '', erro: '' })}
                 onRejeitar={(nota) => void rejeitar(p, nota)}
+                onReabrir={() => void reabrir(p)}
                 onAbrirComunidade={() => {
                   if (!p.communityId) return;
                   voouPara.current = '';
@@ -1184,233 +1295,236 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
       </div>
 
       {editando && (
-        <div className="module-modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && ocupado !== editando.p.id && setEditando(null)}>
-          <form className="module-modal dp-modal" onSubmit={salvarEdicao}>
-            <h2>Editar e aprovar — {KIND_LABEL[editando.p.kind]}</h2>
-            <p className="dp-modal-alvo">
-              {editando.p.community?.name ?? editando.p.parish?.name ?? 'Nova comunidade'}
-              {editando.p.city ? ` · ${editando.p.city}/${editando.p.state ?? ''}` : ''}
-            </p>
-            {(editando.p.evidenceQuote || editando.p.reason) && (
-              <div className="dp-evidencia dp-evidencia-modal">
-                {editando.p.evidenceQuote && <blockquote>“{editando.p.evidenceQuote}”</blockquote>}
-                {editando.p.reason && (
-                  <small>
-                    <strong>Motivo:</strong> {editando.p.reason}
-                  </small>
-                )}
-                {linkSeguro(editando.p.evidenceUrl) && (
-                  <a href={linkSeguro(editando.p.evidenceUrl) as string} target="_blank" rel="noopener noreferrer">
-                    {hostDe(editando.p.evidenceUrl as string)} ↗
-                  </a>
-                )}
-              </div>
-            )}
-            {(editando.p.kind === 'SCHEDULE_UPDATE' || editando.p.kind === 'SCHEDULE_RECURRENCE') && (
-              <p className="dp-modal-hoje">
-                <strong>Hoje no cadastro:</strong> {horarioTexto(horarioAtual(editando.p))}
-                {horarioAtual(editando.p)?.recurrence === 'WEEKLY' ? ' (toda semana)' : ''}
+        <div className="module-modal-overlay" {...dialogEdicao.overlayProps}>
+          <div className="module-modal dp-modal" {...dialogEdicao.dialogProps}>
+            <ModalCloseButton onClick={fecharEdicao} />
+            <form onSubmit={salvarEdicao}>
+              <h2 {...dialogEdicao.titleProps}>Editar e aprovar — {KIND_LABEL[editando.p.kind]}</h2>
+              <p className="dp-modal-alvo">
+                {editando.p.community?.name ?? editando.p.parish?.name ?? 'Nova comunidade'}
+                {editando.p.city ? ` · ${editando.p.city}/${editando.p.state ?? ''}` : ''}
               </p>
-            )}
+              {(editando.p.evidenceQuote || editando.p.reason) && (
+                <div className="dp-evidencia dp-evidencia-modal">
+                  {editando.p.evidenceQuote && <blockquote>“{editando.p.evidenceQuote}”</blockquote>}
+                  {editando.p.reason && (
+                    <small>
+                      <strong>Motivo:</strong> {editando.p.reason}
+                    </small>
+                  )}
+                  {linkSeguro(editando.p.evidenceUrl) && (
+                    <a href={linkSeguro(editando.p.evidenceUrl) as string} target="_blank" rel="noopener noreferrer">
+                      {hostDe(editando.p.evidenceUrl as string)} ↗
+                    </a>
+                  )}
+                </div>
+              )}
+              {(editando.p.kind === 'SCHEDULE_UPDATE' || editando.p.kind === 'SCHEDULE_RECURRENCE') && (
+                <p className="dp-modal-hoje">
+                  <strong>Hoje no cadastro:</strong> {horarioTexto(horarioAtual(editando.p))}
+                  {horarioAtual(editando.p)?.recurrence === 'WEEKLY' ? ' (toda semana)' : ''}
+                </p>
+              )}
 
-            {editando.form.horario && (
-              <>
-                {editando.p.kind !== 'SCHEDULE_RECURRENCE' && (
-                  <div className="form-row">
+              {editando.form.horario && (
+                <>
+                  {editando.p.kind !== 'SCHEDULE_RECURRENCE' && (
+                    <div className="form-row">
+                      <div className="form-group">
+                        <label htmlFor="dp-tipo">Tipo</label>
+                        <select id="dp-tipo" value={editando.form.horario.type} onChange={(e) => setHorario({ type: e.target.value })}>
+                          {TIPOS.map((t) => (
+                            <option key={t} value={t}>
+                              {TIPO_LABEL[t]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="form-group">
+                        <label htmlFor="dp-hora">Hora</label>
+                        <input id="dp-hora" type="time" value={editando.form.horario.time} onChange={(e) => setHorario({ time: e.target.value })} required />
+                      </div>
+                    </div>
+                  )}
+                  <div className="form-group">
+                    <label htmlFor="dp-rec">Com que frequência</label>
+                    <select
+                      id="dp-rec"
+                      value={editando.form.horario.recurrence}
+                      onChange={(e) => setHorario({ recurrence: e.target.value as MassRecurrence })}
+                    >
+                      <option value="WEEKLY">Toda semana</option>
+                      <option value="MONTHLY_NTH">Na Nª semana do mês (ex.: 1ª sexta, último domingo)</option>
+                      <option value="MONTHLY_DAY">Em data fixa do mês (ex.: todo dia 13)</option>
+                    </select>
+                  </div>
+                  {editando.form.horario.recurrence === 'MONTHLY_DAY' ? (
                     <div className="form-group">
-                      <label htmlFor="dp-tipo">Tipo</label>
-                      <select id="dp-tipo" value={editando.form.horario.type} onChange={(e) => setHorario({ type: e.target.value })}>
-                        {TIPOS.map((t) => (
-                          <option key={t} value={t}>
-                            {TIPO_LABEL[t]}
+                      <label htmlFor="dp-dia-mes">Dia do mês</label>
+                      <input
+                        id="dp-dia-mes"
+                        type="number"
+                        min={1}
+                        max={31}
+                        value={editando.form.horario.dayOfMonth}
+                        onChange={(e) => setHorario({ dayOfMonth: e.target.value })}
+                      />
+                    </div>
+                  ) : (
+                    <div className="form-group">
+                      <label htmlFor="dp-dia">Dia da semana</label>
+                      <select id="dp-dia" value={editando.form.horario.dayOfWeek} onChange={(e) => setHorario({ dayOfWeek: Number(e.target.value) })}>
+                        {DIAS_FORM.map((d, i) => (
+                          <option key={d} value={i}>
+                            {d}
                           </option>
                         ))}
                       </select>
                     </div>
+                  )}
+                  {editando.form.horario.recurrence === 'MONTHLY_NTH' && (
                     <div className="form-group">
-                      <label htmlFor="dp-hora">Hora</label>
-                      <input id="dp-hora" type="time" value={editando.form.horario.time} onChange={(e) => setHorario({ time: e.target.value })} required />
-                    </div>
-                  </div>
-                )}
-                <div className="form-group">
-                  <label htmlFor="dp-rec">Com que frequência</label>
-                  <select
-                    id="dp-rec"
-                    value={editando.form.horario.recurrence}
-                    onChange={(e) => setHorario({ recurrence: e.target.value as MassRecurrence })}
-                  >
-                    <option value="WEEKLY">Toda semana</option>
-                    <option value="MONTHLY_NTH">Na Nª semana do mês (ex.: 1ª sexta, último domingo)</option>
-                    <option value="MONTHLY_DAY">Em data fixa do mês (ex.: todo dia 13)</option>
-                  </select>
-                </div>
-                {editando.form.horario.recurrence === 'MONTHLY_DAY' ? (
-                  <div className="form-group">
-                    <label htmlFor="dp-dia-mes">Dia do mês</label>
-                    <input
-                      id="dp-dia-mes"
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={editando.form.horario.dayOfMonth}
-                      onChange={(e) => setHorario({ dayOfMonth: e.target.value })}
-                    />
-                  </div>
-                ) : (
-                  <div className="form-group">
-                    <label htmlFor="dp-dia">Dia da semana</label>
-                    <select id="dp-dia" value={editando.form.horario.dayOfWeek} onChange={(e) => setHorario({ dayOfWeek: Number(e.target.value) })}>
-                      {DIAS_FORM.map((d, i) => (
-                        <option key={d} value={i}>
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                {editando.form.horario.recurrence === 'MONTHLY_NTH' && (
-                  <div className="form-group">
-                    <label>Quais semanas do mês</label>
-                    <div className="dp-semanas">
-                      {SEMANAS_DO_MES.map(({ valor, rotulo }) => {
-                        const h = editando.form.horario as FormHorario;
-                        const marcada = h.weeksOfMonth.includes(valor);
-                        return (
-                          <label key={valor} className={`dp-semana${marcada ? ' on' : ''}`}>
-                            <input
-                              type="checkbox"
-                              checked={marcada}
-                              onChange={() =>
-                                setHorario({ weeksOfMonth: marcada ? h.weeksOfMonth.filter((n) => n !== valor) : [...h.weeksOfMonth, valor] })
-                              }
-                            />
-                            {rotulo}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-                {editando.p.kind !== 'SCHEDULE_RECURRENCE' && (
-                  <div className="form-group">
-                    <label htmlFor="dp-notas">Observação do horário</label>
-                    <input
-                      id="dp-notas"
-                      value={editando.form.horario.notes}
-                      onChange={(e) => setHorario({ notes: e.target.value })}
-                      placeholder="Ex.: até 17h; com bênção do Santíssimo"
-                    />
-                  </div>
-                )}
-                <p className="dp-modal-previa">
-                  Fica assim:{' '}
-                  <strong>
-                    {editando.p.kind === 'SCHEDULE_RECURRENCE'
-                      ? quandoTexto(
-                          {
-                            recurrence: editando.form.horario.recurrence,
-                            dayOfWeek: editando.form.horario.dayOfWeek,
-                            weeksOfMonth: editando.form.horario.weeksOfMonth,
-                            dayOfMonth: Number(editando.form.horario.dayOfMonth) || null,
-                          },
-                          true,
-                        )
-                      : horarioTexto({
-                          ...editando.form.horario,
-                          dayOfMonth: Number(editando.form.horario.dayOfMonth) || null,
+                      <label id="dp-semanas-rotulo">Quais semanas do mês</label>
+                      <div className="dp-semanas" role="group" aria-labelledby="dp-semanas-rotulo">
+                        {SEMANAS_DO_MES.map(({ valor, rotulo }) => {
+                          const h = editando.form.horario as FormHorario;
+                          const marcada = h.weeksOfMonth.includes(valor);
+                          return (
+                            <label key={valor} className={`dp-semana${marcada ? ' on' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={marcada}
+                                onChange={() =>
+                                  setHorario({ weeksOfMonth: marcada ? h.weeksOfMonth.filter((n) => n !== valor) : [...h.weeksOfMonth, valor] })
+                                }
+                              />
+                              {rotulo}
+                            </label>
+                          );
                         })}
-                  </strong>
-                </p>
-              </>
-            )}
+                      </div>
+                    </div>
+                  )}
+                  {editando.p.kind !== 'SCHEDULE_RECURRENCE' && (
+                    <div className="form-group">
+                      <label htmlFor="dp-notas">Observação do horário</label>
+                      <input
+                        id="dp-notas"
+                        value={editando.form.horario.notes}
+                        onChange={(e) => setHorario({ notes: e.target.value })}
+                        placeholder="Ex.: até 17h; com bênção do Santíssimo"
+                      />
+                    </div>
+                  )}
+                  <p className="dp-modal-previa">
+                    Fica assim:{' '}
+                    <strong>
+                      {editando.p.kind === 'SCHEDULE_RECURRENCE'
+                        ? quandoTexto(
+                            {
+                              recurrence: editando.form.horario.recurrence,
+                              dayOfWeek: editando.form.horario.dayOfWeek,
+                              weeksOfMonth: editando.form.horario.weeksOfMonth,
+                              dayOfMonth: Number(editando.form.horario.dayOfMonth) || null,
+                            },
+                            true,
+                          )
+                        : horarioTexto({
+                            ...editando.form.horario,
+                            dayOfMonth: Number(editando.form.horario.dayOfMonth) || null,
+                          })}
+                    </strong>
+                  </p>
+                </>
+              )}
 
-            {editando.p.kind === 'COMMUNITY_ADDRESS' && (
-              <div className="form-group">
-                <label htmlFor="dp-end">Endereço</label>
-                <textarea id="dp-end" rows={2} value={editando.form.address ?? ''} onChange={(e) => setForm({ address: e.target.value })} />
-              </div>
-            )}
-
-            {editando.p.kind === 'COMMUNITY_PARISH' && (
-              <div className="form-group">
-                <label htmlFor="dp-par">Identificador da paróquia</label>
-                <input id="dp-par" value={editando.form.parishId ?? ''} onChange={(e) => setForm({ parishId: e.target.value })} />
-                <small className="pf-mudo">
-                  Proposta: {descrever(editando.p).para}. Troque o identificador só se a paróquia certa for outra.
-                </small>
-              </div>
-            )}
-
-            {editando.p.kind === 'COMMUNITY_CREATE' && (
-              <>
+              {editando.p.kind === 'COMMUNITY_ADDRESS' && (
                 <div className="form-group">
-                  <label htmlFor="dp-nome">Nome da comunidade</label>
-                  <input id="dp-nome" value={editando.form.name ?? ''} onChange={(e) => setForm({ name: e.target.value })} />
+                  <label htmlFor="dp-end">Endereço</label>
+                  <textarea id="dp-end" rows={2} value={editando.form.address ?? ''} onChange={(e) => setForm({ address: e.target.value })} />
                 </div>
+              )}
+
+              {editando.p.kind === 'COMMUNITY_PARISH' && (
                 <div className="form-group">
-                  <label htmlFor="dp-end2">Endereço</label>
-                  <input id="dp-end2" value={editando.form.address ?? ''} onChange={(e) => setForm({ address: e.target.value })} />
+                  <label htmlFor="dp-par">Identificador da paróquia</label>
+                  <input id="dp-par" value={editando.form.parishId ?? ''} onChange={(e) => setForm({ parishId: e.target.value })} />
+                  <small className="pf-mudo">
+                    Proposta: {descrever(editando.p).para}. Troque o identificador só se a paróquia certa for outra.
+                  </small>
                 </div>
-                <div className="form-row">
+              )}
+
+              {editando.p.kind === 'COMMUNITY_CREATE' && (
+                <>
                   <div className="form-group">
-                    <label htmlFor="dp-cid">Cidade</label>
-                    <input id="dp-cid" value={editando.form.city ?? ''} onChange={(e) => setForm({ city: e.target.value })} />
+                    <label htmlFor="dp-nome">Nome da comunidade</label>
+                    <input id="dp-nome" value={editando.form.name ?? ''} onChange={(e) => setForm({ name: e.target.value })} />
                   </div>
                   <div className="form-group">
-                    <label htmlFor="dp-uf">UF</label>
-                    <select id="dp-uf" value={editando.form.state ?? ''} onChange={(e) => setForm({ state: e.target.value })}>
-                      <option value="">—</option>
-                      {UFS.map((u) => (
-                        <option key={u} value={u}>
-                          {u}
-                        </option>
-                      ))}
-                    </select>
+                    <label htmlFor="dp-end2">Endereço</label>
+                    <input id="dp-end2" value={editando.form.address ?? ''} onChange={(e) => setForm({ address: e.target.value })} />
                   </div>
-                </div>
-                <div className="form-group">
-                  <label htmlFor="dp-cep">CEP (opcional)</label>
-                  <input id="dp-cep" value={editando.form.zipCode ?? ''} onChange={(e) => setForm({ zipCode: e.target.value })} />
-                </div>
-              </>
-            )}
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="dp-cid">Cidade</label>
+                      <input id="dp-cid" value={editando.form.city ?? ''} onChange={(e) => setForm({ city: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="dp-uf">UF</label>
+                      <select id="dp-uf" value={editando.form.state ?? ''} onChange={(e) => setForm({ state: e.target.value })}>
+                        <option value="">—</option>
+                        {UFS.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="dp-cep">CEP (opcional)</label>
+                    <input id="dp-cep" value={editando.form.zipCode ?? ''} onChange={(e) => setForm({ zipCode: e.target.value })} />
+                  </div>
+                </>
+              )}
 
-            {(editando.p.kind === 'COMMUNITY_WEBSITE' || editando.p.kind === 'PARISH_WEBSITE') && (
-              <>
-                <div className="form-group">
-                  <label htmlFor="dp-site">Site</label>
-                  <input
-                    id="dp-site"
-                    value={editando.form.website ?? ''}
-                    onChange={(e) => setForm({ website: e.target.value })}
-                    disabled={!!editando.form.apagarSite}
-                    placeholder="https://"
-                  />
-                </div>
-                <label className="form-check">
-                  <input type="checkbox" checked={!!editando.form.apagarSite} onChange={(e) => setForm({ apagarSite: e.target.checked })} />
-                  Apagar o site do cadastro (o atual está fora do ar ou é de outra paróquia)
-                </label>
-              </>
-            )}
+              {(editando.p.kind === 'COMMUNITY_WEBSITE' || editando.p.kind === 'PARISH_WEBSITE') && (
+                <>
+                  <div className="form-group">
+                    <label htmlFor="dp-site">Site</label>
+                    <input
+                      id="dp-site"
+                      value={editando.form.website ?? ''}
+                      onChange={(e) => setForm({ website: e.target.value })}
+                      disabled={!!editando.form.apagarSite}
+                      placeholder="https://"
+                    />
+                  </div>
+                  <label className="form-check">
+                    <input type="checkbox" checked={!!editando.form.apagarSite} onChange={(e) => setForm({ apagarSite: e.target.checked })} />
+                    Apagar o site do cadastro (o atual está fora do ar ou é de outra paróquia)
+                  </label>
+                </>
+              )}
 
-            <div className="form-group">
-              <label htmlFor="dp-nota-rev">Observação da revisão (opcional)</label>
-              <input id="dp-nota-rev" value={editando.nota} onChange={(e) => setEditando({ ...editando, nota: e.target.value })} />
-            </div>
+              <div className="form-group">
+                <label htmlFor="dp-nota-rev">Observação da revisão (opcional)</label>
+                <input id="dp-nota-rev" value={editando.nota} onChange={(e) => setEditando({ ...editando, nota: e.target.value })} />
+              </div>
 
-            {editando.erro && <p className="pf-erro">{editando.erro}</p>}
+              {editando.erro && <p className="pf-erro">{editando.erro}</p>}
 
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setEditando(null)} disabled={ocupado === editando.p.id}>
-                Cancelar
-              </button>
-              <button type="submit" className="btn-submit dp-btn-aprovar" disabled={ocupado === editando.p.id}>
-                {ocupado === editando.p.id ? 'Gravando…' : 'Aprovar com estes dados'}
-              </button>
-            </div>
-          </form>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={fecharEdicao} disabled={ocupado === editando.p.id}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-submit dp-btn-aprovar" disabled={ocupado === editando.p.id}>
+                  {ocupado === editando.p.id ? 'Gravando…' : 'Aprovar com estes dados'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

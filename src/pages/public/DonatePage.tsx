@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import PublicShell from './PublicShell';
 import GiftPaymentPanel from './GiftPaymentPanel';
@@ -58,6 +58,13 @@ const DonatePage: React.FC = () => {
   const [website, setWebsite] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const formErrorRef = useRef<HTMLDivElement>(null);
+  /** Conta cada aviso mostrado: o mesmo texto repetido também rola até o aviso */
+  const [formErrorSeq, setFormErrorSeq] = useState(0);
+  const showFormError = (text: string) => {
+    setFormError(text);
+    setFormErrorSeq((n) => n + 1);
+  };
 
   // resultado
   const [gift, setGift] = useState<Gift | null>(null);
@@ -100,6 +107,13 @@ const DonatePage: React.FC = () => {
     };
   }, [data]);
 
+  // O aviso fica junto do botão; no celular ainda pode estar fora da tela: rola até ele
+  useEffect(() => {
+    if (!formErrorSeq) return;
+    formErrorRef.current?.scrollIntoView({ block: 'center' });
+    formErrorRef.current?.focus({ preventScroll: true });
+  }, [formErrorSeq]);
+
   // Oferta em aberto lembrada neste navegador: reabrir o Pix sem gerar outra cobrança
   useEffect(() => {
     const token = readStoredGiftToken(parishId);
@@ -136,24 +150,24 @@ const DonatePage: React.FC = () => {
 
     const amount = parseAmount(amountInput);
     if (amount === null || amount < MIN_AMOUNT || amount > MAX_AMOUNT) {
-      setFormError(`Informe um valor entre ${money(MIN_AMOUNT)} e ${money(MAX_AMOUNT)}.`);
+      showFormError(`Informe um valor entre ${money(MIN_AMOUNT)} e ${money(MAX_AMOUNT)}.`);
       return;
     }
     if (name.trim().length < 2) {
-      setFormError('Informe seu nome.');
+      showFormError('Informe seu nome.');
       return;
     }
     if (!EMAIL_RE.test(email.trim())) {
-      setFormError('Informe um e-mail válido para receber o comprovante.');
+      showFormError('Informe um e-mail válido para receber o comprovante.');
       return;
     }
     const cpfDigits = cpf.replace(/\D/g, '');
     if (method !== 'PIX' && !cpfDigits) {
-      setFormError('Para cartão ou boleto, informe o CPF.');
+      showFormError('Para cartão ou boleto, informe o CPF.');
       return;
     }
     if (cpfDigits && !isValidCpf(cpfDigits)) {
-      setFormError('CPF inválido. Confira os números digitados.');
+      showFormError('CPF inválido. Confira os números digitados.');
       return;
     }
 
@@ -175,7 +189,7 @@ const DonatePage: React.FC = () => {
       setActionError('');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (error) {
-      setFormError(publicErrorMessage(error, 'Não foi possível registrar sua oferta agora. Tente novamente em instantes.'));
+      showFormError(publicErrorMessage(error, 'Não foi possível registrar sua oferta agora. Tente novamente em instantes.'));
     } finally {
       setSubmitting(false);
     }
@@ -256,12 +270,6 @@ const DonatePage: React.FC = () => {
     <section className="donate-card">
       <h2 className="donate-section-title">Fazer uma oferta</h2>
       <form onSubmit={handleSubmit} noValidate>
-        {formError && (
-          <div className="donate-alert is-error" role="alert">
-            {formError}
-          </div>
-        )}
-
         {campaigns.length > 0 && (
           <div className="donate-field">
             <span className="donate-label" id="donate-destino-label">
@@ -457,6 +465,12 @@ const DonatePage: React.FC = () => {
           />
         </div>
 
+        {formError && (
+          <div ref={formErrorRef} tabIndex={-1} className="donate-alert is-error" role="alert">
+            {formError}
+          </div>
+        )}
+
         <button type="submit" className="donate-btn" disabled={submitting} aria-busy={submitting}>
           {submitting ? 'Gerando…' : method === 'PIX' ? 'Gerar Pix' : 'Continuar'}
         </button>
@@ -464,7 +478,9 @@ const DonatePage: React.FC = () => {
           Seus dados são usados apenas para registrar esta oferta e enviar o comprovante. Para cobranças pelo
           provedor de pagamento, nome, e-mail e CPF são compartilhados com ele para gerar a cobrança; o endereço
           IP é registrado para prevenir fraudes.{' '}
-          <Link to="/privacidade">Política de privacidade</Link>
+          <Link to="/privacidade" target="_blank" rel="noopener noreferrer">
+            Política de privacidade
+          </Link>
         </p>
       </form>
     </section>

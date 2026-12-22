@@ -15,6 +15,22 @@ export interface ItemGratis {
   icon: string;
   titulo: string;
   texto: string;
+  /** Texto enquanto o app do fiel ainda não está em nenhuma loja. */
+  textoSemLoja?: string;
+}
+
+/** Lojas em que o app do fiel já pode ser baixado (GET /public/app-config). */
+export interface LojasDoApp {
+  ios: boolean;
+  android: boolean;
+}
+
+/** "iPhone e Android", "iPhone", "Android" ou '' (em nenhuma loja ainda): o site não promete loja que não tem o app. */
+export function plataformasDoApp(lojas: LojasDoApp): string {
+  if (lojas.ios && lojas.android) return 'iPhone e Android';
+  if (lojas.ios) return 'iPhone';
+  if (lojas.android) return 'Android';
+  return '';
 }
 
 export const GRATIS_PAROQUIA: ItemGratis[] = [
@@ -65,6 +81,8 @@ export const GRATIS_PAROQUIA: ItemGratis[] = [
     titulo: 'Para o fiel, no app',
     texto:
       'Mapa das igrejas, horários de missa e confissão, favoritos com lembrete e a liturgia do dia. O fiel não paga nada.',
+    textoSemLoja:
+      'Mapa das igrejas, horários de missa e confissão, favoritos com lembrete e a liturgia do dia. O app está chegando às lojas, e o fiel não paga nada.',
   },
 ];
 
@@ -156,7 +174,7 @@ export const PLANO_COMPLETO: GrupoPago[] = [
         titulo: 'Pastorais e movimentos',
         pontos: [
           'Membros de cada pastoral com a função: coordenador, vice, secretário, tesoureiro e outras.',
-          'Subgrupos com líder e pedidos de "quero participar" enviados pelo app.',
+          'Grupos com líder e pedidos de "quero participar" enviados pelo app.',
           'Reuniões e atividades da pastoral entram no calendário da comunidade.',
         ],
       },
@@ -449,8 +467,15 @@ export const PERGUNTAS: Array<{ p: string; r: string }> = [
     p: 'E a LGPD?',
     r: 'O Parish trata os dados para a paróquia e segue a Lei Geral de Proteção de Dados. O fiel pode ver, exportar e pedir a exclusão dos próprios dados pelo app ou pelo painel, e a catequese de menores tem o termo do responsável. Os detalhes estão na Política de Privacidade.',
   },
-  {
-    p: 'Precisa instalar alguma coisa?',
-    r: 'A equipe usa o painel no navegador, no computador ou no celular. Os fiéis usam o app Parish, para iPhone e Android.',
-  },
 ];
+
+/** Última pergunta: depende das lojas em que o app já está (`plataformasDoApp`). */
+export function perguntaInstalar(plataformas: string): { p: string; r: string } {
+  const equipe = 'A equipe usa o painel no navegador, no computador ou no celular.';
+  return {
+    p: 'Precisa instalar alguma coisa?',
+    r: plataformas
+      ? `${equipe} Os fiéis usam o app Parish, para ${plataformas}.`
+      : `${equipe} O app Parish para os fiéis está chegando às lojas.`,
+  };
+}

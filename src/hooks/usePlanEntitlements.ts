@@ -79,6 +79,8 @@ const SCOPE_ADMIN_ROLES: readonly string[] = ['PARISH_ADMIN', 'DIOCESAN_ADMIN'];
 
 /** Recarrega no máximo uma vez a cada 30 s quando chega um PLAN_REQUIRED. */
 const REFRESH_ON_ERROR_MS = 30_000;
+/** Recarga automática (volta à aba, vitrine aberta): no máximo uma a cada 60 s. */
+const AUTO_REFRESH_MS = 60_000;
 
 // ---------------------------------------------------------------------------
 // Estado ÚNICO por sessão: menu, guardas de rota, Início e vitrines leem a
@@ -95,6 +97,8 @@ interface Snapshot {
 let snapshot: Snapshot = { key: null, data: null, ready: false };
 let requestSeq = 0;
 let lastErrorRefresh = 0;
+/** Quando começou a última busca (qualquer motivo): base da recarga automática. */
+let lastFetchAt = 0;
 const listeners = new Set<() => void>();
 
 function publish(next: Snapshot) {
@@ -135,6 +139,7 @@ function fetchEntitlements(key: string | null, attempt = 0) {
     return;
   }
   if (snapshot.key !== key) publish({ key, data: null, ready: false });
+  lastFetchAt = Date.now();
 
   const giveUp = () => {
     if (seq !== requestSeq) return;
@@ -169,6 +174,16 @@ function fetchEntitlements(key: string | null, attempt = 0) {
 /** Recarrega os entitlements da sessão atual (ex.: depois de iniciar o teste). */
 export function reloadPlanEntitlements() {
   fetchEntitlements(snapshot.key);
+}
+
+/**
+ * Recarga automática, para o plano que MELHOROU (pagamento confirmado, teste
+ * pedido por outra pessoa, ativação pela plataforma) chegar ao menu sem F5.
+ * Ignora se a última busca tem menos de 60 s (a vitrine remonta; não vira laço).
+ */
+export function refreshPlanEntitlements() {
+  if (!snapshot.key || Date.now() - lastFetchAt < AUTO_REFRESH_MS) return;
+  reloadPlanEntitlements();
 }
 
 /**

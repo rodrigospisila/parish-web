@@ -1,5 +1,6 @@
 import axios from 'axios';
 import api from '../../services/api';
+import { ROLE_LABELS } from '../../contexts/AuthContext';
 
 /**
  * Convites de equipe (contrato C2 da Onda 1) e utilidades compartilhadas pelas
@@ -9,31 +10,31 @@ import api from '../../services/api';
 export type InviteRole = 'PARISH_ADMIN' | 'COMMUNITY_COORDINATOR' | 'PASTORAL_COORDINATOR' | 'VOLUNTEER' | 'FAITHFUL';
 export type InviteStatus = 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
 
-/** Papéis que podem ser convidados, com o que cada um vê e faz (ux-web-13). */
+/** Papéis que podem ser convidados, com o que cada um vê e faz (ux-web-13). Nomes de ROLE_LABELS, a fonte única. */
 export const INVITE_ROLE_OPTIONS: { value: InviteRole; label: string; description: string }[] = [
   {
     value: 'PARISH_ADMIN',
-    label: 'Administração paroquial',
+    label: ROLE_LABELS.PARISH_ADMIN,
     description: 'Cuida de toda a paróquia: comunidades, equipe, membros, dízimo e financeiro.',
   },
   {
     value: 'COMMUNITY_COORDINATOR',
-    label: 'Coordenação de comunidade',
+    label: ROLE_LABELS.COMMUNITY_COORDINATOR,
     description: 'Cuida de uma comunidade: membros, pastorais, escalas e eventos dela.',
   },
   {
     value: 'PASTORAL_COORDINATOR',
-    label: 'Coordenação de pastoral',
+    label: ROLE_LABELS.PASTORAL_COORDINATOR,
     description: 'Monta escalas e acompanha os membros das pastorais que coordena.',
   },
   {
     value: 'VOLUNTEER',
-    label: 'Voluntário(a)',
+    label: ROLE_LABELS.VOLUNTEER,
     description: 'Vê as próprias escalas, confirma presença e pede trocas.',
   },
   {
     value: 'FAITHFUL',
-    label: 'Fiel',
+    label: ROLE_LABELS.FAITHFUL,
     description: 'Usa o app: horários de missa, avisos, dízimo e inscrições da família.',
   },
 ];
@@ -93,14 +94,21 @@ export const MEMBER_INVITE_ROLES: InviteRole[] = ['COMMUNITY_COORDINATOR', 'VOLU
 export const canGrantHolder = (actor: ActorLike | null | undefined): boolean =>
   actor?.role === 'SYSTEM_ADMIN' || (actor?.role === 'PARISH_ADMIN' && !!actor.parishHolder);
 
+/** Convite como o GET /invites devolve (nomes em campos planos, sem objetos aninhados). */
 export interface InviteRecord {
   id: string;
   role: string;
+  /** Rótulo do papel pelo servidor (ex.: "Administrador(a) paroquial titular") */
+  roleLabel?: string | null;
+  /** Convite de titular da paróquia */
+  holder?: boolean;
   name?: string | null;
   email?: string | null;
   phone?: string | null;
   parishId?: string | null;
+  parishName?: string | null;
   communityId?: string | null;
+  communityName?: string | null;
   memberId?: string | null;
   expiresAt: string;
   acceptedAt?: string | null;
@@ -108,9 +116,6 @@ export interface InviteRecord {
   lastSentAt?: string | null;
   createdAt?: string;
   status?: InviteStatus;
-  community?: { id: string; name: string } | null;
-  parish?: { id: string; name: string } | null;
-  invitedBy?: { id: string; name: string } | null;
   invitedByName?: string | null;
 }
 

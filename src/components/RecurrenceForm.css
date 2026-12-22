@@ -70,3 +70,8 @@
 .recurrence-summary strong {
   color: #1d4ed8;
 }
+
+.recurrence-summary .recurrence-count {
+  margin: 6px 0 0;
+  font-weight: 600;
+}

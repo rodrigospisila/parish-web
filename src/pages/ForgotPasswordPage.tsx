@@ -1,19 +1,30 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
+import { phoneForApi } from '../utils/phone';
 import './LoginPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
 /**
+ * Código vindo do link da mensagem (`/forgot-password#token=…`). O fragmento
+ * não vai ao servidor nem ao Referer; `?token=` fica por compatibilidade.
+ */
+function tokenFromUrl(): string {
+  const fromHash = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('token');
+  const fromQuery = new URLSearchParams(window.location.search).get('token');
+  return (fromHash || fromQuery || '').trim();
+}
+
+/**
  * Recuperação de senha por autoatendimento (roadmap 1.4).
- * Etapa 1: solicitar o token (por e-mail ou telefone).
- * Etapa 2: informar o token recebido + nova senha.
- * A resposta da solicitação é sempre genérica (sem enumeração de contas).
+ * Etapa 1: pedir o código (pelo e-mail ou pelo celular da conta).
+ * Etapa 2: informar o código recebido (ou abrir o link da mensagem) + nova senha.
+ * A resposta do pedido é sempre genérica (sem enumeração de contas).
  */
 const ForgotPasswordPage: React.FC = () => {
   const [step, setStep] = useState<'request' | 'reset'>('request');
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [token, setToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -21,13 +32,29 @@ const ForgotPasswordPage: React.FC = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    const fromLink = tokenFromUrl();
+    if (!fromLink) return;
+    setToken(fromLink);
+    setStep('reset');
+    // Tira o código da barra de endereço e do histórico
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []);
+
   const handleRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    const value = identifier.trim();
+    if (!value.includes('@') && !/\d/.test(value)) {
+      setError('Informe o e-mail ou o celular com DDD.');
+      return;
+    }
     setError('');
     setMessage('');
     setLoading(true);
     try {
-      const res = await axios.post(`${API_URL}/auth/forgot-password`, { email });
+      // Com "@" é e-mail; sem "@", celular (nunca os dois)
+      const body = value.includes('@') ? { email: value } : { phone: phoneForApi(value) };
+      const res = await axios.post(`${API_URL}/auth/forgot-password`, body);
       setMessage(res.data.message);
       setStep('reset');
     } catch (err: any) {
@@ -59,7 +86,7 @@ const ForgotPasswordPage: React.FC = () => {
       setNewPassword('');
       setConfirmPassword('');
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Token inválido ou expirado.');
+      setError(err.response?.data?.message || 'O código está errado ou já venceu. Confira o código ou peça outro.');
     } finally {
       setLoading(false);
     }
@@ -68,16 +95,16 @@ const ForgotPasswordPage: React.FC = () => {
   return (
     <div className="login-page">
       <div className="login-card">
-        <h1>Recuperar Senha</h1>
+        <h1>Recuperar senha</h1>
         <p className="login-subtitle">
           {step === 'request'
-            ? 'Informe seu e-mail para receber o código de redefinição'
+            ? 'Informe seu e-mail ou celular para receber o código de redefinição'
             : 'Informe o código recebido e sua nova senha'}
         </p>
 
-        {error && <div className="error-message">{error}</div>}
+        {error && <div className="error-message" role="alert">{error}</div>}
         {message && (
-          <div className="error-message" style={{ background: '#e8f5e9', color: '#1b5e20' }}>
+          <div className="login-success-message" role="status">
             {message}
           </div>
         )}
@@ -85,31 +112,57 @@ const ForgotPasswordPage: React.FC = () => {
         {step === 'request' ? (
           <form onSubmit={handleRequest} className="login-form">
             <div className="form-group">
-              <label htmlFor="fp-email">E-mail</label>
+              <label htmlFor="fp-email">E-mail ou celular</label>
               <input
                 id="fp-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                type="text"
+                inputMode="email"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
                 required
-                placeholder="seu@email.com"
+                placeholder="seu@email.com ou (42) 99999-0000"
               />
             </div>
             <button type="submit" className="login-btn" disabled={loading}>
               {loading ? 'Enviando...' : 'Enviar código'}
             </button>
+            <button
+              type="button"
+              className="login-btn"
+              style={{ background: 'transparent', color: '#666', marginTop: 8 }}
+              onClick={() => {
+                setError('');
+                setMessage('');
+                setStep('reset');
+              }}
+            >
+              Já tenho um código
+            </button>
           </form>
         ) : (
           <form onSubmit={handleReset} className="login-form">
+            <p id="fp-token-help" style={{ margin: '0 0 12px', fontSize: '0.9rem', color: 'var(--parish-text-muted)' }}>
+              O código vai para o e-mail ou o celular da conta e vale por 30 minutos. Na mensagem há um link que já
+              abre esta tela com o código preenchido. Não chegou? Confira a caixa de spam ou peça outro código (o
+              anterior deixa de valer).
+            </p>
             <div className="form-group">
               <label htmlFor="fp-token">Código de redefinição</label>
               <input
                 id="fp-token"
                 type="text"
+                autoComplete="one-time-code"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus={!token}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 required
                 placeholder="cole o código recebido"
+                aria-describedby="fp-token-help"
               />
             </div>
             <div className="form-group">
@@ -117,6 +170,8 @@ const ForgotPasswordPage: React.FC = () => {
               <input
                 id="fp-new"
                 type="password"
+                autoComplete="new-password"
+                autoFocus={!!token}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
@@ -129,6 +184,7 @@ const ForgotPasswordPage: React.FC = () => {
               <input
                 id="fp-confirm"
                 type="password"
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required

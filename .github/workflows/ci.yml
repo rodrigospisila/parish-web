@@ -1,10 +1,9 @@
 # CI do painel (achados B55 e eng-qualidade-08): a Vercel publica a cada push;
 # este workflow avisa quando o commit quebra o type-check ou o build.
 #
-# Node 20 = o mesmo do backend (Dockerfile) e do EAS. A versão de Node do
-# projeto na Vercel é configurada no painel (Settings → Build and Deployment →
-# Node.js Version) e não está no repositório — conferir que é 20.x (ou fixar
-# "engines": { "node": "20.x" } no package.json).
+# Node 22: o 20 saiu de suporte em 30/04/2026. O package.json fixa
+# "engines": { "node": "22.x" }, que a Vercel respeita no build (vale mais que a
+# versão escolhida no painel dela).
 #
 # Lint: o painel ainda NÃO tem ESLint (nem dependência, nem configuração, nem
 # script "lint" no package.json). Quando entrar (typescript-eslint, react-hooks,
@@ -34,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       # O "npm run build" da Vercel é "tsc && vite build"; aqui em passos
@@ -47,7 +46,25 @@ jobs:
         run: npx vite build
       - name: vercel.json válido (cabeçalhos de segurança)
         run: node -e "const v=require('./vercel.json');const h=v.headers?.[0]?.headers?.map(x=>x.key)||[];for(const k of ['Content-Security-Policy','X-Frame-Options','X-Content-Type-Options'])if(!h.includes(k)){console.error('faltando '+k);process.exit(1)};const csp=v.headers[0].headers.find(x=>x.key==='Content-Security-Policy').value;const api=new URL(process.env.VITE_API_URL).origin;const cs=(csp.match(/connect-src([^;]*)/)||[])[1]||'';if(!cs.split(/\s+/).includes(api)){console.error('connect-src da CSP não inclui a API '+api);process.exit(1)}"
-      # Aviso, não bloqueio: um alerta novo publicado não pode derrubar um commit que não mexeu em nada
+      # Aviso, não bloqueio: um alerta novo publicado não pode derrubar um commit
+      # que não mexeu em nada (nem segurar uma correção urgente). O resultado vai
+      # para o resumo da execução, para ser visto sem abrir o log.
       - name: Dependências de produção sem vulnerabilidade alta
         continue-on-error: true
-        run: npm audit --omit=dev --audit-level=high
+        run: |
+          set +e
+          npm audit --omit=dev --audit-level=high > audit.txt
+          status=$?
+          cat audit.txt
+          {
+            echo '### npm audit (dependências de produção)'
+            if [ "$status" -eq 0 ]; then
+              echo 'Nenhuma vulnerabilidade alta ou crítica.'
+            else
+              echo 'Há vulnerabilidade alta ou crítica. Atualizar sem trocar a versão principal (npm update <pacote>) e conferir o build.'
+              echo '```'
+              tail -n 60 audit.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

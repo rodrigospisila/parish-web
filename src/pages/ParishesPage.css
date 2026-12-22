@@ -15,21 +15,6 @@
   margin: 0;
 }
 
-.btn-primary {
-  background: #007bff;
-  color: white;
-  border: none;
-  padding: 0.75rem 1.5rem;
-  border-radius: 8px;
-  font-size: 1rem;
-  cursor: pointer;
-  transition: background 0.3s;
-}
-
-.btn-primary:hover {
-  background: #075AA9;
-}
-
 .filters {
   margin-bottom: 2rem;
 }
@@ -48,87 +33,9 @@
   gap: 1.5rem;
 }
 
-.parish-card {
-  background: white;
-  border-radius: 12px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-  overflow: hidden;
-  transition: transform 0.3s, box-shadow 0.3s;
-}
-
-.parish-card:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-}
-
-.card-header {
-  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-  padding: 1.5rem;
-  color: white;
-}
-
-.card-header h3 {
-  margin: 0 0 0.5rem 0;
-  font-size: 1.25rem;
-}
-
-.diocese-badge {
-  display: inline-block;
-  background: rgba(255, 255, 255, 0.3);
-  padding: 0.25rem 0.75rem;
-  border-radius: 12px;
-  font-size: 0.85rem;
-}
-
-.card-body {
-  padding: 1.5rem;
-}
-
-.card-body p {
-  margin: 0.5rem 0;
-  color: #555;
-  font-size: 0.95rem;
-}
-
-.card-actions {
-  display: flex;
-  gap: 0.5rem;
-  padding: 1rem 1.5rem;
-  border-top: 1px solid #eee;
-}
-
-.btn-edit,
-.btn-delete {
-  flex: 1;
-  padding: 0.5rem;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.9rem;
-  transition: opacity 0.3s;
-}
-
-.btn-edit {
-  background: #28a745;
-  color: white;
-}
-
-.btn-edit:hover {
-  opacity: 0.9;
-}
-
-.btn-delete {
-  background: #dc3545;
-  color: white;
-}
-
-.btn-delete:hover {
-  opacity: 0.9;
-}
-
 .no-results {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   font-size: 1.1rem;
   padding: 3rem;
 }
@@ -140,110 +47,33 @@
   color: #666;
 }
 
-/* Modal */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  background: white;
-  border-radius: 12px;
-  padding: 2rem;
-  width: 90%;
-  max-width: 600px;
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-.modal-content h2 {
-  margin-top: 0;
-  color: #2c3e50;
-}
-
-.form-group {
-  margin-bottom: 1.5rem;
-}
-
-.form-group label {
-  display: block;
-  margin-bottom: 0.5rem;
-  color: #555;
-  font-weight: 500;
-}
-
-.form-group input,
-.form-group select,
-.form-group textarea {
-  width: 100%;
-  padding: 0.75rem;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-  font-size: 1rem;
-}
-
-.form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1rem;
-}
-
-.modal-actions {
-  display: flex;
-  gap: 1rem;
-  margin-top: 2rem;
-}
-
-.btn-cancel,
-.btn-submit {
-  flex: 1;
-  padding: 0.75rem;
-  border: none;
-  border-radius: 6px;
-  font-size: 1rem;
-  cursor: pointer;
-  transition: opacity 0.3s;
-}
-
-.btn-cancel {
-  background: #6c757d;
-  color: white;
-}
-
-.btn-cancel:hover {
-  opacity: 0.9;
-}
-
-.btn-submit {
-  background: #007bff;
-  color: white;
-}
-
-.btn-submit:hover {
-  opacity: 0.9;
-}
-
 @media (max-width: 768px) {
+  .parishes-page {
+    padding: var(--parish-page-padding-mobile);
+  }
+
   .parishes-grid {
     grid-template-columns: 1fr;
   }
 
-  .form-row {
+  .parishes-page .form-row {
     grid-template-columns: 1fr;
   }
 
-  .page-header {
+  .parishes-page .page-header {
     flex-direction: column;
     align-items: flex-start;
     gap: 1rem;
+  }
+
+  .parishes-page .page-header h1 {
+    font-size: var(--parish-page-title-size-mobile);
+  }
+
+  /* Botão principal em largura total, com a altura do próprio texto */
+  .parishes-page .page-header .btn-primary {
+    align-self: stretch;
+    flex: none;
   }
 }
 
@@ -260,7 +90,7 @@
   gap: 16px;
 }
 
-.filters {
+.parishes-page .filters {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
@@ -295,7 +125,7 @@
   cursor: pointer;
   font-size: 0.9rem;
   font-weight: 500;
-  color: #6c757d;
+  color: var(--parish-text-muted);
   transition: all 0.2s ease;
 }
 
@@ -305,7 +135,7 @@
 }
 
 .view-toggle-btn.active {
-  background: #007bff;
+  background: var(--parish-primary-strong);
   color: white;
 }
 
@@ -337,11 +167,11 @@
 
 .selected-count {
   font-weight: 600;
-  color: #007bff;
+  color: var(--parish-primary-strong);
 }
 
 .btn-bulk-delete {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -353,11 +183,11 @@
 }
 
 .btn-bulk-delete:hover {
-  background: #c82333;
+  background: var(--parish-btn-danger-hover);
 }
 
 .btn-clear-selection {
-  background: #6c757d;
+  background: var(--parish-btn-muted-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -369,7 +199,7 @@
 }
 
 .btn-clear-selection:hover {
-  background: #5a6268;
+  background: var(--parish-btn-muted-hover);
 }
 
 .table-controls {
@@ -379,7 +209,7 @@
 }
 
 .btn-export {
-  background: #28a745;
+  background: var(--parish-btn-success-bg);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -391,7 +221,7 @@
 }
 
 .btn-export:hover {
-  background: #218838;
+  background: var(--parish-btn-success-hover);
 }
 
 .items-per-page {
@@ -456,41 +286,8 @@
   max-width: 200px;
 }
 
-.diocese-badge-small {
-  display: inline-block;
-  padding: 4px 10px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-  color: white;
-  font-size: 0.75rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
 .actions-cell {
   white-space: nowrap;
-}
-
-.btn-action {
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 6px;
-  border-radius: 4px;
-  transition: background 0.2s;
-  font-size: 1rem;
-}
-
-.btn-action:hover {
-  background: #e9ecef;
-}
-
-.btn-edit-small:hover {
-  background: #e3f2fd;
-}
-
-.btn-delete-small:hover {
-  background: #ffebee;
 }
 
 /* Paginação */
@@ -517,18 +314,19 @@
 }
 
 .pagination-btn:hover:not(:disabled) {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
-  border-color: #007bff;
+  border-color: var(--parish-btn-primary-bg);
 }
 
 .pagination-btn:disabled {
-  opacity: 0.5;
+  background: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
   cursor: not-allowed;
 }
 
 .pagination-info {
-  color: #6c757d;
+  color: var(--parish-text-muted);
   font-size: 0.9rem;
   margin: 0 12px;
 }
@@ -537,7 +335,7 @@
 .empty-table {
   padding: 48px;
   text-align: center;
-  color: #6c757d;
+  color: var(--parish-text-muted);
 }
 
 .empty-table p {
@@ -551,7 +349,7 @@
     overflow-x: auto;
   }
 
-  .data-table {
+  .parishes-page .data-table {
     min-width: 800px;
   }
 }
@@ -576,12 +374,12 @@
     justify-content: center;
   }
 
-  .filters {
+  .parishes-page .filters {
     flex-direction: column;
   }
 
-  .search-input,
-  .filter-select {
+  .parishes-page .search-input,
+  .parishes-page .filter-select {
     width: 100%;
   }
 }

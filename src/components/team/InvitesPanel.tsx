@@ -102,10 +102,13 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
   };
 
   const scopeName = (invite: InviteRecord) =>
-    invite.community?.name ||
+    invite.communityName ||
     (invite.communityId && communityNames?.[invite.communityId]) ||
-    invite.parish?.name ||
+    invite.parishName ||
     (invite.role === 'PARISH_ADMIN' ? 'Paróquia' : '—');
+
+  // Rótulo do servidor (distingue o titular); sem ele, o rótulo local do papel
+  const roleName = (invite: InviteRecord) => invite.roleLabel || inviteRoleLabel(invite.role);
 
   return (
     <section className="team-invites" aria-labelledby="team-invites-title">
@@ -170,7 +173,7 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
                       {[formatPhoneDisplay(invite.phone), invite.email].filter(Boolean).join(' · ') || 'Sem contato'}
                     </div>
                   </td>
-                  <td>{inviteRoleLabel(invite.role)}</td>
+                  <td>{roleName(invite)}</td>
                   <td>{scopeName(invite)}</td>
                   <td>
                     <span className={`team-pill ${STATUS_TONE[current]}`}>{INVITE_STATUS_LABEL[current]}</span>
@@ -226,7 +229,7 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
           share={share.share}
           name={share.invite.name}
           phone={share.invite.phone}
-          roleLabel={inviteRoleLabel(share.invite.role)}
+          roleLabel={roleName(share.invite)}
           onClose={() => setShare(null)}
           title="Convite reenviado (link novo)"
         />

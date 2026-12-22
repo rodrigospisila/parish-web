@@ -1,5 +1,5 @@
 .users-page {
-  padding: 2rem;
+  padding: var(--parish-page-padding);
 }
 
 .access-denied {
@@ -32,7 +32,7 @@
 }
 
 .btn-primary {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 0.75rem 1.5rem;
@@ -43,11 +43,11 @@
 }
 
 .btn-primary:hover {
-  background: #075AA9;
+  background: var(--parish-btn-primary-hover);
 }
 
 .btn-export {
-  background: #6c757d;
+  background: var(--parish-btn-muted-bg);
   color: white;
   border: none;
   padding: 0.75rem 1.5rem;
@@ -58,7 +58,7 @@
 }
 
 .btn-export:hover {
-  background: #5a6268;
+  background: var(--parish-btn-muted-hover);
 }
 
 /* Filtros Section */
@@ -85,7 +85,7 @@
   font-size: 1rem;
 }
 
-.filter-select {
+.users-page .filter-select {
   flex: 1;
   min-width: 150px;
   padding: 0.75rem;
@@ -93,6 +93,47 @@
   border-radius: 8px;
   font-size: 1rem;
   background: white;
+}
+
+/* Escopo amplo: filtro "Sem comunidade" ao lado da busca de comunidade */
+.users-page .filters-row .search-select {
+  flex: 1;
+  min-width: 200px;
+}
+
+/* Combobox de comunidade com a mesma altura e o mesmo texto dos selects vizinhos */
+.users-page .filters-row .search-select-toggle {
+  min-height: 100%;
+  padding: 0.75rem;
+  font-size: 1rem;
+  color: #333;
+}
+
+.users-page .filters-row .search-select-toggle .search-select-placeholder {
+  color: #333;
+}
+
+.users-page .filters-row .search-select-toggle .search-select-caret {
+  color: #333;
+  font-size: 0.9rem;
+}
+
+/* No computador a busca leva o espaço para o texto de ajuda caber inteiro
+   (no celular a linha vira coluna e a base de 340 px seria a altura) */
+@media (min-width: 769px) {
+  .users-page .filters-row .search-input {
+    flex: 2 1 340px;
+  }
+}
+
+.users-page .users-no-community {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: var(--parish-touch-target);
+  font-size: 0.95rem;
+  color: #333;
+  cursor: pointer;
 }
 
 .view-controls {
@@ -120,7 +161,7 @@
 }
 
 .toggle-btn.active {
-  background: #007bff;
+  background: var(--parish-primary-strong);
   color: white;
 }
 
@@ -178,7 +219,7 @@
 }
 
 .btn-bulk-clear {
-  background: #6c757d;
+  background: var(--parish-btn-muted-bg);
   color: white;
   border: none;
   padding: 0.5rem 1rem;
@@ -188,7 +229,7 @@
 }
 
 .btn-bulk-clear:hover {
-  background: #5a6268;
+  background: var(--parish-btn-muted-hover);
 }
 
 /* Results Info */
@@ -203,6 +244,11 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
   gap: 1.5rem;
+}
+
+/* Rodapé do cartão quebra linha: com até 5 ações (Redefinir 2FA, Excluir...), nenhuma fica cortada */
+.users-page .entity-card-footer {
+  flex-wrap: wrap;
 }
 
 .user-card {
@@ -235,22 +281,15 @@
   flex-wrap: wrap;
 }
 
-.role-badge,
-.status-badge {
-  display: inline-block;
-  background: rgba(255, 255, 255, 0.3);
-  padding: 0.25rem 0.75rem;
-  border-radius: 12px;
-  font-size: 0.75rem;
-  font-weight: 600;
+/* Selo de situação (cores em .status-badge.green/.gray): preso na página e
+   alinhado à etiqueta da função na mesma linha */
+.users-page .status-badge {
+  line-height: 1.4;
+  vertical-align: middle;
 }
 
-.status-badge.active {
-  background: rgba(40, 167, 69, 0.9);
-}
-
-.status-badge.inactive {
-  background: rgba(220, 53, 69, 0.9);
+.users-page .entity-chips {
+  align-items: center;
 }
 
 .card-body {
@@ -268,53 +307,6 @@
   gap: 0.5rem;
   padding: 1rem 1.5rem;
   border-top: 1px solid #eee;
-}
-
-.btn-edit,
-.btn-activate,
-.btn-deactivate,
-.btn-delete {
-  flex: 1;
-  padding: 0.5rem;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.9rem;
-  transition: opacity 0.3s;
-  color: white;
-}
-
-.btn-edit {
-  background: #28a745;
-}
-
-.btn-edit:hover {
-  opacity: 0.9;
-}
-
-.btn-activate {
-  background: #17a2b8;
-}
-
-.btn-activate:hover {
-  opacity: 0.9;
-}
-
-.btn-deactivate {
-  background: #ffc107;
-  color: #000;
-}
-
-.btn-deactivate:hover {
-  opacity: 0.9;
-}
-
-.btn-delete {
-  background: #dc3545;
-}
-
-.btn-delete:hover {
-  opacity: 0.9;
 }
 
 /* Table Styles */
@@ -382,26 +374,6 @@
   white-space: nowrap;
 }
 
-.btn-icon {
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 0.72rem;
-  font-weight: 600;
-  min-width: 64px;
-  padding: 0.35rem 0.5rem;
-  border-radius: 4px;
-  transition: background 0.2s;
-}
-
-.btn-icon:hover {
-  background: #e9ecef;
-}
-
-.btn-icon.danger:hover {
-  background: #f8d7da;
-}
-
 .role-badge-small {
   display: inline-block;
   background: #e9ecef;
@@ -432,7 +404,7 @@
 
 .no-results-cell {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   padding: 3rem !important;
 }
 
@@ -473,7 +445,7 @@
 
 .no-results {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   font-size: 1.1rem;
   padding: 3rem;
 }
@@ -592,7 +564,7 @@
 .checklist-count {
   display: block;
   margin-top: 0.4rem;
-  color: #28a745;
+  color: var(--parish-success-ink);
   font-weight: 500;
 }
 
@@ -620,21 +592,21 @@
 }
 
 .btn-cancel {
-  background: #6c757d;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
 }
 
 .btn-cancel:hover {
-  opacity: 0.9;
+  background: var(--parish-btn-secondary-hover);
 }
 
 .btn-submit {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
 }
 
 .btn-submit:hover {
-  opacity: 0.9;
+  background: var(--parish-btn-primary-hover);
 }
 
 /* Responsive */
@@ -643,14 +615,21 @@
     overflow-x: auto;
   }
   
-  .data-table {
+  /* Largura mínima só na tabela desta página (a regra solta valia para todas as
+     tabelas do painel e escondia as ações no celular) */
+  .users-page .data-table {
     min-width: 800px;
+  }
+
+  /* Sombra na borda que ainda tem colunas: mostra que a tabela rola para o lado */
+  .users-page .table-container.entity-table {
+    background: var(--parish-scroll-hint-bg);
   }
 }
 
 @media (max-width: 768px) {
   .users-page {
-    padding: 1rem;
+    padding: var(--parish-page-padding-mobile);
   }
 
   .users-grid {
@@ -667,9 +646,28 @@
     gap: 1rem;
   }
 
+  .users-page .page-header h1 {
+    font-size: var(--parish-page-title-size-mobile);
+  }
+
   .header-actions {
     width: 100%;
     justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  /* Botões do cabeçalho quebram linha; "+ Convidar" ocupa a primeira inteira */
+  .users-page .header-actions {
+    gap: 0.5rem;
+  }
+
+  .users-page .header-actions > * {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+
+  .users-page .header-actions .btn-primary {
+    flex-basis: 100%;
   }
 
   .filters-row {
@@ -703,20 +701,14 @@
     flex-wrap: wrap;
   }
 
-  .btn-edit,
-  .btn-activate,
-  .btn-deactivate,
-  .btn-delete {
-    flex: 1 1 45%;
-  }
-
   .pagination {
     flex-wrap: wrap;
   }
 }
 
-/* Active Filters Banner */
-.active-filters-banner {
+/* Banner de filtros ativos: preso na página (as cópias soltas de Escalas e
+   Eventos repintavam este e vice-versa) */
+.users-page .active-filters-banner {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -729,26 +721,26 @@
   gap: 1rem;
 }
 
-.active-filters-info {
+.users-page .active-filters-info {
   display: flex;
   align-items: center;
   gap: 1rem;
   flex-wrap: wrap;
 }
 
-.filter-count {
+.users-page .filter-count {
   font-weight: 600;
   font-size: 1rem;
   white-space: nowrap;
 }
 
-.active-filter-tags {
+.users-page .active-filter-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
 }
 
-.filter-tag {
+.users-page .filter-tag {
   display: inline-flex;
   align-items: center;
   background: rgba(255, 255, 255, 0.2);
@@ -758,7 +750,7 @@
   gap: 0.5rem;
 }
 
-.remove-filter {
+.users-page .remove-filter {
   background: none;
   border: none;
   color: white;
@@ -770,11 +762,11 @@
   transition: opacity 0.2s;
 }
 
-.remove-filter:hover {
+.users-page .remove-filter:hover {
   opacity: 1;
 }
 
-.btn-clear-filters {
+.users-page .btn-clear-filters {
   background: rgba(255, 255, 255, 0.2);
   color: white;
   border: 1px solid rgba(255, 255, 255, 0.4);
@@ -786,22 +778,22 @@
   white-space: nowrap;
 }
 
-.btn-clear-filters:hover {
+.users-page .btn-clear-filters:hover {
   background: rgba(255, 255, 255, 0.3);
 }
 
 @media (max-width: 768px) {
-  .active-filters-banner {
+  .users-page .active-filters-banner {
     flex-direction: column;
     align-items: flex-start;
   }
 
-  .active-filters-info {
+  .users-page .active-filters-info {
     flex-direction: column;
     align-items: flex-start;
   }
 
-  .btn-clear-filters {
+  .users-page .btn-clear-filters {
     width: 100%;
     text-align: center;
   }

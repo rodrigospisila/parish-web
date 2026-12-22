@@ -16,7 +16,7 @@
 }
 
 .btn-primary {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 0.75rem 1.5rem;
@@ -27,7 +27,7 @@
 }
 
 .btn-primary:hover {
-  background: #075AA9;
+  background: var(--parish-btn-primary-hover);
 }
 
 /* Filters */
@@ -48,7 +48,7 @@
   font-size: 1rem;
 }
 
-.filter-select {
+.schedules-page .filter-select {
   flex: 1;
   padding: 0.75rem;
   border: 1px solid #ddd;
@@ -276,22 +276,22 @@
 }
 
 .btn-create {
-  background: #28a745;
+  background: var(--parish-btn-success-bg);
   color: white;
 }
 
 .btn-add {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
 }
 
 .btn-delete {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
 }
 
 .btn-checkin {
-  background: #28a745;
+  background: var(--parish-btn-success-bg);
   color: white;
 }
 
@@ -301,13 +301,13 @@
 }
 
 .btn-remove {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
 }
 
 .no-results {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   font-size: 1.1rem;
   padding: 3rem;
 }
@@ -333,7 +333,9 @@
   z-index: 1000;
 }
 
-.modal-content {
+/* Presos à tela de Escalas (antes vazavam e estreitavam os modais de outras telas).
+   O :where mantém o mesmo peso de antes, para os modais daqui não mudarem. */
+.schedules-page :where(.modal-content) {
   background: white;
   border-radius: 12px;
   padding: 2rem;
@@ -343,7 +345,7 @@
   overflow-y: auto;
 }
 
-.modal-large {
+.schedules-page :where(.modal-large) {
   max-width: 800px;
 }
 
@@ -402,21 +404,21 @@
 }
 
 .btn-cancel {
-  background: #6c757d;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
 }
 
 .btn-cancel:hover {
-  opacity: 0.9;
+  background: var(--parish-btn-secondary-hover);
 }
 
 .btn-submit {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
 }
 
 .btn-submit:hover {
-  opacity: 0.9;
+  background: var(--parish-btn-primary-hover);
 }
 
 /* Detail Modal */
@@ -527,7 +529,7 @@
   color: #2c3e50;
 }
 
-.role-badge {
+.schedules-page .role-badge {
   display: inline-block;
   background: #e9ecef;
   padding: 0.15rem 0.5rem;
@@ -535,6 +537,7 @@
   font-size: 0.75rem;
   color: #495057;
   width: fit-content;
+  text-transform: none;
 }
 
 .member-phone {
@@ -551,10 +554,6 @@
   font-size: 0.9rem;
 }
 
-.status-pending {
-  color: #856404;
-  font-size: 0.9rem;
-}
 
 .assignment-filters {
   display: flex;
@@ -575,14 +574,14 @@
 }
 
 .assignment-filter:hover {
-  border-color: #007bff;
-  color: #007bff;
+  border-color: var(--parish-primary-strong);
+  color: var(--parish-primary-strong);
 }
 
 .assignment-filter.active {
-  border-color: #007bff;
+  border-color: var(--parish-primary-strong);
   color: #fff;
-  background: #007bff;
+  background: var(--parish-primary-strong);
 }
 
 .assignment-status-summary {
@@ -1024,18 +1023,8 @@
   font-size: 0.85rem;
 }
 
-.btn-submit:disabled {
-  background: #6c757d;
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.btn-submit:disabled:hover {
-  opacity: 0.6;
-}
-
 /* Active Filters Banner */
-.active-filters-banner {
+.schedules-page .active-filters-banner {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1048,26 +1037,26 @@
   gap: 1rem;
 }
 
-.active-filters-info {
+.schedules-page .active-filters-info {
   display: flex;
   align-items: center;
   gap: 1rem;
   flex-wrap: wrap;
 }
 
-.filter-count {
+.schedules-page .filter-count {
   font-weight: 600;
   font-size: 1rem;
   white-space: nowrap;
 }
 
-.active-filter-tags {
+.schedules-page .active-filter-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
 }
 
-.filter-tag {
+.schedules-page .filter-tag {
   display: inline-flex;
   align-items: center;
   background: rgba(255, 255, 255, 0.2);
@@ -1077,7 +1066,7 @@
   gap: 0.5rem;
 }
 
-.remove-filter {
+.schedules-page .remove-filter {
   background: none;
   border: none;
   color: white;
@@ -1089,11 +1078,11 @@
   transition: opacity 0.2s;
 }
 
-.remove-filter:hover {
+.schedules-page .remove-filter:hover {
   opacity: 1;
 }
 
-.btn-clear-filters {
+.schedules-page .btn-clear-filters {
   background: rgba(255, 255, 255, 0.2);
   color: white;
   border: 1px solid rgba(255, 255, 255, 0.4);
@@ -1105,7 +1094,7 @@
   white-space: nowrap;
 }
 
-.btn-clear-filters:hover {
+.schedules-page .btn-clear-filters:hover {
   background: rgba(255, 255, 255, 0.3);
 }
 
@@ -1114,17 +1103,17 @@
     grid-template-columns: 1fr;
   }
 
-  .active-filters-banner {
+  .schedules-page .active-filters-banner {
     flex-direction: column;
     align-items: flex-start;
   }
 
-  .active-filters-info {
+  .schedules-page .active-filters-info {
     flex-direction: column;
     align-items: flex-start;
   }
 
-  .btn-clear-filters {
+  .schedules-page .btn-clear-filters {
     width: 100%;
     text-align: center;
   }
@@ -1902,7 +1891,7 @@
 }
 
 .schedules-eyebrow,
-.section-kicker {
+.schedules-page .section-kicker {
   display: inline-block;
   color: #5f748b;
   font-size: 0.78rem;
@@ -1912,7 +1901,7 @@
 }
 
 .schedules-hero-copy p,
-.section-description {
+.schedules-page .section-description {
   margin: 0.8rem 0 0;
   color: #66788c;
   line-height: 1.65;
@@ -1928,6 +1917,8 @@
 
 .schedules-hero-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   align-items: flex-start;
   justify-content: flex-end;
 }
@@ -1996,6 +1987,14 @@
   line-height: 1;
 }
 
+/* Período dos números calculados sobre a janela carregada */
+.schedules-page .schedule-summary-card small {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--parish-text-muted);
+  font-size: 0.75rem;
+}
+
 .coordinator-overview {
   padding: 1.35rem 1.45rem;
   margin-bottom: 1.25rem;
@@ -2032,9 +2031,26 @@
 }
 
 .coordinator-period-sep {
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-weight: 700;
   padding-bottom: 0.7rem;
+}
+
+/* No calendário o período é o mês exibido (no lugar dos campos De/Até) */
+.schedules-page .coordinator-period-note {
+  margin: 0;
+  align-self: center;
+  color: var(--parish-text-muted);
+  font-size: 0.9rem;
+}
+
+/* "Ver escalas anteriores" acima da lista */
+.schedules-page .schedules-past-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-start;
+  margin-bottom: 1rem;
 }
 
 .coordinator-actions {
@@ -2053,7 +2069,8 @@
   min-width: 150px;
 }
 
-.coordinator-date-field span {
+.coordinator-date-field span,
+.coordinator-date-field > label {
   color: #66788c;
   font-size: 0.78rem;
   font-weight: 700;
@@ -2152,15 +2169,15 @@
   border-color: #d7e2ee;
 }
 
-.active-filters-banner {
+.schedules-page .active-filters-banner {
   background: #eef5ff;
   color: #224261;
   border: 1px solid #d6e4ff;
   box-shadow: none;
 }
 
-.filter-tag,
-.btn-clear-filters {
+.schedules-page .filter-tag,
+.schedules-page .btn-clear-filters {
   background: #fff;
   color: #224261;
   border: 1px solid #d6e4ff;
@@ -2390,7 +2407,7 @@
 }
 
 .schedule-card-meta-item span {
-  color: #70849a;
+  color: var(--parish-text-muted);
   font-size: 0.74rem;
   font-weight: 800;
   letter-spacing: 0.03em;
@@ -2421,6 +2438,12 @@
   border-top: none;
   border-left: 1px solid #e8eef5;
   background: #f9fbfd;
+}
+
+/* Botões do cartão no tamanho do texto: o flex: 1 de .btn-delete de outras
+   telas fazia o "Excluir" crescer até a altura do cartão */
+.schedules-page .schedule-card-actions .btn-small {
+  flex: 0 0 auto;
 }
 
 .btn-surface {
@@ -2495,6 +2518,11 @@
   .schedules-primary-action {
     width: 100%;
   }
+
+  /* "Nova escala" na linha toda; "Escala avulsa" e "Gerar rodízio" lado a lado embaixo */
+  .schedules-page .schedules-hero-actions .overview-action-button {
+    flex: 1 1 40%;
+  }
 }
 
 @media (max-width: 640px) {
@@ -2508,13 +2536,37 @@
   }
 
   .schedules-hero-copy h1 {
-    font-size: 1.8rem;
+    font-size: var(--parish-page-title-size-mobile);
   }
 
-  .schedules-hero-stats,
-  .schedule-card-meta-grid,
-  .coordinator-summary-grid {
+  .schedule-card-meta-grid {
     grid-template-columns: 1fr;
+  }
+
+  /* Números em duas colunas compactas: um por linha empurrava as escalas
+     para três telas abaixo. O prefixo vence a regra auto-fit do fim do arquivo. */
+  .schedules-page .schedules-hero-stats,
+  .schedules-page .coordinator-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  .schedules-page .schedule-summary-card {
+    padding: 0.75rem 0.85rem;
+  }
+
+  .schedules-page .schedule-summary-card span {
+    font-size: 0.72rem;
+  }
+
+  .schedules-page .schedule-summary-card strong {
+    margin-top: 0.35rem;
+    font-size: 1.5rem;
+  }
+
+  /* Com "De" e "Até" quebrando linha, a seta ficava sozinha */
+  .schedules-page .coordinator-period-sep {
+    display: none;
   }
 
   .coordinator-date-filters,
@@ -2787,13 +2839,15 @@
   display: none;
 }
 
+/* Só esconde o resto quando a visão de impressão da escala está na tela: o CSS é
+   único no painel, e "body *" solto deixava o Ctrl+P das outras telas em branco. */
 @media print {
-  body * {
+  body:has(.schedule-print-view) * {
     visibility: hidden;
   }
 
-  .schedule-print-view,
-  .schedule-print-view * {
+  body:has(.schedule-print-view) .schedule-print-view,
+  body:has(.schedule-print-view) .schedule-print-view * {
     visibility: visible;
   }
 
@@ -2934,7 +2988,7 @@
 
 .coordinator-schedule-table td small {
   display: block;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   margin-top: 2px;
 }
 
@@ -2954,11 +3008,11 @@
 }
 
 .coordinator-schedule-table td.num.ok {
-  color: #2e9d62;
+  color: var(--parish-success-ink);
 }
 
 .coordinator-schedule-table td.num.warn {
-  color: #c78216;
+  color: var(--parish-warning-ink);
 }
 
 .coordinator-schedule-table td.num.danger {
@@ -2977,7 +3031,7 @@
 }
 
 .overview-caret {
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-size: 0.85rem;
   line-height: 1.4;
   transition: transform 0.15s;
@@ -2999,7 +3053,7 @@ tr.overview-row.is-open td {
 
 .overview-expand-empty {
   margin: 0.3rem 0 0;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-style: italic;
   font-size: 0.85rem;
 }
@@ -3027,7 +3081,7 @@ tr.overview-row.is-open td {
 }
 
 .overview-member-pill em {
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-style: normal;
   font-size: 0.78rem;
 }
@@ -3043,7 +3097,7 @@ tr.overview-row.is-open td {
 
 .overview-member-status.st-present {
   background: #e7f6ee;
-  color: #2e9d62;
+  color: var(--parish-success-ink);
 }
 
 .overview-member-status.st-confirmed {
@@ -3053,7 +3107,7 @@ tr.overview-row.is-open td {
 
 .overview-member-status.st-pending {
   background: #fdf3e3;
-  color: #c78216;
+  color: var(--parish-warning-ink);
 }
 
 .overview-member-status.st-declined {
@@ -3067,7 +3121,7 @@ tr.overview-row.is-open td {
   align-items: center;
   gap: 0.28rem;
   background: #fdf3e3;
-  color: #a96a0d;
+  color: var(--parish-warning-ink);
   border: 1px solid #f2d9ac;
   font-size: 0.68rem;
   font-weight: 800;
@@ -3133,6 +3187,31 @@ tr.overview-row.is-open td {
   background: #f5f7fa;
 }
 
+@media (max-width: 768px) {
+  .schedules-page .cal-nav button {
+    width: var(--parish-touch-target);
+    height: var(--parish-touch-target);
+  }
+}
+
+/* Escala cancelada no resumo: selo "Cancelada" + título riscado */
+.schedules-page .schedule-cancelled-badge {
+  margin-left: 0.35rem;
+  vertical-align: middle;
+}
+
+.schedules-page .cal-pill.is-cancelled .cal-pill-title,
+.schedules-page tr.overview-row.is-cancelled .overview-title-line strong,
+.schedules-page .coordinator-schedule-card.is-cancelled h3 {
+  text-decoration: line-through;
+}
+
+.schedules-page .cal-pill.is-cancelled {
+  background: #f1f3f5;
+  border-color: #d8dee6;
+  color: var(--parish-text-muted);
+}
+
 .cal-month-label {
   min-width: 170px;
   text-align: center;
@@ -3167,7 +3246,7 @@ tr.overview-row.is-open td {
   font-size: 0.68rem;
   font-weight: 800;
   letter-spacing: 0.06em;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   padding: 0.25rem 0;
 }
 
@@ -3231,12 +3310,12 @@ tr.overview-row.is-open td {
 .cal-pill.is-empty {
   background: #fdf3e3;
   border-color: #f2d9ac;
-  color: #a96a0d;
+  color: var(--parish-warning-ink);
 }
 
 .cal-pill.is-empty.is-active {
-  background: #c78216;
-  border-color: #c78216;
+  background: var(--parish-btn-warning-bg);
+  border-color: var(--parish-btn-warning-bg);
   color: #fff;
 }
 
@@ -3290,14 +3369,14 @@ tr.overview-row.is-open td {
   background: transparent;
   font-size: 1.3rem;
   line-height: 1;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   cursor: pointer;
 }
 
 .cal-hint {
   margin: 0.7rem 0 0;
   text-align: center;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-size: 0.85rem;
 }
 
@@ -3387,7 +3466,7 @@ tr.overview-row.is-open td {
 
 .cal-member-badge.st-present {
   background: #e7f6ee;
-  color: #2e9d62;
+  color: var(--parish-success-ink);
 }
 
 .cal-member-badge.st-confirmed {
@@ -3397,7 +3476,7 @@ tr.overview-row.is-open td {
 
 .cal-member-badge.st-pending {
   background: #fdf3e3;
-  color: #c78216;
+  color: var(--parish-warning-ink);
 }
 
 .cal-member-badge.st-declined {
@@ -3407,7 +3486,7 @@ tr.overview-row.is-open td {
 
 .cal-member-empty {
   font-size: 0.66rem;
-  color: #b3bcc7;
+  color: var(--parish-text-muted);
   font-style: italic;
   padding: 1px 2px;
 }
@@ -3590,7 +3669,7 @@ tr.overview-row.is-open td {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
 }
 
 .manage-kpi.is-pending {
@@ -3640,7 +3719,7 @@ tr.overview-row.is-open td {
 .manage-side-hint {
   margin: 0.3rem 0 0.8rem;
   font-size: 0.78rem;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
 }
 
 .manage-side .pastoral-progress-grid {
@@ -3707,9 +3786,44 @@ tr.overview-row.is-open td {
 }
 
 @media (max-width: 900px) {
-  .manage-body {
-    grid-template-columns: 1fr;
+  /* Celular: o modal inteiro rola (cabeçalho e números não prendem a lista numa fresta) */
+  .modal-content.modal-manage {
+    height: 100dvh;
+    max-height: 100dvh;
     overflow-y: auto;
+  }
+
+  .manage-topbar {
+    padding: 0.8rem 1rem;
+    gap: 0.6rem;
+  }
+
+  .manage-kpis {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0.6rem 1rem;
+    gap: 0.5rem;
+  }
+
+  .manage-kpi {
+    flex: 0 0 auto;
+    min-width: 92px;
+    padding: 0.45rem 0.7rem;
+  }
+
+  .manage-body {
+    flex: none;
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+
+  .manage-side,
+  .manage-main {
+    overflow: visible;
+  }
+
+  .manage-main {
+    padding: 1rem;
   }
 
   .manage-side {
@@ -3746,8 +3860,11 @@ tr.overview-row.is-open td {
 
 .manage-main .assignment-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.45rem;
   justify-self: end;
+  max-width: 360px;
 }
 
 .member-avatar img {
@@ -3767,7 +3884,7 @@ tr.overview-row.is-open td {
 .member-pastoral {
   font-size: 0.76rem;
   font-weight: 700;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
@@ -3791,7 +3908,7 @@ tr.overview-row.is-open td {
 }
 
 .member-contacts .muted {
-  color: #b3bcc7;
+  color: var(--parish-text-muted);
 }
 
 @media (max-width: 720px) {
@@ -3803,6 +3920,11 @@ tr.overview-row.is-open td {
   .manage-main .assignment-actions {
     justify-self: start;
     align-items: flex-start;
+  }
+
+  .manage-main .assignment-actions {
+    justify-content: flex-start;
+    max-width: none;
   }
 }
 
@@ -3832,7 +3954,7 @@ tr.overview-row.is-open td {
 .pastoral-full-tag {
   display: inline-block;
   margin-top: 4px;
-  color: #2e9d62;
+  color: var(--parish-success-ink);
   font-weight: 800;
 }
 
@@ -3975,7 +4097,7 @@ tr.overview-row.is-open td {
 }
 
 .assign-row-member-copy small {
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4066,7 +4188,7 @@ tr.overview-row.is-open td {
 }
 
 .member-swap-note em {
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-style: normal;
 }
 
@@ -4102,7 +4224,7 @@ tr.overview-row.is-open td {
 /* Casal incompleto (escalado sem o cônjuge) */
 .couple-chip.is-warn {
   background: #fdf3e3;
-  color: #a96a0d;
+  color: var(--parish-warning-ink);
   border-color: #f2d9ac;
 }
 
@@ -4131,7 +4253,7 @@ tr.overview-row.is-open td {
 
 .assign-target-member small {
   display: block;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   font-size: 0.8rem;
 }
 
@@ -4155,7 +4277,7 @@ tr.overview-row.is-open td {
 .assign-target-note.is-warn {
   background: #fdf3e3;
   border: 1px solid #f2d9ac;
-  color: #a96a0d;
+  color: var(--parish-warning-ink);
 }
 
 .assign-target-note.is-choice {
@@ -4262,7 +4384,7 @@ button.couple-chip.is-action:hover {
 }
 
 .group-picker-info small {
-  color: #8b97a4;
+  color: var(--parish-text-muted);
 }
 
 /* ===== Agenda fixa sem escala (pendencias do coordenador) ===== */

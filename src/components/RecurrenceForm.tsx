@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { DateInput } from './DateInput';
-import { formatEndDateBR } from '../utils/recurrenceHelper';
+import { formatEndDateBR, generateRecurrenceDates, type RecurrenceType } from '../utils/recurrenceHelper';
 import './RecurrenceForm.css';
 
 interface RecurrenceFormProps {
@@ -9,6 +9,8 @@ interface RecurrenceFormProps {
   recurrenceInterval: number;
   recurrenceDays: string;
   recurrenceEndDate: string;
+  /** Início do evento ('AAAA-MM-DDTHH:mm'): para contar quantos eventos a série cria */
+  startDate?: string;
   onChange: (field: string, value: any) => void;
 }
 
@@ -44,9 +46,22 @@ const RecurrenceForm: React.FC<RecurrenceFormProps> = ({
   recurrenceInterval,
   recurrenceDays,
   recurrenceEndDate,
+  startDate,
   onChange,
 }) => {
+  const uid = useId();
   const selectedDays = parseSelectedDays(recurrenceDays);
+  // Prévia da série: cada data vira um evento separado
+  const previewDates =
+    startDate && recurrenceType
+      ? generateRecurrenceDates(startDate, {
+          type: recurrenceType as RecurrenceType,
+          interval: recurrenceInterval,
+          days: selectedDays,
+          endDate: recurrenceEndDate || undefined,
+        })
+      : [];
+  const formatDay = (value: string) => new Date(value).toLocaleDateString('pt-BR');
 
   const toggleDay = (day: number) => {
     const days = selectedDays.includes(day)
@@ -66,8 +81,8 @@ const RecurrenceForm: React.FC<RecurrenceFormProps> = ({
       </div>
 
       <div className="form-group">
-        <label>Tipo de recorrência *</label>
-        <select value={recurrenceType} onChange={(event) => onChange('recurrenceType', event.target.value)} required>
+        <label htmlFor={`${uid}-tipo`}>Tipo de recorrência *</label>
+        <select id={`${uid}-tipo`} value={recurrenceType} onChange={(event) => onChange('recurrenceType', event.target.value)} required>
           <option value="">Selecione o tipo</option>
           {recurrenceTypes.map((type) => (
             <option key={type.value} value={type.value}>
@@ -79,13 +94,14 @@ const RecurrenceForm: React.FC<RecurrenceFormProps> = ({
 
       {recurrenceType && recurrenceType !== 'CUSTOM' && (
         <div className="form-group">
-          <label>
+          <label htmlFor={`${uid}-intervalo`}>
             Repetir a cada{' '}
             {recurrenceType === 'DAILY' && 'dia(s)'}
             {recurrenceType === 'WEEKLY' && 'semana(s)'}
             {recurrenceType === 'MONTHLY' && 'mês(es)'}
           </label>
           <input
+            id={`${uid}-intervalo`}
             type="number"
             min="1"
             max="12"
@@ -98,13 +114,14 @@ const RecurrenceForm: React.FC<RecurrenceFormProps> = ({
 
       {recurrenceType === 'CUSTOM' && (
         <div className="form-group">
-          <label>Dias da semana *</label>
-          <div className="weekday-selector">
+          <label id={`${uid}-dias`}>Dias da semana *</label>
+          <div className="weekday-selector" role="group" aria-labelledby={`${uid}-dias`}>
             {weekDays.map((day) => (
               <button
                 key={day.value}
                 type="button"
                 className={`weekday-btn ${selectedDays.includes(day.value) ? 'selected' : ''}`}
+                aria-pressed={selectedDays.includes(day.value)}
                 onClick={() => toggleDay(day.value)}
               >
                 {day.label}
@@ -115,8 +132,8 @@ const RecurrenceForm: React.FC<RecurrenceFormProps> = ({
       )}
 
       <div className="form-group">
-        <label>Data de término</label>
-        <DateInput value={recurrenceEndDate} onChange={(value) => onChange('recurrenceEndDate', value)} />
+        <label htmlFor={`${uid}-termino`}>Data de término</label>
+        <DateInput id={`${uid}-termino`} value={recurrenceEndDate} onChange={(value) => onChange('recurrenceEndDate', value)} />
       </div>
 
       <div className="recurrence-summary">
@@ -131,6 +148,19 @@ const RecurrenceForm: React.FC<RecurrenceFormProps> = ({
             .join(', ')}`}
         {!recurrenceType && 'Selecione uma recorrência'}
         {recurrenceEndDate && ` até ${formatEndDateBR(recurrenceEndDate)}`}
+        {previewDates.length > 0 && (
+          <p className="recurrence-count">
+            {previewDates.length === 1
+              ? `Será criado 1 evento, em ${formatDay(previewDates[0])}.`
+              : `Serão criados ${previewDates.length} eventos separados, de ${formatDay(previewDates[0])} a ${formatDay(
+                  previewDates[previewDates.length - 1],
+                )}.`}
+            {!recurrenceEndDate && ' Sem data de término, a série para em 52 eventos.'}
+          </p>
+        )}
+        {startDate && recurrenceType && previewDates.length === 0 && (
+          <p className="recurrence-count">Nenhuma data cai nessa regra: confira os dias e a data de término.</p>
+        )}
       </div>
     </div>
   );

@@ -57,12 +57,14 @@ export function isHolderPeerTarget(actor: Actor | null | undefined, target: Targ
  * só se gerencia quem tem papel ESTRITAMENTE abaixo do seu e está no seu
  * escopo (diocese / paróquia / comunidade) — ou, para o titular, os outros
  * administradores paroquiais não titulares da paróquia (isHolderPeerTarget).
- * Vale para editar, desativar e gerar senha provisória.
+ * Vale para editar, desativar e gerar senha provisória. A própria conta nunca
+ * (nem a do administrador do sistema: desativá-la tiraria o acesso de quem
+ * administra a plataforma); os próprios dados se mudam em Minha conta.
  */
 export function canManageUserTarget(actor: Actor | null | undefined, target: Target): boolean {
   if (!actor?.role || !USER_MANAGER_ROLES.includes(actor.role)) return false;
-  if (actor.role === 'SYSTEM_ADMIN') return true;
   if (target.id === actor.id) return false;
+  if (actor.role === 'SYSTEM_ADMIN') return true;
   if (isHolderPeerTarget(actor, target)) return true;
   const actorLevel = ROLE_LEVELS[actor.role];
   const targetLevel = ROLE_LEVELS[target.role];

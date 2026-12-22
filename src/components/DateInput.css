@@ -3,22 +3,44 @@
 .time-br {
   position: relative;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 0.3rem;
   width: 100%;
   min-width: 0;
 }
 
+/* Linha de erro embaixo do campo (a quebra de linha a tira da fila do campo) */
+.date-br > .date-br__error,
+.time-br > .date-br__error {
+  flex: 0 0 100%;
+  margin-top: 0;
+}
+
+/* Na barra de filtros a data fica do tamanho do campo, não da largura toda */
+.filters > .date-br {
+  flex: 0 1 auto;
+  width: auto;
+}
+
 .date-br > input[type='text'],
-.time-br > input[type='text'] {
+.time-br__field > input[type='text'] {
   flex: 1;
   min-width: 0;
   width: 100%;
   font-variant-numeric: tabular-nums;
 }
 
+/* Na barra de filtros, a largura de filtro ('.filters .filter-input', flex 260px
+   ou 100% no celular) vale para o campo de fora, não para o input interno:
+   aplicada a ele, empurrava o ícone do calendário para baixo do campo */
+.filters .date-br > input[type='text'],
+.filters .time-br__field > input[type='text'] {
+  flex: 1 1 0;
+}
+
 .date-br.is-invalid > input[type='text'],
-.time-br.is-invalid > input[type='text'] {
+.time-br.is-invalid .time-br__field > input[type='text'] {
   border-color: #c53b42 !important;
   background: #fff5f5;
 }
@@ -63,6 +85,14 @@
   cursor: not-allowed;
 }
 
+/* Campo de hora + a dica "24h" por cima, que fica centrada no campo (não na linha de erro) */
+.time-br__field {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .time-br__hint {
   position: absolute;
   right: 0.55rem;
@@ -71,22 +101,26 @@
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.04em;
-  color: #7b8794;
+  color: var(--parish-text-muted);
   pointer-events: none;
 }
 
-.time-br > input[type='text'] {
+.time-br__field > input[type='text'] {
   padding-right: 2.4rem !important;
 }
 
 .datetime-br {
   display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.5rem;
   width: 100%;
 }
 
+/* Em coluna estreita (modal no celular) a hora desce para baixo da data */
 .datetime-br > .date-br {
   flex: 1 1 60%;
+  min-width: 9.5rem;
 }
 
 .datetime-br > .time-br {

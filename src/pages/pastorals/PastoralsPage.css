@@ -14,7 +14,7 @@
 }
 
 .page-header p {
-  color: #7f8c8d;
+  color: var(--parish-text-muted);
   font-size: 1rem;
 }
 
@@ -43,7 +43,7 @@
 }
 
 .btn-primary {
-  background: #075AA9;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 12px 24px;
@@ -55,14 +55,12 @@
 }
 
 .btn-primary:hover {
-  background: #2980b9;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(52, 152, 219, 0.3);
+  background: var(--parish-btn-primary-hover);
 }
 
 .btn-secondary {
-  background: #95a5a6;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 12px 24px;
   border-radius: 8px;
@@ -73,7 +71,7 @@
 }
 
 .btn-secondary:hover {
-  background: #7f8c8d;
+  background: var(--parish-btn-secondary-hover);
 }
 
 .pastorals-grid {
@@ -108,24 +106,6 @@
   color: #2c3e50;
   margin: 0;
   flex: 1;
-}
-
-.status-badge {
-  padding: 6px 12px;
-  border-radius: 20px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.status-badge.active {
-  background: #d4edda;
-  color: #155724;
-}
-
-.status-badge.inactive {
-  background: #f8d7da;
-  color: #721c24;
 }
 
 .pastoral-description {
@@ -169,41 +149,9 @@
   border-top: 1px solid #eee;
 }
 
-.btn-edit {
-  flex: 1;
-  background: #075AA9;
-  color: white;
-  border: none;
-  padding: 10px;
-  border-radius: 6px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.btn-edit:hover {
-  background: #2980b9;
-}
-
-.btn-delete {
-  flex: 1;
-  background: #e74c3c;
-  color: white;
-  border: none;
-  padding: 10px;
-  border-radius: 6px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.btn-delete:hover {
-  background: #c0392b;
-}
-
 .btn-view {
   flex: 1;
-  background: #27ae60;
+  background: var(--parish-btn-success-bg);
   color: white;
   border: none;
   padding: 10px;
@@ -214,16 +162,18 @@
 }
 
 .btn-view:hover {
-  background: #229954;
+  background: var(--parish-btn-success-hover);
 }
 
-.empty-state {
+/* Blocos genéricos presos na raiz das Pastorais: no CSS único do painel eles
+   vazavam para as outras telas (o piso de todas fica em styles/base.css) */
+.pastorals-page .empty-state {
   text-align: center;
   padding: 60px 20px;
-  color: #95a5a6;
+  color: var(--parish-text-muted);
 }
 
-.empty-state p {
+.pastorals-page .empty-state p {
   font-size: 1.2rem;
 }
 
@@ -235,7 +185,7 @@
 }
 
 /* Modal */
-.modal-overlay {
+.pastorals-page .modal-overlay {
   position: fixed;
   top: 0;
   left: 0;
@@ -249,7 +199,7 @@
   padding: 20px;
 }
 
-.modal-content {
+.pastorals-page .modal-content {
   background: white;
   border-radius: 12px;
   padding: 30px;
@@ -260,27 +210,29 @@
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
 }
 
-.modal-content h2 {
+.pastorals-page .modal-content h2 {
   margin-top: 0;
   margin-bottom: 25px;
   color: #2c3e50;
   font-size: 1.5rem;
 }
 
-.form-group {
+/* :where() mantém a especificidade antiga dos campos (o seletor da raiz não
+   passa por cima de componentes como o .group-select e o DateInput) */
+:where(.pastorals-page) .form-group {
   margin-bottom: 20px;
 }
 
-.form-group label {
+:where(.pastorals-page) .form-group label {
   display: block;
   margin-bottom: 8px;
   font-weight: 600;
   color: #2c3e50;
 }
 
-.form-group input,
-.form-group select,
-.form-group textarea {
+:where(.pastorals-page) .form-group input,
+:where(.pastorals-page) .form-group select,
+:where(.pastorals-page) .form-group textarea {
   width: 100%;
   padding: 12px;
   border: 1px solid #ddd;
@@ -289,21 +241,22 @@
   font-family: inherit;
 }
 
-.form-group input:focus,
-.form-group select:focus,
-.form-group textarea:focus {
+:where(.pastorals-page) .form-group input:focus,
+:where(.pastorals-page) .form-group select:focus,
+:where(.pastorals-page) .form-group textarea:focus {
   outline: none;
   border-color: #075AA9;
   box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.1);
 }
 
-.form-row {
+.pastorals-page .form-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 15px;
 }
 
-.form-actions {
+/* :where() para o rodapé fixo da fundação (.ui-modal-footer) continuar valendo */
+:where(.pastorals-page) .form-actions {
   display: flex;
   gap: 15px;
   margin-top: 30px;
@@ -311,7 +264,7 @@
   border-top: 1px solid #eee;
 }
 
-.form-actions button {
+:where(.pastorals-page) .form-actions button {
   flex: 1;
 }
 
@@ -331,7 +284,7 @@
   cursor: pointer;
   font-size: 1rem;
   font-weight: 600;
-  color: #7f8c8d;
+  color: var(--parish-text-muted);
   transition: all 0.3s;
 }
 
@@ -387,7 +340,7 @@
 .member-details p {
   margin: 0;
   font-size: 0.85rem;
-  color: #7f8c8d;
+  color: var(--parish-text-muted);
 }
 
 .member-role {
@@ -399,8 +352,41 @@
   font-weight: 600;
 }
 
+/* Filtro de comunidade da barra de ações (Pastorais comunitárias) */
+.actions-bar .pastorals-community-filter {
+  flex: 0 0 300px;
+  min-width: 0;
+}
+
+/* Aviso de escopo para quem só coordena pastorais */
+.pastorals-page .pastorals-scope-note {
+  margin: -0.5rem 0 1.25rem;
+  color: var(--parish-text-muted);
+  font-size: 0.92rem;
+}
+
+/* Foco visível pelo teclado nos campos que tiram o contorno padrão no :focus */
+.pastorals-page .search-input:focus-visible,
+.pastorals-page .form-group input:focus-visible,
+.pastorals-page .form-group select:focus-visible,
+.pastorals-page .form-group textarea:focus-visible,
+.pastorals-page .community-pastoral-member-search:focus-visible,
+.pastorals-page .community-pastoral-member-filter:focus-visible,
+.pastorals-page.community-pastoral-page .group-select:focus-visible {
+  outline: 2px solid var(--parish-focus-ring);
+  outline-offset: 2px;
+}
+
 /* Responsive */
 @media (max-width: 768px) {
+  .pastorals-page {
+    padding: var(--parish-page-padding-mobile);
+  }
+
+  .pastorals-page .page-header h1 {
+    font-size: var(--parish-page-title-size-mobile);
+  }
+
   .pastorals-grid {
     grid-template-columns: 1fr;
   }
@@ -410,11 +396,19 @@
     align-items: stretch;
   }
 
+  /* Na coluna, a base de 300 px do filtro (e a de 130 px que outras folhas dão
+     ao .btn-primary) viraria altura */
+  .pastorals-page .actions-bar > * {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
   .search-input {
     width: 100%;
   }
 
-  .form-row {
+  .pastorals-page .form-row {
     grid-template-columns: 1fr;
   }
 
@@ -482,7 +476,7 @@
 }
 
 .add-button {
-  background: #27ae60;
+  background: var(--parish-btn-success-bg);
   color: white;
   border: none;
   padding: 10px 20px;
@@ -493,7 +487,7 @@
 }
 
 .add-button:hover {
-  background: #229954;
+  background: var(--parish-btn-success-hover);
 }
 
 .members-grid {
@@ -523,7 +517,7 @@
   color: #333;
 }
 
-.role-badge {
+.pastorals-page .role-badge {
   padding: 4px 12px;
   border-radius: 12px;
   font-size: 12px;
@@ -531,24 +525,24 @@
   text-transform: uppercase;
 }
 
-.role-coordenador {
-  background: #e74c3c;
+.pastorals-page .role-coordenador {
+  background: var(--parish-btn-danger-bg);
   color: white;
 }
 
-.role-vice-coordenador {
-  background: #f39c12;
+.pastorals-page .role-vice-coordenador {
+  background: var(--parish-btn-warning-bg);
   color: white;
 }
 
-.role-secretário,
-.role-tesoureiro {
-  background: #075AA9;
+.pastorals-page .role-secretario,
+.pastorals-page .role-tesoureiro {
+  background: var(--parish-btn-primary-bg);
   color: white;
 }
 
-.role-membro {
-  background: #95a5a6;
+.pastorals-page .role-membro {
+  background: var(--parish-btn-muted-bg);
   color: white;
 }
 
@@ -580,7 +574,7 @@
 
 .submit-button {
   flex: 1;
-  background: #27ae60;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 10px;
@@ -591,13 +585,13 @@
 }
 
 .submit-button:hover {
-  background: #229954;
+  background: var(--parish-btn-primary-hover);
 }
 
 .cancel-button {
   flex: 1;
-  background: #6c757d;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 10px;
   border-radius: 4px;
@@ -606,10 +600,10 @@
 }
 
 .cancel-button:hover {
-  background: #5a6268;
+  background: var(--parish-btn-secondary-hover);
 }
 
-.modal-actions {
+.pastorals-page .modal-actions {
   display: flex;
   gap: 10px;
   margin-top: 20px;
@@ -617,7 +611,7 @@
 
 /* Botão Editar Função */
 .edit-button {
-  background-color: #075AA9;
+  background-color: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 0.5rem 1rem;
@@ -628,7 +622,7 @@
 }
 
 .edit-button:hover {
-  background-color: #2980b9;
+  background-color: var(--parish-btn-primary-hover);
 }
 
 .member-actions {
@@ -645,19 +639,13 @@
   border-radius: 4px;
   cursor: pointer;
   font-size: 0.85rem;
-  background-color: #f39c12;
+  background-color: var(--parish-btn-warning-bg);
   color: white;
   transition: background-color 0.2s;
 }
 
 .toggle-status-button:hover {
-  background-color: #e67e22;
-}
-
-/* Badge Inativo */
-.role-inactive {
-  background-color: #95a5a6;
-  color: white;
+  background-color: var(--parish-btn-warning-hover);
 }
 
 .community-pastoral-page {
@@ -793,7 +781,7 @@
 .community-pastoral-meta-grid {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -1335,8 +1323,7 @@
 
   .community-pastoral-action-row,
   .community-pastoral-action-group,
-  .community-pastoral-hero-actions,
-  .community-pastoral-page .modal-actions {
+  .community-pastoral-hero-actions {
     flex-direction: column;
   }
 
@@ -1366,7 +1353,7 @@
   }
 }
 
-/* ===== Card de sub-grupo (equipes do ministério) ===== */
+/* ===== Cartão de grupo (equipes da pastoral) ===== */
 .group-card {
   background: #fff;
   border: 1px solid #e2e8f0;
@@ -1490,8 +1477,8 @@
 }
 
 .group-btn.primary:hover {
-  background: #0a84ff;
-  border-color: #0a84ff;
+  background: var(--parish-btn-primary-hover);
+  border-color: var(--parish-btn-primary-hover);
 }
 
 .group-btn.danger {
@@ -1542,8 +1529,8 @@
 }
 
 .community-pastoral-page .add-button:hover {
-  background: #0a84ff;
-  border-color: #0a84ff;
+  background: var(--parish-btn-primary-hover);
+  border-color: var(--parish-btn-primary-hover);
 }
 
 /* Remover — vermelho discreto (outline) */
@@ -1571,7 +1558,7 @@
 }
 
 .community-pastoral-page .toggle-status-button--success {
-  color: #2e9d62;
+  color: var(--parish-btn-success-bg);
   border-color: #cdebd9;
   background: #fff;
 }
@@ -1630,4 +1617,13 @@
   outline: none;
   border-color: #075aa9;
   box-shadow: 0 0 0 3px rgba(7, 90, 169, 0.12);
+}
+
+/* Gravando (trava de envio): botão desabilitado legível */
+.community-pastoral-page .submit-button:disabled,
+.community-pastoral-page .add-button:disabled {
+  background: var(--parish-btn-disabled-bg);
+  border-color: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: not-allowed;
 }

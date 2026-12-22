@@ -2,7 +2,7 @@
 
 .audit-intro {
   margin: -0.5rem 0 1.25rem;
-  color: #66788c;
+  color: var(--parish-text-muted);
   font-size: 0.9rem;
   line-height: 1.5;
   max-width: 820px;
@@ -12,8 +12,32 @@
   align-items: flex-end;
 }
 
+/* Em linha, com quebra: regras soltas '.filters'/'.filter-select' de outras telas
+   (coluna, largura 100% até 768 px) não podem mudar o formulário da Auditoria */
+.audit-page .audit-filters {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.audit-page .audit-filters .audit-page-size {
+  width: auto;
+}
+
 .audit-filters .filter-input {
   min-width: 220px;
+}
+
+/* Seletores do filtro com a largura do conteúdo (a regra solta '.filter-select { flex: 1 }'
+   de outras telas esticava o '20 por página' na linha inteira) */
+.audit-page .audit-filters .filter-select {
+  flex: 0 1 auto;
+}
+
+.audit-page .audit-filters .audit-filter-select {
+  min-width: 220px;
+  max-width: 260px;
 }
 
 .audit-date-field {
@@ -25,7 +49,15 @@
   color: #48607a;
 }
 
-.audit-date-field .filter-input {
+/* De/Até não encolhem na linha (se não couber, o bloco inteiro desce) e o campo
+   parte de base 0: com a base 100% vinda de ModulePages.css o ícone do calendário
+   quebrava para baixo do campo */
+.audit-page .audit-filters .audit-date-field {
+  flex: 0 0 auto;
+}
+
+.audit-page .audit-filters .audit-date-field .date-br > .filter-input {
+  flex: 1 1 0;
   min-width: 160px;
 }
 
@@ -68,7 +100,6 @@
   color: #2c3e50;
 }
 
-.audit-id,
 .audit-meta {
   display: inline-block;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -82,12 +113,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: middle;
-}
-
-.audit-id {
-  display: block;
-  max-width: 200px;
-  margin-top: 0.25rem;
 }
 
 /* Resumo legível: quebra em até 2 linhas em vez de esticar a tabela */
@@ -126,7 +151,7 @@
   font-size: 0.8rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #66788c;
+  color: var(--parish-text-muted);
 }
 
 .audit-detail-grid pre {
@@ -146,7 +171,7 @@
 .audit-detail-footer {
   margin: 0.75rem 0 0;
   font-size: 0.8rem;
-  color: #66788c;
+  color: var(--parish-text-muted);
 }
 
 .audit-detail-footer code {
@@ -164,18 +189,90 @@
 
 .audit-pagination-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
 }
 
+/* Celular: « e » com a largura mínima de toque (a altura de 44 px vem de ModulePages.css) */
+@media (max-width: 768px) {
+  .audit-page .audit-pagination-buttons .btn-small {
+    min-width: var(--parish-touch-target);
+  }
+}
+
 @media (max-width: 640px) {
+  .audit-page .audit-filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .audit-filters .filter-input,
-  .audit-date-field .filter-input,
-  .audit-page-size {
+  .audit-page .audit-filters .audit-date-field .date-br > .filter-input,
+  .audit-page .audit-filters .audit-page-size,
+  .audit-page .audit-filters .audit-filter-select {
     min-width: 0;
+    max-width: none;
     width: 100%;
   }
 
   .audit-date-field {
     width: 100%;
+  }
+
+  /* Filtrar/Limpar com a altura do texto (a base de 130 px de outra folha virava altura na coluna) */
+  .audit-page .audit-filters .btn-primary,
+  .audit-page .audit-filters .btn-secondary {
+    flex: 0 0 auto;
+    min-height: var(--parish-touch-target);
+  }
+
+  /* Tabela vira uma lista de cartões: cada registro mostra tudo, sem rolar para o lado */
+  .audit-page .table-container .data-table.audit-table {
+    display: block;
+    min-width: 0;
+  }
+
+  .audit-page .audit-table thead {
+    display: none;
+  }
+
+  .audit-page .audit-table tbody,
+  .audit-page .audit-table tr {
+    display: block;
+    width: 100%;
+  }
+
+  .audit-page .audit-table .audit-row {
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid #eef2f7;
+  }
+
+  .audit-page .audit-table .audit-row td,
+  .audit-page .audit-table td.empty-state,
+  .audit-page .audit-table .audit-detail-row td {
+    display: block;
+    width: 100%;
+    border: 0;
+  }
+
+  .audit-page .audit-table .audit-row td {
+    padding: 0.2rem 0;
+  }
+
+  .audit-page .audit-table .audit-row td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--parish-text-muted);
+  }
+
+  .audit-page .audit-table .audit-meta {
+    max-width: none;
+    min-width: 0;
+  }
+
+  .audit-page .audit-table .audit-toggle {
+    padding-top: 0.5rem;
   }
 }

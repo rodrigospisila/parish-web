@@ -3,11 +3,44 @@ import { Link } from 'react-router-dom';
 import axios from 'axios';
 import TitleIcon from '../components/TitleIcon';
 import UserPhotoAvatar, { announceAvatarUpdated } from '../components/UserPhotoAvatar';
-import { useAuth } from '../contexts/AuthContext';
+import { SubmitButton, useSubmitLock } from '../components/ui';
+import { ROLE_LABELS, useAuth } from '../contexts/AuthContext';
+import api, { getErrorMessage } from '../services/api';
 import { notify, confirm } from '../services/notification.service';
 import { displayEmail } from '../utils/displayEmail';
+import { formatPhoneDisplay, maskBrPhone, phoneForApi } from '../utils/phone';
 
 const API_URL = import.meta.env.VITE_API_URL;
+
+/** Limite do POST /users/me/avatar (FileInterceptor da API). */
+const AVATAR_MAX_BYTES = 3 * 1024 * 1024;
+/** Lado maior da foto reduzida no navegador (o avatar aparece no máximo com 72 px). */
+const AVATAR_MAX_SIDE = 800;
+
+/**
+ * Foto do celular costuma ter de 3 a 8 MB: reduz no navegador (JPEG, lado
+ * maior de 800 px) para caber no limite. Devolve null se o navegador não
+ * conseguir ler a imagem.
+ */
+async function shrinkPhoto(file: File): Promise<Blob | null> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, AVATAR_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    // PNG com transparência: fundo branco em vez de preto no JPEG
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+  } catch {
+    return null;
+  }
+}
 
 interface CommunityLink {
   id: string;
@@ -28,19 +61,11 @@ interface ParishTree {
   communities?: { id: string; name: string }[];
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  SYSTEM_ADMIN: 'Administração do Sistema',
-  DIOCESAN_ADMIN: 'Administração Diocesana',
-  PARISH_ADMIN: 'Administração Paroquial',
-  COMMUNITY_COORDINATOR: 'Coordenação de Comunidade',
-  PASTORAL_COORDINATOR: 'Coordenação de Pastoral',
-  VOLUNTEER: 'Voluntariado',
-  FAITHFUL: 'Fiel',
-};
+type PhoneStep = 'idle' | 'codeSent' | 'verified';
 
 /** Minha conta: dados básicos + vínculos multi-comunidade (Fase 3). */
 const MyAccountPage: React.FC = () => {
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, updateUser } = useAuth();
   const [links, setLinks] = useState<CommunityLink[]>([]);
   const [memberMissing, setMemberMissing] = useState(false);
   const [dioceses, setDioceses] = useState<DioceseOption[]>([]);
@@ -53,6 +78,134 @@ const MyAccountPage: React.FC = () => {
   const [avatarBusy, setAvatarBusy] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Correção dos próprios dados (PATCH /users/me): nome livre; e-mail e celular
+  // são os canais de login e recuperação, por isso pedem a senha atual
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [phoneCode, setPhoneCode] = useState('');
+  const [phoneStep, setPhoneStep] = useState<PhoneStep>('idle');
+  const [phoneToken, setPhoneToken] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [editError, setEditError] = useState('');
+  const saveData = useSubmitLock();
+  const phoneAction = useSubmitLock();
+
+  const realEmail = displayEmail(user?.email);
+  const emailChanged = editEmail.trim().toLowerCase() !== realEmail.toLowerCase();
+  const needsPassword = (emailChanged && editEmail.trim() !== '') || phoneStep === 'verified';
+
+  const openEdit = () => {
+    setEditName(user?.name ?? '');
+    setEditEmail(realEmail);
+    setNewPhone('');
+    setPhoneCode('');
+    setPhoneStep('idle');
+    setPhoneToken('');
+    setCurrentPassword('');
+    setEditError('');
+    setEditing(true);
+  };
+
+  const closeEdit = () => {
+    setEditing(false);
+    setCurrentPassword('');
+    setEditError('');
+  };
+
+  const handleSendPhoneCode = () =>
+    phoneAction.run(async () => {
+      setEditError('');
+      if (!newPhone.trim()) {
+        setEditError('Digite o celular novo com DDD.');
+        return;
+      }
+      try {
+        await api.post('/auth/otp/send', { phone: phoneForApi(newPhone) });
+        setPhoneCode('');
+        setPhoneStep('codeSent');
+        notify.info('Enviamos um código por SMS para o celular novo.');
+      } catch (error) {
+        setEditError(getErrorMessage(error, 'Não foi possível enviar o código'));
+      }
+    });
+
+  const handleVerifyPhoneCode = () =>
+    phoneAction.run(async () => {
+      setEditError('');
+      if (!/^\d{6}$/.test(phoneCode.trim())) {
+        setEditError('Digite os 6 números do código que chegou por SMS.');
+        return;
+      }
+      try {
+        const { data } = await api.post<{ verifiedPhoneToken?: string }>('/auth/otp/verify', {
+          phone: phoneForApi(newPhone),
+          code: phoneCode.trim(),
+        });
+        if (!data?.verifiedPhoneToken) {
+          setEditError('Não foi possível confirmar o código. Peça outro.');
+          return;
+        }
+        setPhoneToken(data.verifiedPhoneToken);
+        setPhoneStep('verified');
+      } catch (error) {
+        setEditError(getErrorMessage(error, 'Não foi possível confirmar o código'));
+      }
+    });
+
+  const handleSaveData = (event: React.FormEvent) => {
+    event.preventDefault();
+    void saveData.run(async () => {
+      setEditError('');
+      const name = editName.trim().replace(/\s+/g, ' ');
+      const email = editEmail.trim();
+      if (!name) {
+        setEditError('Informe o seu nome.');
+        return;
+      }
+      if (realEmail && !email) {
+        setEditError('Informe o e-mail. Ele é usado para entrar e para recuperar a senha.');
+        return;
+      }
+      if (phoneStep === 'idle' && newPhone.trim()) {
+        setEditError('Para trocar o celular, toque em "Enviar código por SMS" e confirme o código. Para manter o atual, apague o número.');
+        return;
+      }
+      if (phoneStep === 'codeSent') {
+        setEditError('Confirme o código do SMS antes de salvar, ou apague o número para manter o celular atual.');
+        return;
+      }
+      const body: { name?: string; email?: string; verifiedPhoneToken?: string; currentPassword?: string } = {};
+      if (name !== user?.name) body.name = name;
+      if (email && emailChanged) body.email = email;
+      if (phoneStep === 'verified' && phoneToken) body.verifiedPhoneToken = phoneToken;
+      if (!body.name && !body.email && !body.verifiedPhoneToken) {
+        closeEdit();
+        return;
+      }
+      if (body.email || body.verifiedPhoneToken) {
+        if (!currentPassword) {
+          setEditError('Digite a sua senha atual para trocar o e-mail ou o celular.');
+          return;
+        }
+        body.currentPassword = currentPassword;
+      }
+      try {
+        const { data } = await api.patch('/users/me', body);
+        updateUser({
+          name: data?.name ?? name,
+          email: data?.email ?? user?.email ?? '',
+          phone: data?.phone ?? user?.phone,
+        });
+        notify.success('Seus dados foram atualizados.');
+        closeEdit();
+      } catch (error) {
+        setEditError(getErrorMessage(error, 'Não foi possível salvar os seus dados'));
+      }
+    });
+  };
+
   const headers = () => ({
     headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
   });
@@ -61,15 +214,27 @@ const MyAccountPage: React.FC = () => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    const formData = new FormData();
-    formData.append('file', file);
     setAvatarBusy(true);
     try {
-      await axios.post(`${API_URL}/users/me/avatar`, formData, headers());
+      let upload: Blob = file;
+      let fileName = file.name;
+      if (file.size > AVATAR_MAX_BYTES) {
+        const reduced = await shrinkPhoto(file);
+        if (!reduced || reduced.size > AVATAR_MAX_BYTES) {
+          notify.error('A foto precisa ter até 3 MB. Escolha outra ou reduza o tamanho.');
+          return;
+        }
+        upload = reduced;
+        fileName = 'foto.jpg';
+      }
+      const formData = new FormData();
+      formData.append('file', upload, fileName);
+      // Envio pelo celular com sinal fraco pode passar do prazo padrão
+      await axios.post(`${API_URL}/users/me/avatar`, formData, { ...headers(), timeout: 120_000 });
       announceAvatarUpdated();
       notify.success('Foto de perfil atualizada!');
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao enviar a foto');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível enviar a foto'));
     } finally {
       setAvatarBusy(false);
     }
@@ -90,6 +255,13 @@ const MyAccountPage: React.FC = () => {
 
   const loadLinks = async () => {
     try {
+      // Conta de gestão sem ficha de membro: nem pede os vínculos (a rota responde 404)
+      const { data: me } = await axios.get(`${API_URL}/users/me`, headers());
+      if (!me?.member?.id) {
+        setMemberMissing(true);
+        setLinks([]);
+        return;
+      }
       const response = await axios.get(`${API_URL}/members/me/communities`, headers());
       setLinks((response.data || []).filter((link: CommunityLink) => link.isActive !== false));
       setMemberMissing(false);
@@ -206,8 +378,8 @@ const MyAccountPage: React.FC = () => {
   return (
     <div className="members-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="membros" /> Minha conta
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="membros" />Minha conta
         </h1>
       </div>
 
@@ -222,16 +394,19 @@ const MyAccountPage: React.FC = () => {
         }}
       >
         <h3 style={{ margin: '0 0 0.8rem' }}>Dados</h3>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
           <UserPhotoAvatar userId={user?.id} name={user?.name || user?.email || 'Usuário'} size={72} />
-          <div>
-            <p style={{ margin: '0.2rem 0' }}>
-              <strong>{user?.name}</strong>{displayEmail(user?.email) ? ` · ${displayEmail(user?.email)}` : ''}
+          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+            <p style={{ margin: '0.2rem 0', overflowWrap: 'anywhere' }}>
+              <strong>{user?.name}</strong>{realEmail ? ` · ${realEmail}` : ''}
             </p>
+            {user?.phone && (
+              <p style={{ margin: '0.2rem 0', color: '#66788c' }}>Celular: {formatPhoneDisplay(user.phone)}</p>
+            )}
             <p style={{ margin: '0.2rem 0', color: '#66788c' }}>
               {ROLE_LABELS[user?.role ?? ''] ?? user?.role}
             </p>
-            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.5rem' }}>
               <button
                 type="button"
                 className="btn-secondary"
@@ -243,7 +418,15 @@ const MyAccountPage: React.FC = () => {
               <button type="button" className="btn-secondary" disabled={avatarBusy} onClick={() => void handleRemoveAvatar()}>
                 Remover foto
               </button>
+              {!editing && (
+                <button type="button" className="btn-secondary" onClick={openEdit}>
+                  Editar meus dados
+                </button>
+              )}
             </div>
+            <p style={{ margin: '0.4rem 0 0', color: 'var(--parish-text-muted)', fontSize: '0.85rem' }}>
+              Foto em JPG, PNG ou WebP, até 3 MB (fotos maiores são reduzidas automaticamente).
+            </p>
             <input
               type="file"
               hidden
@@ -253,6 +436,175 @@ const MyAccountPage: React.FC = () => {
             />
           </div>
         </div>
+
+        {/* Conta criada só com celular: o e-mail técnico nunca aparece e não serve para recuperar a senha */}
+        {!realEmail && !editing && (
+          <div
+            role="note"
+            style={{
+              marginTop: '1rem',
+              padding: '0.75rem 1rem',
+              borderRadius: 10,
+              background: 'var(--parish-warning-soft)',
+              color: 'var(--parish-warning-ink)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: '0.6rem',
+            }}
+          >
+            <span style={{ flex: '1 1 240px' }}>
+              Sua conta ainda não tem e-mail. Cadastre um e-mail para recuperar a senha e receber os avisos de
+              segurança.
+            </span>
+            <button type="button" className="btn-secondary" onClick={openEdit}>
+              Cadastrar e-mail
+            </button>
+          </div>
+        )}
+
+        {editing && (
+          <form onSubmit={handleSaveData} noValidate style={{ marginTop: '1.2rem', maxWidth: 460 }}>
+            <h4 style={{ margin: '0 0 0.8rem' }}>Editar meus dados</h4>
+            <div className="form-group">
+              <label htmlFor="conta-nome">Nome completo</label>
+              <input
+                id="conta-nome"
+                type="text"
+                autoComplete="name"
+                maxLength={120}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="conta-email">E-mail</label>
+              <input
+                id="conta-email"
+                type="email"
+                autoComplete="email"
+                inputMode="email"
+                value={editEmail}
+                placeholder={realEmail ? undefined : 'seuemail@exemplo.com'}
+                onChange={(e) => setEditEmail(e.target.value)}
+              />
+              {!realEmail && (
+                <small style={{ display: 'block', marginTop: 4, color: 'var(--parish-text-muted)' }}>
+                  Cadastre um e-mail para recuperar a senha.
+                </small>
+              )}
+            </div>
+            <div className="form-group">
+              <label htmlFor="conta-celular">{user?.phone ? 'Celular novo' : 'Celular'}</label>
+              {user?.phone && (
+                <small style={{ display: 'block', marginBottom: 4, color: 'var(--parish-text-muted)' }}>
+                  Atual: {formatPhoneDisplay(user.phone)}. Deixe em branco para manter.
+                </small>
+              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <input
+                  id="conta-celular"
+                  type="tel"
+                  autoComplete="tel"
+                  inputMode="tel"
+                  placeholder="(42) 99999-8888"
+                  value={newPhone}
+                  disabled={phoneStep === 'verified'}
+                  onChange={(e) => {
+                    setNewPhone(maskBrPhone(e.target.value));
+                    setPhoneStep('idle');
+                    setPhoneToken('');
+                  }}
+                  style={{ flex: '1 1 180px', minWidth: 0 }}
+                />
+                {phoneStep === 'idle' && newPhone.trim() !== '' && (
+                  <SubmitButton
+                    type="button"
+                    className="btn-secondary"
+                    busy={phoneAction.busy}
+                    busyLabel="Enviando…"
+                    onClick={() => void handleSendPhoneCode()}
+                  >
+                    Enviar código por SMS
+                  </SubmitButton>
+                )}
+                {phoneStep === 'verified' && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setNewPhone('');
+                      setPhoneStep('idle');
+                      setPhoneToken('');
+                    }}
+                  >
+                    Não trocar o celular
+                  </button>
+                )}
+              </div>
+              {phoneStep === 'verified' && (
+                <small role="status" style={{ display: 'block', marginTop: 4, color: 'var(--parish-success-ink)' }}>
+                  Celular novo confirmado. Salve para concluir a troca.
+                </small>
+              )}
+            </div>
+            {phoneStep === 'codeSent' && (
+              <div className="form-group">
+                <label htmlFor="conta-codigo">Código recebido por SMS</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <input
+                    id="conta-codigo"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    autoFocus
+                    value={phoneCode}
+                    onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, ''))}
+                    style={{ flex: '1 1 120px', minWidth: 0 }}
+                  />
+                  <SubmitButton
+                    type="button"
+                    className="btn-secondary"
+                    busy={phoneAction.busy}
+                    busyLabel="Conferindo…"
+                    onClick={() => void handleVerifyPhoneCode()}
+                  >
+                    Confirmar código
+                  </SubmitButton>
+                </div>
+              </div>
+            )}
+            {needsPassword && (
+              <div className="form-group">
+                <label htmlFor="conta-senha">Senha atual</label>
+                <input
+                  id="conta-senha"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                />
+                <small style={{ display: 'block', marginTop: 4, color: 'var(--parish-text-muted)' }}>
+                  O e-mail e o celular servem para entrar e recuperar a senha: por segurança, confirme com a sua senha.
+                </small>
+              </div>
+            )}
+            {editError && (
+              <p className="ui-field-error" role="alert" style={{ margin: '0 0 0.8rem' }}>
+                {editError}
+              </p>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <button type="button" className="btn-secondary" onClick={closeEdit} disabled={saveData.busy}>
+                Cancelar
+              </button>
+              <SubmitButton className="btn-primary" busy={saveData.busy}>
+                Salvar
+              </SubmitButton>
+            </div>
+          </form>
+        )}
       </div>
 
       <div
@@ -268,7 +620,7 @@ const MyAccountPage: React.FC = () => {
         <h3 style={{ margin: '0 0 0.4rem' }}>🔐 Segurança</h3>
         <p style={{ margin: '0 0 0.8rem', color: '#66788c', fontSize: '0.9rem' }}>
           Autenticação em duas etapas:{' '}
-          <strong style={{ color: user?.twoFactorEnabled ? '#1f9d61' : '#a96a0d' }}>
+          <strong style={{ color: user?.twoFactorEnabled ? 'var(--parish-success-ink)' : 'var(--parish-gold-ink)' }}>
             {user?.twoFactorEnabled ? 'ativa' : 'inativa'}
           </strong>
           . Gerencie o 2FA, os dispositivos conectados e veja a atividade recente da conta.
@@ -276,7 +628,7 @@ const MyAccountPage: React.FC = () => {
         <Link
           to="/admin/security"
           className="btn-small btn-surface"
-          style={{ display: 'inline-block', textDecoration: 'none' }}
+          style={{ display: 'inline-flex', alignItems: 'center', minHeight: 40, textDecoration: 'none' }}
         >
           Abrir Segurança
         </Link>
@@ -300,7 +652,7 @@ const MyAccountPage: React.FC = () => {
         <Link
           to="/admin/my-data"
           className="btn-small btn-surface"
-          style={{ display: 'inline-block', textDecoration: 'none' }}
+          style={{ display: 'inline-flex', alignItems: 'center', minHeight: 40, textDecoration: 'none' }}
         >
           Abrir Privacidade
         </Link>
@@ -316,18 +668,20 @@ const MyAccountPage: React.FC = () => {
         }}
       >
         <h3 style={{ margin: '0 0 0.4rem' }}>⛪ Minhas comunidades</h3>
-        <p style={{ margin: '0 0 1rem', color: '#66788c', fontSize: '0.9rem' }}>
-          A <strong>principal</strong> é sua comunidade de referência. Vínculos secundários deixam
-          você visível para os coordenadores daquela comunidade — para servir nas pastorais e
-          escalas de lá.
-        </p>
-
         {memberMissing ? (
-          <p style={{ color: '#a96a0d' }}>
-            Seu usuário não possui cadastro de membro — os vínculos de comunidade valem para
-            membros das comunidades.
+          <p style={{ margin: 0, color: 'var(--parish-text-muted)', fontSize: '0.9rem' }}>
+            Sua conta de gestão não está ligada a uma ficha de membro. Se você também serve em
+            pastorais ou escalas, cadastre-se em Membros com este e-mail.
           </p>
         ) : (
+          <p style={{ margin: '0 0 1rem', color: '#66788c', fontSize: '0.9rem' }}>
+            A <strong>principal</strong> é sua comunidade de referência. Vínculos secundários deixam
+            você visível para os coordenadores daquela comunidade — para servir nas pastorais e
+            escalas de lá.
+          </p>
+        )}
+
+        {!memberMissing && (
           <>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: '1rem' }}>
               {links.map((link) => (
@@ -382,13 +736,14 @@ const MyAccountPage: React.FC = () => {
                 </div>
               ))}
               {links.length === 0 && (
-                <p style={{ color: '#888', fontStyle: 'italic' }}>Nenhum vínculo encontrado.</p>
+                <p style={{ color: 'var(--parish-text-muted)', fontStyle: 'italic' }}>Nenhum vínculo encontrado.</p>
               )}
             </div>
 
             <h4 style={{ margin: '0 0 0.6rem' }}>Vincular outra comunidade</h4>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <select
+                aria-label="Diocese"
                 value={dioceseId}
                 onChange={(event) => setDioceseId(event.target.value)}
                 style={{ flex: 1, minWidth: 180 }}
@@ -401,6 +756,7 @@ const MyAccountPage: React.FC = () => {
                 ))}
               </select>
               <select
+                aria-label="Paróquia"
                 value={parishId}
                 onChange={(event) => {
                   setParishId(event.target.value);
@@ -417,6 +773,7 @@ const MyAccountPage: React.FC = () => {
                 ))}
               </select>
               <select
+                aria-label="Comunidade"
                 value={communityId}
                 onChange={(event) => setCommunityId(event.target.value)}
                 disabled={!parishId}

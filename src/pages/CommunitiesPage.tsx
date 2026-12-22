@@ -4,13 +4,25 @@ import { useAuth } from '../contexts/AuthContext';
 import TitleIcon from '../components/TitleIcon';
 import axios from 'axios';
 import api, { getErrorMessage } from '../services/api';
-import { notify, confirm } from '../services/notification.service';
+import { notify } from '../services/notification.service';
 import { csvInstantDate, downloadCsv } from '../utils/csvExport';
 import { isPagedResponse, useDebouncedValue } from '../utils/useDebouncedValue';
 import PatronSaintsManager, { usePatronSaints, PatronSaintsBadge } from '../components/PatronSaintsManager';
 import SearchSelect from '../components/SearchSelect';
 import SaintAvatar, { avatarColor, initials } from '../components/SaintAvatar';
 import MapPicker from '../components/MapPicker';
+import { geocodeAddress, geocodePrecision, isAddressTooShort } from '../components/MapPickerGeocode';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  runEach,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+} from '../components/ui';
 import './CommunitiesPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL;
@@ -59,6 +71,29 @@ interface Community {
 /** Paróquias por busca no filtro do escopo amplo */
 const FILTER_PARISH_PAGE_SIZE = 20;
 
+const EMPTY_FORM = {
+  name: '',
+  address: '',
+  city: '',
+  state: '',
+  zipCode: '',
+  phone: '',
+  email: '',
+  parishId: '',
+  latitude: null as number | null,
+  longitude: null as number | null,
+  laySacramentRecords: false,
+};
+type CommunityForm = typeof EMPTY_FORM;
+
+/** O que acontece ao excluir (a API arquiva; não há tela para reativar) */
+const DELETE_CONSEQUENCE =
+  'Ela sai do mapa, do app e das listas do painel. Os membros e os registros ficam guardados; para reativar, fale com o suporte do Parish.';
+
+/** Nomes para a confirmação em lote: até 5 e "e mais N" */
+const namesPreview = (names: string[]) =>
+  names.length <= 5 ? names.join(', ') : `${names.slice(0, 5).join(', ')} e mais ${names.length - 5}`;
+
 const CommunitiesPage: React.FC = () => {
   const [communities, setCommunities] = useState<Community[]>([]);
   const [parishes, setParishes] = useState<Parish[]>([]);
@@ -104,19 +139,7 @@ const CommunitiesPage: React.FC = () => {
   const [dioceses, setDioceses] = useState<Diocese[]>([]);
   const [formDioceseId, setFormDioceseId] = useState('');
 
-  // Santos padroeiros (vínculo por comunidade)
-  const { patronsByEntity, refresh: refreshPatrons } = usePatronSaints('community');
   const [patronTarget, setPatronTarget] = useState<Community | null>(null);
-
-  // Padroeiros das paróquias — avatar nas opções do seletor de paróquia
-  const { patronsByEntity: parishPatrons } = usePatronSaints('parish');
-  const parishOptions = parishes.map((parish) => {
-    const patron = parishPatrons[parish.id]?.[0];
-    return {
-      ...parishOption(parish),
-      icon: patron ? <SaintAvatar saint={patron.saint} small /> : undefined,
-    };
-  });
 
   /**
    * Filtro por paróquia no escopo amplo: busca paginada no servidor
@@ -128,6 +151,21 @@ const CommunitiesPage: React.FC = () => {
   const [filterParishHits, setFilterParishHits] = useState<Parish[]>([]);
   const [filterParishTotal, setFilterParishTotal] = useState<number | null>(null);
   const [selectedFilterParish, setSelectedFilterParish] = useState<Parish | null>(null);
+
+  // Padroeiros das paróquias — avatar nas opções dos seletores de paróquia (só as listadas)
+  const { patronsByEntity: parishPatrons } = usePatronSaints('parish', [
+    ...parishes.map((parish) => parish.id),
+    ...filterParishHits.map((parish) => parish.id),
+    ...(selectedFilterParish ? [selectedFilterParish.id] : []),
+  ]);
+  const parishOptions = parishes.map((parish) => {
+    const patron = parishPatrons[parish.id]?.[0];
+    return {
+      ...parishOption(parish),
+      icon: patron ? <SaintAvatar saint={patron.saint} small /> : undefined,
+    };
+  });
+
   useEffect(() => {
     if (!serverMode) return;
     let alive = true;
@@ -172,21 +210,25 @@ const CommunitiesPage: React.FC = () => {
       ? `${filterParishHits.length} de ${filterParishTotal.toLocaleString('pt-BR')} — digite para refinar a busca`
       : undefined;
 
-  const [formData, setFormData] = useState({
-    name: '',
-    address: '',
-    city: '',
-    state: '',
-    zipCode: '',
-    phone: '',
-    email: '',
-    parishId: '',
-    latitude: null as number | null,
-    longitude: null as number | null,
-    laySacramentRecords: false,
-  });
+  const [formData, setFormData] = useState<CommunityForm>(EMPTY_FORM);
+  // Como o formulário estava ao abrir: diferença = alterações não salvas
+  const [formBaseline, setFormBaseline] = useState<CommunityForm>(EMPTY_FORM);
   const [geocoding, setGeocoding] = useState(false);
   const [locInput, setLocInput] = useState('');
+  // Pino posto por "Localizar pelo endereço" (estimativa) e ainda não tocado/arrastado:
+  // gravar coordenada nova marca o pino como conferido, então a pessoa precisa confirmar
+  const [addressPin, setAddressPin] = useState<{ rank: number | null } | null>(null);
+  const [addressPinOk, setAddressPinOk] = useState(false);
+  const salvar = useSubmitLock();
+  // Falha ao carregar a lista: mostra o erro com "Tentar de novo" (nunca "nenhuma comunidade")
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  /** O pino passou a ser escolha da pessoa (toque, arrasto, coordenada colada, limpar) */
+  const setPinByHand = (latitude: number | null, longitude: number | null) => {
+    setFormData((prev) => ({ ...prev, latitude, longitude }));
+    setAddressPin(null);
+    setAddressPinOk(false);
+  };
 
   useEffect(() => {
     fetchData();
@@ -197,6 +239,7 @@ const CommunitiesPage: React.FC = () => {
   const fetchPage = useCallback(async () => {
     const seq = ++requestSeq.current;
     setListLoading(true);
+    setLoadError(null);
     try {
       const { data } = await api.get('/communities', {
         params: {
@@ -217,7 +260,7 @@ const CommunitiesPage: React.FC = () => {
         setServerTotal(null);
       }
     } catch (error) {
-      if (seq === requestSeq.current) notify.error(getErrorMessage(error, 'Erro ao carregar comunidades'));
+      if (seq === requestSeq.current) setLoadError(getErrorMessage(error, 'Não foi possível carregar as comunidades.'));
     } finally {
       if (seq === requestSeq.current) {
         setListLoading(false);
@@ -251,7 +294,7 @@ const CommunitiesPage: React.FC = () => {
         setParishes(rows);
       })
       .catch((error) => {
-        if (!cancelled) notify.error(getErrorMessage(error, 'Erro ao carregar as paróquias da diocese'));
+        if (!cancelled) notify.error(getErrorMessage(error, 'Não foi possível carregar as paróquias da diocese. Tente de novo.'));
       });
     return () => {
       cancelled = true;
@@ -273,76 +316,82 @@ const CommunitiesPage: React.FC = () => {
           setParishes(Array.isArray(data) ? data : []);
         }
       } catch (error) {
-        notify.error(getErrorMessage(error, 'Erro ao carregar paróquias'));
+        notify.error(getErrorMessage(error, 'Não foi possível carregar as paróquias. Tente de novo.'));
       }
       return;
     }
-    try {
-      const token = localStorage.getItem('token');
-      const [communitiesRes, parishesRes] = await Promise.all([
-        axios.get(`${API_URL}/communities`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        axios.get(`${API_URL}/parishes`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-      ]);
-      setCommunities(communitiesRes.data);
-      setParishes(parishesRes.data);
-    } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-      notify.error('Erro ao carregar dados');
-    } finally {
-      setLoading(false);
+    // Lista e paróquias em separado: falha no seletor de paróquia não esvazia a lista
+    setLoadError(null);
+    const [communitiesRes, parishesRes] = await Promise.allSettled([api.get('/communities'), api.get('/parishes')]);
+    if (communitiesRes.status === 'fulfilled') {
+      setCommunities(Array.isArray(communitiesRes.value.data) ? communitiesRes.value.data : []);
+    } else {
+      setLoadError(getErrorMessage(communitiesRes.reason, 'Não foi possível carregar as comunidades.'));
     }
+    if (parishesRes.status === 'fulfilled') {
+      setParishes(Array.isArray(parishesRes.value.data) ? parishesRes.value.data : []);
+    } else {
+      notify.error(getErrorMessage(parishesRes.reason, 'Não foi possível carregar as paróquias.'));
+    }
+    setLoading(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.parishId) {
-      notify.warning('Selecione a paróquia da comunidade.');
-      return;
-    }
-
-    try {
-      const token = localStorage.getItem('token');
-      const { laySacramentRecords, ...communityData } = formData;
-
-      if (editingCommunity) {
-        // O pino só vai no PATCH se foi alterado NESTE formulário (comparado com o
-        // que estava quando ele abriu). Senão, um ajuste feito em "Minha
-        // localização" com o formulário aberto era desfeito ao salvar outro campo.
-        const { latitude, longitude, ...semPino } = communityData;
-        const pinoMudou =
-          (latitude ?? null) !== (editingCommunity.latitude ?? null) ||
-          (longitude ?? null) !== (editingCommunity.longitude ?? null);
-        const corpo = pinoMudou ? communityData : semPino;
-        await axios.patch(
-          `${API_URL}/communities/${editingCommunity.id}`,
-          // Interruptor de sacramentos por leigos: só PARISH_ADMIN+ (o coordenador não muda)
-          isAdminRole ? { ...corpo, laySacramentRecords } : corpo,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        notify.success('Comunidade atualizada com sucesso!');
-      } else {
-        await axios.post(`${API_URL}/communities`, communityData, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        notify.success('Comunidade criada com sucesso!');
+    await salvar.run(async () => {
+      if (!formData.parishId) {
+        notify.warning('Selecione a paróquia da comunidade.');
+        return;
       }
 
-      setShowModal(false);
-      resetForm();
-      refreshList();
-    } catch (error: any) {
-      console.error('Erro ao salvar comunidade:', error);
-      notify.error(error.response?.data?.message || 'Erro ao salvar comunidade');
-    }
+      const { laySacramentRecords, ...communityData } = formData;
+      // O pino só vai no PATCH se foi alterado NESTE formulário (comparado com o
+      // que estava quando ele abriu). Senão, um ajuste feito em "Minha
+      // localização" com o formulário aberto era desfeito ao salvar outro campo.
+      const { latitude, longitude, ...semPino } = communityData;
+      const pinoMudou = editingCommunity
+        ? (latitude ?? null) !== (editingCommunity.latitude ?? null) ||
+          (longitude ?? null) !== (editingCommunity.longitude ?? null)
+        : latitude != null && longitude != null;
+      // Pino gravado conta como conferido pela pessoa: o estimado pelo endereço precisa de confirmação
+      if (pinoMudou && latitude != null && addressPin && !addressPinOk) {
+        notify.warning(
+          'Confira o pino antes de salvar: ele veio do endereço e pode não estar em cima da igreja. Toque no mapa, arraste o pino ou marque "O pino está no lugar certo". Para salvar sem pino, toque em Limpar.',
+        );
+        return;
+      }
+
+      try {
+        const token = localStorage.getItem('token');
+
+        if (editingCommunity) {
+          const corpo = pinoMudou ? communityData : semPino;
+          await axios.patch(
+            `${API_URL}/communities/${editingCommunity.id}`,
+            // Interruptor de sacramentos por leigos: só PARISH_ADMIN+ (o coordenador não muda)
+            isAdminRole ? { ...corpo, laySacramentRecords } : corpo,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          notify.success('Comunidade atualizada com sucesso!');
+        } else {
+          await axios.post(`${API_URL}/communities`, communityData, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          notify.success('Comunidade criada com sucesso!');
+        }
+
+        setShowModal(false);
+        resetForm();
+        refreshList();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a comunidade. Tente de novo.'));
+      }
+    });
   };
 
   const handleEdit = (community: Community) => {
     setEditingCommunity(community);
-    setFormData({
+    const loaded: CommunityForm = {
       name: community.name,
       address: community.address,
       city: community.city,
@@ -354,7 +403,11 @@ const CommunitiesPage: React.FC = () => {
       latitude: community.latitude ?? null,
       longitude: community.longitude ?? null,
       laySacramentRecords: community.laySacramentRecords === true,
-    });
+    };
+    setFormData(loaded);
+    setFormBaseline(loaded);
+    setAddressPin(null);
+    setAddressPinOk(false);
     // Plataforma: abre a cascata na diocese da paróquia atual
     if (platformScope) setFormDioceseId(community.parish?.diocese?.id ?? '');
     setShowModal(true);
@@ -382,72 +435,70 @@ const CommunitiesPage: React.FC = () => {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
       })
       .then((res) => open(res.data))
-      .catch(() => notify.error('Não foi possível abrir a comunidade do atalho'));
+      .catch((error) => notify.error(getErrorMessage(error, 'Não foi possível abrir a comunidade do atalho.')));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editFromUrl, loading]);
 
-  const handleDelete = async (id: string) => {
-    const confirmed = await confirm.delete('esta comunidade');
+  const handleDelete = async (community: Community) => {
+    const confirmed = await confirmAction({
+      title: `Excluir a comunidade "${community.name}"?`,
+      text: DELETE_CONSEQUENCE,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/communities/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      notify.success('Comunidade excluída com sucesso!');
+      await api.delete(`/communities/${community.id}`);
+      notify.success(`Comunidade "${community.name}" excluída.`);
+      setSelectedCommunities((prev) => prev.filter((id) => id !== community.id));
       refreshList();
-    } catch (error: any) {
-      console.error('Erro ao excluir comunidade:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir comunidade');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir a comunidade. Tente de novo.'));
     }
   };
 
   const resetForm = () => {
-    setFormData({
-      name: '',
-      address: '',
-      city: '',
-      state: '',
-      zipCode: '',
-      phone: '',
-      email: '',
-      parishId: '',
-      latitude: null,
-      longitude: null,
-      laySacramentRecords: false,
-    });
+    setFormData(EMPTY_FORM);
+    setFormBaseline(EMPTY_FORM);
+    setLocInput('');
+    setAddressPin(null);
+    setAddressPinOk(false);
     setEditingCommunity(null);
     setFormDioceseId('');
   };
 
-  // Endereço → coordenadas (Nominatim via backend). Posiciona o pino no mapa.
+  const closeModal = () => {
+    // Enquanto salva, o modal fica aberto (o resultado fecha ou mostra o erro)
+    if (salvar.busy) return;
+    setShowModal(false);
+    resetForm();
+  };
+  const formDirty = JSON.stringify(formData) !== JSON.stringify(formBaseline) || locInput.trim() !== '';
+  const dialog = useDialog({ open: showModal, onClose: closeModal, isDirty: formDirty });
+
+  // Endereço → coordenadas (Nominatim via backend). Posiciona o pino no mapa como
+  // estimativa: a pessoa confere (toca/arrasta ou marca) antes de salvar.
   const geocodeFromAddress = async () => {
-    const query = [formData.address, formData.city, formData.state, formData.zipCode]
-      .filter(Boolean)
-      .join(', ')
-      .trim();
-    if (query.length < 3) {
+    if (isAddressTooShort(formData)) {
       notify.warning('Preencha o endereço (rua, cidade, estado) para localizar no mapa.');
       return;
     }
     setGeocoding(true);
     try {
-      const token = localStorage.getItem('token');
-      const { data } = await axios.get(`${API_URL}/geocoding/search`, {
-        params: { q: query },
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (Array.isArray(data) && data.length > 0) {
-        const best = data[0];
-        setFormData((prev) => ({ ...prev, latitude: best.latitude, longitude: best.longitude }));
-        notify.success('Local encontrado! Ajuste o pino se necessário.');
+      const hit = await geocodeAddress(formData);
+      if (hit) {
+        setFormData((prev) => ({ ...prev, latitude: hit.latitude, longitude: hit.longitude }));
+        setAddressPin({ rank: hit.rank });
+        setAddressPinOk(false);
+        const precision = geocodePrecision(hit.rank);
+        if (precision.exact) notify.success(precision.message);
+        else notify.warning(precision.message);
       } else {
         notify.warning('Endereço não localizado. Posicione o pino manualmente no mapa.');
       }
-    } catch (error: any) {
-      console.error('Erro ao geocodificar:', error);
-      notify.error('Não foi possível localizar o endereço.');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível localizar o endereço.'));
     } finally {
       setGeocoding(false);
     }
@@ -487,7 +538,7 @@ const CommunitiesPage: React.FC = () => {
       notify.warning('Cole coordenadas no formato "-25.108, -50.126" ou um link do OpenStreetMap.');
       return;
     }
-    setFormData((prev) => ({ ...prev, latitude: coords.lat, longitude: coords.lng }));
+    setPinByHand(coords.lat, coords.lng);
     setLocInput('');
     notify.success('Coordenadas aplicadas! Confira o pino no mapa.');
   };
@@ -538,6 +589,23 @@ const CommunitiesPage: React.FC = () => {
     ? sortedCommunities
     : sortedCommunities.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
+  // Excluir o último item da última página: volta para a última página que existe
+  // (no modo servidor, a troca de página já busca de novo)
+  useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) setCurrentPage(totalPages);
+  }, [totalPages, currentPage]);
+
+  // A seleção vale só para o que está na tela: trocar de página, busca, filtro ou modo limpa
+  useEffect(() => {
+    setSelectedCommunities([]);
+  }, [currentPage, debouncedSearch, filterParish, viewMode, itemsPerPage]);
+
+  // Santos padroeiros (vínculo por comunidade): só os da página exibida
+  const { patronsByEntity, refresh: refreshPatrons } = usePatronSaints(
+    'community',
+    paginatedCommunities.map((community) => community.id),
+  );
+
   const handleSort = (field: typeof sortField) => {
     // Paginado no servidor a ordem é a do servidor (nome)
     if (serverPaged) return;
@@ -547,6 +615,21 @@ const CommunitiesPage: React.FC = () => {
       setSortField(field);
       setSortDirection('asc');
     }
+  };
+
+  /** Cabeçalho ordenável: botão (teclado e leitor de tela) e aria-sort na célula */
+  const sortHeader = (field: typeof sortField, label: string) => {
+    // Paginado no servidor a ordem é a do servidor (nome): cabeçalho simples
+    if (serverPaged) return <th>{label}</th>;
+    const active = sortField === field;
+    return (
+      <th className="sortable" aria-sort={active ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>
+        <button type="button" className="communities-sort-btn" onClick={() => handleSort(field)}>
+          {label}
+          {active && <span aria-hidden="true"> {sortDirection === 'asc' ? '↑' : '↓'}</span>}
+        </button>
+      </th>
+    );
   };
 
   const handleSelectAll = (checked: boolean) => {
@@ -566,24 +649,35 @@ const CommunitiesPage: React.FC = () => {
   };
 
   const handleBulkDelete = async () => {
-    if (selectedCommunities.length === 0) return;
-    const confirmed = await confirm.delete(`${selectedCommunities.length} comunidade(s)`);
+    const targets = paginatedCommunities.filter((c) => selectedCommunities.includes(c.id));
+    if (targets.length === 0) return;
+    const confirmed = await confirmAction({
+      title: targets.length === 1 ? `Excluir a comunidade "${targets[0].name}"?` : `Excluir ${targets.length} comunidades?`,
+      text:
+        targets.length === 1
+          ? DELETE_CONSEQUENCE
+          : `${namesPreview(targets.map((c) => c.name))}. Elas saem do mapa, do app e das listas do painel. Os membros e os registros ficam guardados; para reativar, fale com o suporte do Parish.`,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
     if (!confirmed) return;
 
-    try {
-      const token = localStorage.getItem('token');
-      for (const id of selectedCommunities) {
-        await axios.delete(`${API_URL}/communities/${id}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      }
-      notify.success(`${selectedCommunities.length} comunidade(s) excluída(s) com sucesso!`);
-      setSelectedCommunities([]);
-      refreshList();
-    } catch (error: any) {
-      console.error('Erro ao excluir comunidades:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir comunidades');
+    // Uma por vez, até o fim: a falha de uma não esconde as que já foram excluídas
+    const { done, failed } = await runEach(targets, (community) => api.delete(`/communities/${community.id}`));
+    if (done.length > 0) {
+      notify.success(done.length === 1 ? '1 comunidade excluída.' : `${done.length} comunidades excluídas.`);
     }
+    if (failed.length > 0) {
+      const names = namesPreview(failed.map(({ item }) => item.name));
+      const reason = getErrorMessage(failed[0].error, 'tente de novo');
+      notify.error(
+        failed.length === 1
+          ? `Não foi possível excluir "${names}": ${reason}`
+          : `${failed.length} comunidades não puderam ser excluídas (${names}): ${reason}`,
+      );
+    }
+    setSelectedCommunities([]);
+    refreshList();
   };
 
   const exportToCSV = () => {
@@ -612,7 +706,37 @@ const CommunitiesPage: React.FC = () => {
     return new Date(dateString).toLocaleDateString('pt-BR');
   };
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  const hasFilter = Boolean(searchTerm.trim() || filterParish);
+  const clearFilters = () => {
+    setSearchTerm('');
+    pickFilterParish('');
+  };
+  // Vazio de verdade (resposta certa e sem itens): orienta conforme haja busca/filtro ou não
+  const emptyList = hasFilter ? (
+    <EmptyState
+      title="Nenhuma comunidade para essa busca"
+      description="Confira o nome digitado ou limpe a busca e o filtro de paróquia."
+      action={{ label: 'Limpar busca e filtro', onClick: clearFilters }}
+    />
+  ) : (
+    <EmptyState
+      title="Nenhuma comunidade cadastrada ainda"
+      description={
+        isAdminRole
+          ? 'Comece pela igreja matriz: cadastre a primeira comunidade da paróquia.'
+          : 'Quando a paróquia cadastrar as comunidades, elas aparecem aqui.'
+      }
+      action={isAdminRole ? { label: '+ Nova Comunidade', onClick: () => setShowModal(true) } : undefined}
+    />
+  );
+
+  if (loading) {
+    return (
+      <div className="communities-page">
+        <LoadingState label="Carregando comunidades…" />
+      </div>
+    );
+  }
 
   return (
     <div className="communities-page">
@@ -657,7 +781,7 @@ const CommunitiesPage: React.FC = () => {
               searchPlaceholder="Buscar paróquia ou diocese..."
             />
           )}
-          {listLoading && <span style={{ alignSelf: 'center', color: '#888', fontSize: 13 }}>Buscando…</span>}
+          {listLoading && <span style={{ alignSelf: 'center', color: 'var(--parish-text-muted)', fontSize: 13 }}>Buscando…</span>}
         </div>
 
         <div className="view-toggle">
@@ -676,82 +800,86 @@ const CommunitiesPage: React.FC = () => {
         </div>
       </div>
 
-      {viewMode === 'cards' ? (
+      {loadError ? (
+        <ErrorState message={loadError} onRetry={() => void refreshList()} />
+      ) : paginatedCommunities.length === 0 ? (
+        listLoading ? <LoadingState compact label="Buscando comunidades…" /> : emptyList
+      ) : viewMode === 'cards' ? (
         <div className="communities-grid">
-          {paginatedCommunities.length === 0 ? (
-            <p className="no-results">Nenhuma comunidade encontrada.</p>
-          ) : (
-            paginatedCommunities.map((community) => (
-              <div key={community.id} className="entity-card">
-                <div className="entity-card-header">
-                  <div className="entity-monogram" style={{ background: avatarColor(community.name) }}>
-                    {initials(community.name)}
-                  </div>
-                  <div className="entity-heading">
-                    <h3 className="entity-title">{community.name}</h3>
-                    <div className="entity-chips">
-                      <span className="entity-chip soft-blue">{community.parish?.name}</span>
-                      {community.parish?.diocese?.name && (
-                        <span className="entity-chip">{community.parish.diocese.name}</span>
-                      )}
-                      {community.laySacramentRecords && (
-                        <span
-                          className="entity-chip"
-                          title="Coordenador leigo pode registrar sacramentos e emitir certidão"
-                        >
-                          Leigos registram sacramentos
-                        </span>
-                      )}
-                    </div>
-                  </div>
+          {paginatedCommunities.map((community) => (
+            <div key={community.id} className="entity-card">
+              <div className="entity-card-header">
+                <div className="entity-monogram" style={{ background: avatarColor(community.name) }}>
+                  {initials(community.name)}
                 </div>
-                <div className="entity-card-body">
-                  <div className="entity-field">
-                    <span className="entity-field-label">Cidade</span>
-                    <span className="entity-field-value">{community.city} - {community.state}</span>
+                <div className="entity-heading">
+                  <h3 className="entity-title">{community.name}</h3>
+                  <div className="entity-chips">
+                    <span className="entity-chip soft-blue">{community.parish?.name}</span>
+                    {community.parish?.diocese?.name && (
+                      <span className="entity-chip">{community.parish.diocese.name}</span>
+                    )}
+                    {community.laySacramentRecords && (
+                      <span
+                        className="entity-chip"
+                        title="Coordenador leigo pode registrar sacramentos e emitir certidão"
+                      >
+                        Leigos registram sacramentos
+                      </span>
+                    )}
                   </div>
-                  <div className="entity-field">
-                    <span className="entity-field-label">Endereço</span>
-                    <span className="entity-field-value">{community.address}</span>
-                  </div>
-                  <div className="entity-field">
-                    <span className="entity-field-label">CEP</span>
-                    <span className="entity-field-value">{community.zipCode}</span>
-                  </div>
-                  {community.phone && (
-                    <div className="entity-field">
-                      <span className="entity-field-label">Telefone</span>
-                      <span className="entity-field-value">{community.phone}</span>
-                    </div>
-                  )}
-                  {community.email && (
-                    <div className="entity-field">
-                      <span className="entity-field-label">Email</span>
-                      <span className="entity-field-value">{community.email}</span>
-                    </div>
-                  )}
-                  <PatronSaintsBadge patrons={patronsByEntity[community.id]} />
-                </div>
-                <div className="entity-card-footer">
-                  {canEditCommunity && (
-                    <button className="entity-btn primary" onClick={() => handleEdit(community)}>
-                      Editar
-                    </button>
-                  )}
-                  {canEditCommunity && (
-                    <button className="entity-btn accent" onClick={() => setPatronTarget(community)}>
-                      🕊️ Padroeiro
-                    </button>
-                  )}
-                  {isAdminRole && (
-                    <button className="entity-btn danger" onClick={() => handleDelete(community.id)}>
-                      Excluir
-                    </button>
-                  )}
                 </div>
               </div>
-            ))
-          )}
+              <div className="entity-card-body">
+                <div className="entity-field">
+                  <span className="entity-field-label">Cidade</span>
+                  <span className="entity-field-value">{community.city} - {community.state}</span>
+                </div>
+                <div className="entity-field">
+                  <span className="entity-field-label">Endereço</span>
+                  <span className="entity-field-value">{community.address}</span>
+                </div>
+                <div className="entity-field">
+                  <span className="entity-field-label">CEP</span>
+                  <span className="entity-field-value">{community.zipCode}</span>
+                </div>
+                {community.phone && (
+                  <div className="entity-field">
+                    <span className="entity-field-label">Telefone</span>
+                    <span className="entity-field-value">{community.phone}</span>
+                  </div>
+                )}
+                {community.email && (
+                  <div className="entity-field">
+                    <span className="entity-field-label">Email</span>
+                    <span className="entity-field-value">{community.email}</span>
+                  </div>
+                )}
+                <PatronSaintsBadge patrons={patronsByEntity[community.id]} />
+              </div>
+              <div className="entity-card-footer">
+                {canEditCommunity && (
+                  <button className="entity-btn primary" onClick={() => handleEdit(community)}>
+                    Editar
+                  </button>
+                )}
+                {canEditCommunity && (
+                  <button className="entity-btn accent" onClick={() => setPatronTarget(community)}>
+                    🕊️ Padroeiro
+                  </button>
+                )}
+                {isAdminRole && (
+                  <button
+                    className="entity-btn danger"
+                    onClick={() => handleDelete(community)}
+                    aria-label={`Excluir ${community.name}`}
+                  >
+                    Excluir
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       ) : (
         <div className="table-container entity-table">
@@ -781,6 +909,7 @@ const CommunitiesPage: React.FC = () => {
                   setCurrentPage(1);
                 }}
                 className="items-per-page"
+                aria-label="Comunidades por página"
               >
                 <option value={10}>10 por página</option>
                 <option value={25}>25 por página</option>
@@ -797,26 +926,22 @@ const CommunitiesPage: React.FC = () => {
                 <th className="checkbox-col">
                   <input
                     type="checkbox"
-                    checked={selectedCommunities.length === paginatedCommunities.length && paginatedCommunities.length > 0}
+                    aria-label="Selecionar todas desta página"
+                    checked={
+                      paginatedCommunities.length > 0 &&
+                      paginatedCommunities.every((c) => selectedCommunities.includes(c.id))
+                    }
                     onChange={(e) => handleSelectAll(e.target.checked)}
                   />
                 </th>
-                <th className="sortable" onClick={() => handleSort('name')}>
-                  Nome {sortField === 'name' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
-                <th className="sortable" onClick={() => handleSort('parish')}>
-                  Paróquia {sortField === 'parish' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
+                {sortHeader('name', 'Nome')}
+                {sortHeader('parish', 'Paróquia')}
                 <th>Diocese</th>
-                <th className="sortable" onClick={() => handleSort('city')}>
-                  Cidade {sortField === 'city' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
+                {sortHeader('city', 'Cidade')}
                 <th>Telefone</th>
                 <th>Email</th>
                 <th>Padroeiro</th>
-                <th className="sortable" onClick={() => handleSort('createdAt')}>
-                  Criado em {sortField === 'createdAt' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
+                {sortHeader('createdAt', 'Criado em')}
                 <th>Ações</th>
               </tr>
             </thead>
@@ -826,6 +951,7 @@ const CommunitiesPage: React.FC = () => {
                   <td>
                     <input
                       type="checkbox"
+                      aria-label={`Selecionar ${community.name}`}
                       checked={selectedCommunities.includes(community.id)}
                       onChange={(e) => handleSelectCommunity(community.id, e.target.checked)}
                     />
@@ -853,17 +979,32 @@ const CommunitiesPage: React.FC = () => {
                   <td>{formatDate(community.createdAt)}</td>
                   <td className="actions-cell">
                     {canEditCommunity && (
-                      <button className="entity-icon-btn" onClick={() => handleEdit(community)} title="Editar">
+                      <button
+                        className="entity-icon-btn"
+                        onClick={() => handleEdit(community)}
+                        title="Editar"
+                        aria-label={`Editar ${community.name}`}
+                      >
                         ✏️
                       </button>
                     )}
                     {canEditCommunity && (
-                      <button className="entity-icon-btn" onClick={() => setPatronTarget(community)} title="Padroeiro">
+                      <button
+                        className="entity-icon-btn"
+                        onClick={() => setPatronTarget(community)}
+                        title="Padroeiro"
+                        aria-label={`Padroeiro de ${community.name}`}
+                      >
                         🕊️
                       </button>
                     )}
                     {isAdminRole && (
-                      <button className="entity-icon-btn danger" onClick={() => handleDelete(community.id)} title="Excluir">
+                      <button
+                        className="entity-icon-btn danger"
+                        onClick={() => handleDelete(community)}
+                        title="Excluir"
+                        aria-label={`Excluir ${community.name}`}
+                      >
                         🗑️
                       </button>
                     )}
@@ -872,12 +1013,6 @@ const CommunitiesPage: React.FC = () => {
               ))}
             </tbody>
           </table>
-
-          {paginatedCommunities.length === 0 && (
-            <div className="empty-table">
-              <p>Nenhuma comunidade encontrada</p>
-            </div>
-          )}
         </div>
       )}
 
@@ -919,13 +1054,15 @@ const CommunitiesPage: React.FC = () => {
       )}
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => { setShowModal(false); resetForm(); }}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <h2>{editingCommunity ? 'Editar Comunidade' : 'Nova Comunidade'}</h2>
+        <div className="modal-overlay" {...dialog.overlayProps}>
+          <div className="modal-content" {...dialog.dialogProps}>
+            <ModalCloseButton onClick={closeModal} />
+            <h2 {...dialog.titleProps}>{editingCommunity ? 'Editar Comunidade' : 'Nova Comunidade'}</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label>Nome *</label>
+                <label htmlFor="comunidade-nome">Nome *</label>
                 <input
+                  id="comunidade-nome"
                   type="text"
                   required
                   value={formData.name}
@@ -953,7 +1090,7 @@ const CommunitiesPage: React.FC = () => {
               <div className="form-group">
                 <label>Paróquia *</label>
                 {platformScope && !formDioceseId ? (
-                  <p style={{ fontSize: 13, color: '#888', margin: 0 }}>Escolha a diocese para listar as paróquias.</p>
+                  <p style={{ fontSize: 13, color: 'var(--parish-text-muted)', margin: 0 }}>Escolha a diocese para listar as paróquias.</p>
                 ) : (
                   <SearchSelect
                     options={parishOptions}
@@ -966,8 +1103,9 @@ const CommunitiesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Endereço *</label>
+                <label htmlFor="comunidade-endereco">Endereço *</label>
                 <input
+                  id="comunidade-endereco"
                   type="text"
                   required
                   value={formData.address}
@@ -977,8 +1115,9 @@ const CommunitiesPage: React.FC = () => {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label>Cidade *</label>
+                  <label htmlFor="comunidade-cidade">Cidade *</label>
                   <input
+                    id="comunidade-cidade"
                     type="text"
                     required
                     value={formData.city}
@@ -987,8 +1126,9 @@ const CommunitiesPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label>Estado *</label>
+                  <label htmlFor="comunidade-estado">Estado *</label>
                   <input
+                    id="comunidade-estado"
                     type="text"
                     required
                     maxLength={2}
@@ -999,8 +1139,9 @@ const CommunitiesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>CEP *</label>
+                <label htmlFor="comunidade-cep">CEP *</label>
                 <input
+                  id="comunidade-cep"
                   type="text"
                   required
                   value={formData.zipCode}
@@ -1009,8 +1150,9 @@ const CommunitiesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Telefone</label>
+                <label htmlFor="comunidade-telefone">Telefone</label>
                 <input
+                  id="comunidade-telefone"
                   type="text"
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
@@ -1018,8 +1160,9 @@ const CommunitiesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Email</label>
+                <label htmlFor="comunidade-email">Email</label>
                 <input
+                  id="comunidade-email"
                   type="email"
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -1041,7 +1184,7 @@ const CommunitiesPage: React.FC = () => {
                     <span>
                       <strong>Coordenador leigo pode registrar sacramentos e emitir certidão</strong>
                       <br />
-                      <small style={{ color: '#66788c' }}>
+                      <small style={{ color: 'var(--parish-text-muted)' }}>
                         Desligado (padrão): só a secretaria paroquial e o pároco registram assentos, retificam e
                         emitem certidões desta comunidade. Ligue apenas se o pároco delegou essa tarefa ao
                         coordenador da comunidade.
@@ -1053,7 +1196,7 @@ const CommunitiesPage: React.FC = () => {
 
               <div className="form-group">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                  <label style={{ margin: 0 }}>📍 Localização no mapa</label>
+                  <label htmlFor="comunidade-coordenadas" style={{ margin: 0 }}>📍 Localização no mapa</label>
                   <button
                     type="button"
                     className="btn-cancel"
@@ -1064,11 +1207,12 @@ const CommunitiesPage: React.FC = () => {
                     {geocoding ? 'Localizando…' : '🔎 Localizar pelo endereço'}
                   </button>
                 </div>
-                <p style={{ fontSize: 12, color: '#888', margin: '4px 0 8px' }}>
+                <p style={{ fontSize: 12, color: 'var(--parish-text-muted)', margin: '4px 0 8px' }}>
                   Usado para encontrar as missas mais próximas. Clique no mapa ou arraste o pino para ajustar.
                 </p>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
                   <input
+                    id="comunidade-coordenadas"
                     type="text"
                     value={locInput}
                     onChange={(e) => setLocInput(e.target.value)}
@@ -1086,7 +1230,7 @@ const CommunitiesPage: React.FC = () => {
                     📌 Aplicar
                   </button>
                 </div>
-                <p style={{ fontSize: 11, color: '#aaa', margin: '0 0 8px' }}>
+                <p style={{ fontSize: 12, color: 'var(--parish-text-muted)', margin: '0 0 8px' }}>
                   Dica: no openstreetmap.org, clique com o botão direito no ponto exato → "Mostrar endereço" e copie as
                   coordenadas, ou cole o link da barra de endereço. Não use posições do Google Maps.
                 </p>
@@ -1096,7 +1240,7 @@ const CommunitiesPage: React.FC = () => {
                       ? { lat: formData.latitude, lng: formData.longitude }
                       : null
                   }
-                  onChange={(lat, lng) => setFormData((prev) => ({ ...prev, latitude: lat, longitude: lng }))}
+                  onChange={(lat, lng) => setPinByHand(lat, lng)}
                 />
                 <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12, color: '#666' }}>
@@ -1109,21 +1253,40 @@ const CommunitiesPage: React.FC = () => {
                       type="button"
                       className="btn-cancel"
                       style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => setFormData((prev) => ({ ...prev, latitude: null, longitude: null }))}
+                      onClick={() => setPinByHand(null, null)}
                     >
                       Limpar
                     </button>
                   )}
                 </div>
+                {addressPin && formData.latitude != null && (
+                  <div className="communities-pin-check" role="status">
+                    <p>
+                      ⚠ {geocodePrecision(addressPin.rank).message} O pino veio do endereço: ao salvar, ele passa a
+                      valer como localização conferida da igreja.
+                    </p>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, margin: 0, cursor: 'pointer', fontWeight: 'normal', color: 'inherit' }}>
+                      <input
+                        type="checkbox"
+                        checked={addressPinOk}
+                        onChange={(e) => setAddressPinOk(e.target.checked)}
+                        style={{ marginTop: 3, width: 16, height: 16, flexShrink: 0 }}
+                      />
+                      <span>
+                        <strong>O pino está no lugar certo</strong> — conferi no mapa e ele está em cima da igreja.
+                      </span>
+                    </label>
+                  </div>
+                )}
               </div>
 
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => { setShowModal(false); resetForm(); }}>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={closeModal} disabled={salvar.busy}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn-submit">
+                <SubmitButton className="btn-submit" busy={salvar.busy}>
                   {editingCommunity ? 'Atualizar' : 'Criar'}
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>

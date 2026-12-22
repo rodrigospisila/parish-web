@@ -56,6 +56,19 @@
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
   padding: 0.7rem 0.75rem;
+  /* É um link (abre "Minha conta"): sem a cor e o sublinhado de link */
+  color: inherit;
+  text-decoration: none;
+  transition: background-color 0.15s;
+}
+
+.sidebar-user:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.sidebar-user:focus-visible {
+  outline: 2px solid #8ec5ff;
+  outline-offset: 2px;
 }
 
 .sidebar-user-top {
@@ -125,7 +138,12 @@
   overflow-y: auto;
   /* Barra de rolagem fina no tema escuro (Firefox) */
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.32) transparent;
+  /* Sombra no pé do menu enquanto há itens abaixo: a primeira camada acompanha o
+     conteúdo e cobre a sombra quando a rolagem chega ao fim */
+  background:
+    linear-gradient(to top, #0c1e2f 30%, rgba(12, 30, 47, 0)) bottom / 100% 32px no-repeat local,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0)) bottom / 100% 14px no-repeat scroll;
 }
 
 /* Barra de rolagem fina no tema escuro (Chrome/Edge) */
@@ -138,12 +156,12 @@
 }
 
 .sidebar-nav::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.32);
   border-radius: 999px;
 }
 
 .sidebar-nav::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.45);
 }
 
 .nav-section-label {
@@ -153,7 +171,8 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.09em;
-  color: rgba(255, 255, 255, 0.38);
+  /* 0.6 de branco: 5,7:1 sobre o azul do menu (texto pequeno precisa de 4,5:1) */
+  color: rgba(255, 255, 255, 0.6);
 }
 
 .nav-link {
@@ -207,6 +226,25 @@
 
 .nav-link.highlight {
   color: #d8a83e;
+}
+
+/* Item em destaque selecionado: o dourado só vale no fundo escuro; na pílula clara, azul-marinho */
+.nav-link.active.highlight {
+  color: #17324d;
+}
+
+/* Pendências ao lado do item (menu da Plataforma) */
+.nav-count {
+  margin-left: auto;
+  min-width: 1.5rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: #d8a83e;
+  color: #0b1c2c;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-align: center;
+  line-height: 1.4;
 }
 
 /* Selo de recurso pago fora do plano da comunidade (modo "on") */
@@ -324,7 +362,15 @@
 
 .plan-banner-close {
   flex-shrink: 0;
+  /* Área de toque de 44 px; a margem negativa evita que a faixa cresça */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--parish-touch-target);
+  min-height: var(--parish-touch-target);
+  margin: -10px -10px -10px 0;
   border: none;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
   font-size: 1.2rem;
@@ -399,6 +445,12 @@
   min-height: 100vh;
 }
 
+/* O conteúdo recebe foco na troca de tela e no "Pular para o conteúdo" só para o leitor
+   de tela e o Tab seguinte partirem dele; a moldura em volta da tela inteira não ajuda */
+.main-content:focus {
+  outline: none;
+}
+
 @media (max-width: 768px) {
   /* Celular: o menu vira uma faixa no topo, recolhida, e o conteúdo ocupa a
      largura toda (antes ficavam lado a lado, com rolagem horizontal) */
@@ -406,10 +458,27 @@
     flex-direction: column;
   }
 
+  /* A faixa do menu acompanha a rolagem: trocar de tela não exige voltar ao topo.
+     z-index abaixo dos modais (1000) */
   .sidebar {
     width: 100%;
-    position: relative;
+    position: sticky;
+    top: 0;
+    z-index: 900;
     height: auto;
+  }
+
+  /* Aberto, o menu rola dentro da própria faixa */
+  .sidebar.is-open {
+    max-height: 100vh;
+    max-height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* Âncoras e foco pelo Tab não ficam escondidos atrás da faixa fixa do menu */
+  html:has(.admin-layout) {
+    scroll-padding-top: 4.5rem;
   }
 
   .sidebar-header {
@@ -463,6 +532,8 @@
   .sidebar.is-open .sidebar-nav {
     max-height: none;
     overflow: visible;
+    /* Sem rolagem própria no celular: sem a sombra de "há mais itens" */
+    background: none;
   }
 
   .nav-link {

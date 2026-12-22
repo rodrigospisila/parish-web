@@ -1,0 +1,169 @@
+/* Piso dos seletores genéricos do painel (WDS-07).
+   Importado em main.tsx ANTES de App: qualquer folha de tela que declare o
+   mesmo seletor vence esta. Hoje cada genérico abaixo é redefinido em várias
+   folhas e vale o da última importada; quando uma tela prender o bloco dela
+   na própria classe raiz, as outras telas caem neste piso em vez de herdar,
+   por acaso, o visual de outra página.
+   Medidas = as que vencem hoje no CSS único; cores = variáveis de index.css
+   (FUNDACAO-web.md, seção 4). Sem regras novas além das que já valem hoje. */
+
+/* ---------- Botões ---------- */
+.btn-primary,
+.btn-submit {
+  min-height: 40px;
+  padding: 12px 24px;
+  border: none;
+  border-radius: 8px;
+  background: var(--parish-btn-primary-bg);
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.btn-primary:hover,
+.btn-submit:hover {
+  background: var(--parish-btn-primary-hover);
+}
+
+.btn-secondary,
+.btn-cancel {
+  min-height: 40px;
+  padding: 12px 24px;
+  border: none;
+  border-radius: 8px;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
+  font-size: 1rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.btn-secondary:hover,
+.btn-cancel:hover {
+  background: var(--parish-btn-secondary-hover);
+}
+
+/* No rodapé do modal, Cancelar e a ação dividem a largura */
+.btn-cancel,
+.btn-submit {
+  flex: 1;
+}
+
+/* ---------- Modal ---------- */
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: var(--parish-z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.modal-content {
+  position: relative;
+  width: 100%;
+  max-width: 600px;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 30px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+}
+
+.modal-content h2 {
+  margin: 0 0 24px;
+  color: var(--parish-navy);
+  font-size: 1.5rem;
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+/* ---------- Formulário ---------- */
+.form-group {
+  min-width: 0;
+  margin-bottom: 20px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--parish-navy);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.form-group input,
+.form-group select,
+.form-group textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  padding: 12px;
+  border: 1px solid var(--parish-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--parish-ink);
+  font: inherit;
+  font-size: 1rem;
+  transition: border-color 0.2s ease;
+}
+
+.form-group textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus {
+  border-color: var(--parish-primary-strong);
+  box-shadow: 0 0 0 3px rgba(7, 90, 169, 0.15);
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 15px;
+}
+
+/* ---------- Estados e selos ---------- */
+.loading {
+  padding: 60px 20px;
+  color: var(--parish-primary-strong);
+  font-size: 1.2rem;
+  text-align: center;
+}
+
+.empty-state {
+  padding: 60px 20px;
+  color: var(--parish-text-muted);
+  text-align: center;
+}
+
+.status-badge {
+  display: inline-block;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: var(--parish-neutral-soft);
+  color: var(--parish-neutral-ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}

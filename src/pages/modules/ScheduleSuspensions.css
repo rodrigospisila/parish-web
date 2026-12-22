@@ -55,7 +55,7 @@
 }
 
 .susp-day-title span {
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-weight: 700;
 }
 
@@ -114,7 +114,7 @@
 .susp-occ.is-cancelled .susp-occ-time,
 .susp-occ.is-cancelled .susp-occ-type {
   text-decoration: line-through;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
 }
 
 .susp-occ-reason {
@@ -127,7 +127,7 @@
 
 .susp-occ-by {
   display: block;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.74rem;
 }
 
@@ -223,7 +223,7 @@
 }
 
 .susp-muted {
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.9rem;
   padding: 0.5rem 0;
 }
@@ -279,7 +279,7 @@
 
 .susp-optional {
   font-weight: 400;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.82rem;
 }
 
@@ -340,7 +340,7 @@
 .susp-count {
   display: block;
   text-align: right;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.75rem;
   margin-top: 0.2rem;
 }
@@ -444,7 +444,7 @@
   cursor: default;
   background: #f4f5f7;
   border-color: #e2e5ea;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
 }
 
 .susp-date.is-cancelled .susp-date-text {
@@ -553,7 +553,7 @@
 }
 
 .susp-list-info small {
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   font-size: 0.76rem;
 }
 
@@ -657,4 +657,56 @@
   flex-direction: row;
   flex-wrap: wrap;
   align-items: center;
+}
+
+/* Celular: cada horário vira um bloco (tipo, dia, horário e, embaixo, as ações).
+   Zera a largura mínima de .data-table que vem de outras folhas: com ela a
+   tabela passava da tela e escondia o horário e os botões. */
+@media (max-width: 600px) {
+  .module-page .entity-table .fixed-table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .module-page .entity-table .fixed-table thead {
+    display: none;
+  }
+
+  .module-page .entity-table .fixed-table tbody,
+  .module-page .entity-table .fixed-table tr {
+    display: block;
+    width: 100%;
+  }
+
+  .module-page .entity-table .fixed-table tr {
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid #f0f2f5;
+  }
+
+  .module-page .entity-table .fixed-table td {
+    display: block;
+    width: 100%;
+    padding: 0.2rem 0;
+    border: 0;
+  }
+
+  /* Sem o cabeçalho da tabela, cada valor diz o que é ("Pastorais: —") */
+  .module-page .entity-table .fixed-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: var(--parish-text-muted);
+  }
+
+  .module-page .entity-table .fixed-table .fixed-actions {
+    margin-top: 0.4rem;
+  }
+}
+
+/* Celular: o interruptor "Acontece / Não haverá" com área de toque de dedo */
+@media (max-width: 768px) {
+  .susp-switch {
+    min-height: var(--parish-touch-target);
+    padding: 0.25rem 0.5rem;
+  }
 }

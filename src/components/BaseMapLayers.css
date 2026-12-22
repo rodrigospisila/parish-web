@@ -35,3 +35,11 @@
   outline: 2px solid #0a84ff;
   outline-offset: -2px;
 }
+
+/* Celular: alvo de toque maior para trocar Mapa | Satélite */
+@media (max-width: 768px) {
+  .base-map-toggle button {
+    min-height: 40px;
+    padding: 10px 14px;
+  }
+}

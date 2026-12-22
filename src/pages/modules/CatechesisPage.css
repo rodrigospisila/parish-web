@@ -12,9 +12,10 @@
   --cate-surface: #ffffff;
   --cate-ground: #f8fafc;
   --cate-line: #e2e8f0;
-  --cate-ok: #16a34a;
+  /* Tons escuros: texto de status em fundo claro passa no contraste (4,5:1) */
+  --cate-ok: #15803d;
   --cate-ok-soft: #f0fdf4;
-  --cate-warn: #d97706;
+  --cate-warn: #b45309;
   --cate-warn-soft: #fffbeb;
   --cate-danger: #dc2626;
   --cate-danger-soft: #fef2f2;
@@ -25,7 +26,7 @@
 /* ===== Grade de turmas ===== */
 .cate-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   gap: 1rem;
 }
 .cate-card {
@@ -111,6 +112,19 @@
   white-space: nowrap;
   margin-left: auto;
 }
+/* O "Abrir turma →" é um botão .ui-link-button (teclado): a regra genérica
+   (font: inherit, sublinhado) vem depois no bundle e desfazia o estilo do link */
+.cate-card .cate-card__open.ui-link-button,
+.cate-table .cate-card__open .ui-link-button {
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--cate-primary);
+  text-decoration: none;
+}
+.cate-card .cate-card__open.ui-link-button:hover,
+.cate-table .cate-card__open .ui-link-button:hover {
+  text-decoration: underline;
+}
 
 /* ===== Vagas / lotação ===== */
 .cate-seats {
@@ -189,6 +203,18 @@
   gap: 0.5rem;
   justify-content: flex-end;
   margin: 0 0 0.7rem;
+}
+/* Filtro com muitas etapas/anos rola de lado em vez de estourar a tela */
+.cate-viewbar .cate-filter,
+.cate-section__head .cate-filter {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.cate-viewbar .cate-filter__opt,
+.cate-section__head .cate-filter__opt {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .cate-table--click tbody tr {
   cursor: pointer;
@@ -312,7 +338,7 @@
   color: var(--cate-ink);
 }
 .cate-topics__row input::placeholder {
-  color: #a4aebc;
+  color: var(--parish-text-muted);
 }
 .cate-topics__date {
   display: flex;
@@ -517,7 +543,15 @@
 .cate-btn--primary:hover { background: #1d4ed8; border-color: #1d4ed8; }
 .cate-btn--ghost { border-color: transparent; color: var(--cate-muted); }
 .cate-btn--ghost:hover { color: var(--cate-ink); }
-.cate-btn:disabled { opacity: 0.55; cursor: default; }
+.cate-btn--danger { color: var(--cate-danger); border-color: #fecaca; }
+.cate-btn--danger:hover { background: var(--cate-danger-soft); border-color: #fca5a5; }
+.cate-btn:disabled,
+.cate-btn:disabled:hover {
+  background: var(--parish-btn-disabled-bg);
+  border-color: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: not-allowed;
+}
 
 /* Faixa de indicadores */
 .cate-stats {
@@ -557,6 +591,7 @@
 .cate-body { padding: 1.2rem 1.5rem 1.5rem; display: flex; flex-direction: column; gap: 1.4rem; }
 .cate-section__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.8rem;
@@ -618,6 +653,10 @@
   transform: translateY(-1px);
 }
 .cate-session:focus-visible { outline: 2px solid var(--cate-primary); outline-offset: 1px; }
+/* Encontro de hoje em destaque */
+.cate-session.is-today { border-color: var(--cate-primary); background: var(--cate-primary-soft); }
+/* Abrindo a chamada (rede lenta): o cartão mostra que o clique foi recebido */
+.cate-session.is-busy { cursor: progress; border-style: dashed; }
 /* Bloco de data estilo folhinha de calendário */
 .cate-session__cal {
   flex: 0 0 auto;
@@ -785,6 +824,13 @@
 .cate-mini--ok:hover { background: #dcfce7; }
 .cate-mini--danger { border-color: #fecaca; background: var(--cate-danger-soft); color: var(--cate-danger); }
 .cate-mini--danger:hover { background: #fee2e2; }
+.cate-mini:disabled,
+.cate-mini:disabled:hover {
+  border-color: var(--parish-btn-disabled-bg);
+  background: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: not-allowed;
+}
 .cate-select {
   border: 1px solid var(--cate-line);
   border-radius: 7px;
@@ -805,10 +851,77 @@
   background: var(--cate-ground);
 }
 
+@media (max-width: 768px) {
+  .cate-viewbar { justify-content: flex-start; }
+  /* Área de toque das bolinhas de cor no celular */
+  .cate-color-swatch { min-width: 32px; min-height: 32px; }
+}
+
+/* Aviso curto dentro do modal (etapa com turmas, sem etapas cadastradas) */
+.module-modal .cate-modal-note {
+  margin: 0 0 0.9rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  background: var(--parish-warning-soft);
+  color: var(--parish-warning-ink);
+}
+
+/* Seletor de comunidade com busca (Panorama/Encerramento no escopo amplo) */
+.cate-community-pick { max-width: 420px; }
+
+/* Corrigir/excluir taxa e o rodapé do formulário em correção */
+.module-modal .cate-fee-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 0.4rem;
+}
+
 @media (max-width: 720px) {
   .cate-stats { gap: 0.8rem 0; }
   .cate-stat { padding: 0 0.9rem; min-width: 80px; }
   .cate-detail__head, .cate-toolbar, .cate-body { padding-left: 1rem; padding-right: 1rem; }
+  /* Tabela larga no celular: o nome fica preso à esquerda enquanto rola */
+  .cate-table th:first-child,
+  .cate-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--cate-surface);
+    box-shadow: 2px 0 0 rgba(15, 23, 42, 0.05);
+  }
+  .cate-table th:first-child { background: var(--cate-ground); }
+  .cate-gridtable .cate-gridtable__name { min-width: 130px; }
+}
+
+/* Rótulo de campo que não é <label> (grupo de opções, seletor sem id) */
+.module-modal .form-group .cate-field-label {
+  font-size: 0.9rem;
+  color: #555;
+  font-weight: 600;
+}
+.module-modal .cate-fieldset {
+  border: 0;
+  margin: 0 0 1rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.module-modal .cate-fieldset legend.cate-field-label {
+  font-size: 0.9rem;
+  color: #555;
+  font-weight: 600;
+  margin-bottom: 0.3rem;
+  padding: 0;
+}
+.module-modal .cate-field-hint {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--parish-text-muted);
+  text-align: right;
 }
 
 /* Panorama: nome da turma clicável abre o detalhe */
@@ -844,7 +957,8 @@
   background: #fffbeb;
   color: #b45309;
 }
-.cate-noconsent:hover { background: #fef3c7; }
+button.cate-noconsent:hover { background: #fef3c7; }
+span.cate-noconsent { cursor: default; }
 
 /* Modal de transferência: rota origem → destino */
 .cate-transfer__who { margin: 0 0 0.7rem; font-size: 0.95rem; color: var(--cate-ink, #0f172a); }
@@ -872,7 +986,7 @@
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #94a3b8;
+  color: var(--parish-text-muted);
 }
 .cate-transfer__cell.is-target .cate-transfer__label { color: #2563eb; }
 .cate-transfer__sub { font-size: 0.76rem; color: #64748b; }
@@ -924,7 +1038,7 @@
   border: 1px solid #e2e8f0;
   border-radius: 12px;
 }
-.cate-chat__empty { color: #94a3b8; text-align: center; margin: auto 0; font-size: 0.86rem; }
+.cate-chat__empty { color: var(--parish-text-muted); text-align: center; margin: auto 0; font-size: 0.86rem; }
 .cate-chat__day {
   display: flex;
   justify-content: center;
@@ -968,7 +1082,7 @@
   gap: 0.25rem;
   margin-top: 0.15rem;
   font-size: 0.64rem;
-  color: #94a3b8;
+  color: var(--parish-text-muted);
   font-variant-numeric: tabular-nums;
 }
 /* ✓ enviada · ✓✓ entregue · ✓✓ azul lida */
@@ -1005,7 +1119,7 @@
 }
 .cate-chat__send:hover:not(:disabled) { background: #1d4ed8; }
 .cate-chat__send:disabled { opacity: 0.45; cursor: not-allowed; }
-.cate-chat__hint { margin: 0.4rem 0 0; font-size: 0.7rem; color: #94a3b8; text-align: center; }
+.cate-chat__hint { margin: 0.4rem 0 0; font-size: 0.7rem; color: var(--parish-text-muted); text-align: center; }
 
 /* ===== Folha de presença (grade alunos × encontros) ===== */
 .cate-gridwrap {
@@ -1055,7 +1169,7 @@
 .cate-gridtable thead .cate-gridtable__name { z-index: 3; background: var(--cate-ground, #f8fafc); }
 .cate-gridtable tbody tr:hover td { background: #f8fafc; }
 .cate-gridtable tbody tr:hover .cate-gridtable__name { background: #f1f5f9; }
-.cate-gridtable__done { font-size: 0.68rem; font-weight: 600; color: #94a3b8; }
+.cate-gridtable__done { font-size: 0.68rem; font-weight: 600; color: var(--parish-text-muted); }
 .cate-gridtable__pct { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--cate-muted, #64748b); }
 .cate-gridtable tfoot td {
   position: sticky;
@@ -1169,7 +1283,7 @@
   font-size: 0.88rem;
   color: #0f172a;
 }
-.cate-board__year { font-size: 0.75rem; color: #94a3b8; }
+.cate-board__year { font-size: 0.75rem; color: var(--parish-text-muted); }
 .cate-board__sub { margin: 0.15rem 0 0.4rem; font-size: 0.74rem; color: #64748b; }
 .cate-board__links { display: flex; gap: 0.7rem; margin: 0.2rem 0 0.45rem; font-size: 0.78rem; }
 .cate-board__meter {
@@ -1221,11 +1335,11 @@
 }
 .cate-board__card--placed {
   cursor: default;
-  color: #94a3b8;
+  color: var(--parish-text-muted);
   background: #f8fafc;
 }
 .cate-board__card--draft { cursor: default; }
-.cate-board__cardnote { margin-left: auto; font-size: 0.7rem; font-weight: 600; color: #94a3b8; }
+.cate-board__cardnote { margin-left: auto; font-size: 0.7rem; font-weight: 600; color: var(--parish-text-muted); }
 .cate-board__checkmark { margin-left: auto; color: #2563eb; font-weight: 700; }
 .cate-board__tag {
   font-size: 0.66rem;
@@ -1253,7 +1367,7 @@
 .cate-board__status { font-size: 0.7rem; font-weight: 700; color: #64748b; }
 .cate-board__status--ok { color: #15803d; }
 .cate-board__status--err { color: #b91c1c; }
-.cate-board__emptycol { font-size: 0.8rem; color: #94a3b8; text-align: center; margin: 0.6rem 0; }
+.cate-board__emptycol { font-size: 0.8rem; color: var(--parish-text-muted); text-align: center; margin: 0.6rem 0; }
 
 /* Drag and drop do board de distribuição */
 /* Ghost custom do arrasto: fica fora da tela — o navegador tira o snapshot
@@ -1351,7 +1465,7 @@
 .cate-team-pick__row:not(.is-on) { opacity: 0.72; }
 .cate-team-pick__row:not(.is-on) .cate-team-pick__name { text-decoration: line-through; text-decoration-color: #cbd5e1; }
 .cate-team-pick__name { display: flex; flex-direction: column; font-weight: 600; font-size: 0.88rem; color: #1e293b; line-height: 1.25; }
-.cate-team-pick__name small { font-weight: 500; font-size: 0.72rem; color: #94a3b8; }
+.cate-team-pick__name small { font-weight: 500; font-size: 0.72rem; color: var(--parish-text-muted); }
 .cate-team-pick__mark {
   margin-left: auto;
   font-size: 0.72rem;
@@ -1366,4 +1480,41 @@
 @media (max-width: 720px) {
   .cate-board__col { flex: 0 0 85vw; max-width: 85vw; }
   .cate-board__cols { scroll-snap-type: x mandatory; }
+}
+
+/* Opção da paróquia: conferência de documentos por IA (aba Etapas) */
+.cate-ai-setting {
+  margin: 1rem 0;
+  padding: 1rem 1.25rem;
+  background: #fff;
+  border: 1px solid var(--parish-border);
+  border-radius: var(--parish-radius-md);
+}
+.cate-ai-setting .cate-ai-setting__title {
+  margin: 0 0 0.4rem;
+  font-size: 1.05rem;
+  color: var(--parish-ink);
+}
+.cate-ai-setting .cate-ai-setting__text {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--parish-text-muted);
+}
+.cate-ai-setting__picker {
+  max-width: 420px;
+  margin-bottom: 0.75rem;
+}
+.cate-ai-setting__picker label {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--parish-ink);
+}
+.cate-ai-setting__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import TitleIcon from '../../components/TitleIcon';
+import { confirmAction, ModalCloseButton, useDialog, useLatestRequest } from '../../components/ui';
 import api from '../../services/api';
 import { notify } from '../../services/notification.service';
 import { formatPhoneDisplay, whatsappNumber } from '../../utils/phone';
@@ -53,6 +54,7 @@ const SOURCE_LABEL: Record<string, string> = {
   SITE: 'Site',
   SUGGESTION: 'Sugestão',
   MANUAL: 'Manual',
+  PLAN_REQUEST: 'Pedido de contratação',
 };
 
 const asList = (data: any): Lead[] => {
@@ -61,6 +63,9 @@ const asList = (data: any): Lead[] => {
 };
 
 const PAGE = 50;
+
+/** Contato já anonimizado (DELETE /platform/leads/:id): não há mais o que apagar. */
+const dadosApagados = (l: Lead) => l.name === 'Dados removidos' && !l.email && !l.phone;
 
 const LeadsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -75,10 +80,22 @@ const LeadsPage: React.FC = () => {
   const [erro, setErro] = useState('');
   const [editando, setEditando] = useState<{ lead: Lead; status: LeadStatus; notes: string } | null>(null);
   const [salvando, setSalvando] = useState(false);
+  const [apagando, setApagando] = useState<string | null>(null);
+  const fecharEdicao = () => setEditando(null);
+  const edicaoAlterada =
+    !!editando && (editando.status !== editando.lead.status || editando.notes.trim() !== (editando.lead.notes ?? '').trim());
+  const dialog = useDialog({ open: !!editando, onClose: fecharEdicao, isDirty: edicaoAlterada, closeOnOverlay: !salvando });
 
-  /** Primeira página (ou a próxima, com `mais`), já ordenada do mais novo para o mais antigo. */
+  const ultimaCarga = useLatestRequest();
+
+  /**
+   * Primeira página (offset 0) ou a seguinte ("Carregar mais" passa o tamanho
+   * atual da lista), já ordenada do mais novo para o mais antigo. Resposta
+   * atrasada de um filtro ou busca anterior é descartada.
+   */
   const carregar = useCallback(
-    async (mais = false) => {
+    async (offset = 0) => {
+      const isLatest = ultimaCarga();
       setCarregando(true);
       setErro('');
       try {
@@ -87,26 +104,27 @@ const LeadsPage: React.FC = () => {
             ...(status ? { status } : {}),
             ...(buscaDebounced ? { search: buscaDebounced } : {}),
             limit: PAGE,
-            offset: mais ? lista.length : 0,
+            offset,
           },
         });
+        if (!isLatest()) return;
         const novos = asList(data);
-        setLista((prev) => (mais ? [...prev, ...novos.filter((n) => !prev.some((p) => p.id === n.id))] : novos));
+        setLista((prev) => (offset > 0 ? [...prev, ...novos.filter((n) => !prev.some((p) => p.id === n.id))] : novos));
         setTotal(typeof data?.total === 'number' ? data.total : null);
         if (data?.counts && typeof data.counts === 'object') setContagens(data.counts);
       } catch (e) {
-        if (!mais) setLista([]);
+        if (!isLatest()) return;
+        if (offset === 0) setLista([]);
         setErro(mensagemDeErro(e, 'Não foi possível carregar os leads.'));
       } finally {
-        setCarregando(false);
+        if (isLatest()) setCarregando(false);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [status, buscaDebounced],
+    [status, buscaDebounced, ultimaCarga],
   );
 
   useEffect(() => {
-    void carregar(false);
+    void carregar();
   }, [carregar]);
 
   const filtrar = (s: LeadStatus | '') => {
@@ -157,6 +175,28 @@ const LeadsPage: React.FC = () => {
     }
   };
 
+  /** LGPD: apaga nome e contato do lead; origem, situação e paróquia ficam. */
+  const apagarDados = async (lead: Lead) => {
+    if (apagando) return;
+    const ok = await confirmAction({
+      title: 'Apagar os dados pessoais?',
+      text: 'Os dados de contato desta pessoa serão apagados. O contato continua na lista sem nome, e-mail e telefone. Não dá para desfazer.',
+      confirmLabel: 'Apagar dados',
+      danger: true,
+    });
+    if (!ok) return;
+    setApagando(lead.id);
+    try {
+      await api.delete(`/platform/leads/${encodeURIComponent(lead.id)}`);
+      notify.success('Dados pessoais apagados.');
+      void carregar();
+    } catch (err) {
+      notify.error(mensagemDeErro(err, 'Não foi possível apagar os dados.'));
+    } finally {
+      setApagando(null);
+    }
+  };
+
   return (
     <div className="module-page platform-page">
       <div className="page-header">
@@ -164,7 +204,7 @@ const LeadsPage: React.FC = () => {
           <TitleIcon name="membros" /> Leads
         </h1>
         <div className="header-actions">
-          <button type="button" className="pf-btn" onClick={() => void carregar(false)} disabled={carregando}>
+          <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando}>
             {carregando ? 'Atualizando…' : 'Atualizar'}
           </button>
         </div>
@@ -198,7 +238,7 @@ const LeadsPage: React.FC = () => {
       {erro && (
         <p className="pf-erro">
           {erro}{' '}
-          <button type="button" className="pf-link" onClick={() => void carregar(false)}>
+          <button type="button" className="pf-link" onClick={() => void carregar()}>
             tentar de novo
           </button>
         </p>
@@ -294,6 +334,20 @@ const LeadsPage: React.FC = () => {
                     <button type="button" className="pf-btn pf-btn-mini" onClick={() => setEditando({ lead: l, status: l.status, notes: l.notes ?? '' })}>
                       Notas
                     </button>
+                    {!dadosApagados(l) && (
+                      <>
+                        {' '}
+                        <button
+                          type="button"
+                          className="pf-btn pf-btn-mini pf-btn-perigo"
+                          onClick={() => void apagarDados(l)}
+                          disabled={apagando === l.id}
+                          aria-label={`Apagar dados pessoais de ${l.name}`}
+                        >
+                          {apagando === l.id ? 'Apagando…' : 'Apagar dados pessoais'}
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               );
@@ -306,39 +360,42 @@ const LeadsPage: React.FC = () => {
           <span className="pf-mudo">
             {lista.length} de {total}
           </span>
-          <button type="button" className="pf-btn pf-btn-mini" onClick={() => void carregar(true)} disabled={carregando}>
+          <button type="button" className="pf-btn pf-btn-mini" onClick={() => void carregar(lista.length)} disabled={carregando}>
             {carregando ? 'Carregando…' : 'Carregar mais'}
           </button>
         </div>
       )}
 
       {editando && (
-        <div className="module-modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && !salvando && setEditando(null)}>
-          <form className="module-modal" onSubmit={salvar} role="dialog" aria-modal="true" aria-labelledby="pf-lead-titulo">
-            <h2 id="pf-lead-titulo">{editando.lead.name}</h2>
-            <div className="form-group">
-              <label htmlFor="pf-lead-status">Situação</label>
-              <select id="pf-lead-status" value={editando.status} onChange={(e) => setEditando({ ...editando, status: e.target.value as LeadStatus })}>
-                {STATUS.map((s) => (
-                  <option key={s} value={s}>
-                    {STATUS_LABEL[s]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="form-group">
-              <label htmlFor="pf-lead-notas">Notas (próximo passo, motivo da perda...)</label>
-              <textarea id="pf-lead-notas" rows={5} maxLength={2000} value={editando.notes} onChange={(e) => setEditando({ ...editando, notes: e.target.value })} />
-            </div>
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setEditando(null)} disabled={salvando}>
-                Cancelar
-              </button>
-              <button type="submit" className="btn-submit" disabled={salvando}>
-                {salvando ? 'Salvando…' : 'Salvar'}
-              </button>
-            </div>
-          </form>
+        <div className="module-modal-overlay" {...dialog.overlayProps}>
+          <div className="module-modal" {...dialog.dialogProps}>
+            <ModalCloseButton onClick={fecharEdicao} />
+            <h2 {...dialog.titleProps}>{editando.lead.name}</h2>
+            <form onSubmit={salvar}>
+              <div className="form-group">
+                <label htmlFor="pf-lead-status">Situação</label>
+                <select id="pf-lead-status" value={editando.status} onChange={(e) => setEditando({ ...editando, status: e.target.value as LeadStatus })}>
+                  {STATUS.map((s) => (
+                    <option key={s} value={s}>
+                      {STATUS_LABEL[s]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label htmlFor="pf-lead-notas">Notas (próximo passo, motivo da perda...)</label>
+                <textarea id="pf-lead-notas" rows={5} maxLength={2000} value={editando.notes} onChange={(e) => setEditando({ ...editando, notes: e.target.value })} />
+              </div>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={fecharEdicao} disabled={salvando}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-submit" disabled={salvando}>
+                  {salvando ? 'Salvando…' : 'Salvar'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

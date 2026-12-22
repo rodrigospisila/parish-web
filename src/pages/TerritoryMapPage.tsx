@@ -6,6 +6,7 @@ import 'leaflet/dist/leaflet.css';
 import TitleIcon from '../components/TitleIcon';
 import BaseMapLayers, { type BaseMap } from '../components/BaseMapLayers';
 import api, { getErrorMessage } from '../services/api';
+import { confirmAction, useLatestRequest } from '../components/ui';
 import TerritoryProposals, { normalizarResumo, type ResumoPropostas } from './TerritoryProposals';
 import './modules/ModulePages.css';
 import './TerritoryMapPage.css';
@@ -281,6 +282,19 @@ const TerritoryMapPage: React.FC = () => {
   const [alvoMapa, setAlvoMapa] = useState<[number, number] | null>(null);
 
   const pedidoRef = useRef(0);
+  // Respostas atrasadas (sugestões e busca de endereço) de uma comunidade não
+  // podem cair no editor de outra aberta depois
+  const latestSugestoes = useLatestRequest();
+  const latestEndereco = useLatestRequest();
+  const edicaoIdRef = useRef<string | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    edicaoIdRef.current = emEdicao?.id ?? null;
+    // Até 900 px o editor fica abaixo do mapa: leva a pessoa até ele
+    if (emEdicao?.id && window.matchMedia('(max-width: 900px)').matches) {
+      editorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [emEdicao?.id]);
   const naFila = pin === 'fila';
 
   const carregarStats = useCallback(() => {
@@ -340,13 +354,34 @@ const TerritoryMapPage: React.FC = () => {
   const comPino = useMemo(() => rows.filter((r) => r.lat != null && r.lng != null), [rows]);
   const semPino = useMemo(() => rows.filter((r) => r.lat == null), [rows]);
 
+  /** Descarta as respostas pendentes da comunidade que estava aberta. */
+  const esquecerPedidosDaEdicao = () => {
+    latestSugestoes();
+    latestEndereco();
+    setBuscandoEndereco(false);
+  };
+
+  const fecharEdicao = () => {
+    esquecerPedidosDaEdicao();
+    setEmEdicao(null);
+  };
+
   const abrirEdicao = (row: MapRow) => {
+    esquecerPedidosDaEdicao();
     setEmEdicao(row);
     setAviso('');
     setRascunho(row.lat != null && row.lng != null ? { lat: row.lat, lng: row.lng } : null);
     setCandidatos(row.candidates ?? []);
     if (!row.candidates && row.review) {
-      api.get(`/communities/${row.id}/geo-candidates`).then((r) => setCandidatos(Array.isArray(r.data) ? r.data : [])).catch(() => setCandidatos([]));
+      const isLatest = latestSugestoes();
+      api
+        .get(`/communities/${row.id}/geo-candidates`)
+        .then((r) => {
+          if (isLatest()) setCandidatos(Array.isArray(r.data) ? r.data : []);
+        })
+        .catch(() => {
+          if (isLatest()) setCandidatos([]);
+        });
     }
     // Na fila, o que interessa olhar é a sugestão, não o pino que está sob suspeita
     const primeira = row.candidates?.[0];
@@ -362,10 +397,13 @@ const TerritoryMapPage: React.FC = () => {
   const sugerirPeloEndereco = async (alvoRow?: MapRow, automatico = false) => {
     const row = alvoRow ?? emEdicao;
     if (!row) return;
+    const isLatest = latestEndereco();
     setBuscandoEndereco(true);
     setAviso('');
     try {
       const achado = await procurarNoNominatim(row);
+      // Outra comunidade foi aberta (ou o editor fechou) enquanto a fila do servidor respondia
+      if (!isLatest()) return;
       if (!achado) {
         if (!automatico) setAviso('O endereço não foi encontrado. Clique no mapa para marcar à mão.');
         return;
@@ -380,6 +418,7 @@ const TerritoryMapPage: React.FC = () => {
             : 'Não achei o endereço: o mapa foi para o centro da cidade. Marque onde fica a igreja.',
       );
     } catch (e) {
+      if (!isLatest()) return;
       // 429 (limite por minuto) e 503 (fila do provedor cheia) passam sozinhos:
       // avisa para esperar, inclusive na sugestão automática ao abrir (R3#59)
       const status = statusDe(e);
@@ -389,7 +428,7 @@ const TerritoryMapPage: React.FC = () => {
         setAviso('Não foi possível consultar o endereço agora.');
       }
     } finally {
-      setBuscandoEndereco(false);
+      if (isLatest()) setBuscandoEndereco(false);
     }
   };
 
@@ -401,24 +440,34 @@ const TerritoryMapPage: React.FC = () => {
 
   const salvar = async () => {
     if (!emEdicao || !rascunho) return;
+    const alvo = emEdicao;
     setSalvando(true);
     setAviso('');
     try {
-      await api.patch(`/communities/${emEdicao.id}`, {
+      // Plataforma com MANUAL: mesmo sem arrastar, o servidor registra a conferência
+      // (origem, quem conferiu e quando) e encerra as sugestões pendentes
+      const { data } = await api.patch(`/communities/${alvo.id}`, {
         latitude: rascunho.lat,
         longitude: rascunho.lng,
         geoPrecision: 'MANUAL',
       });
-      setAviso('Pino salvo.');
-      const mudanca = { lat: rascunho.lat, lng: rascunho.lng, kind: 'ok' as PinKind, source: 'manual' };
-      // pino posto à mão encerra as sugestões pendentes (o servidor faz o mesmo)
-      if (candidatos.length) resolverNaLista(emEdicao.id, mudanca);
-      else setRows((atual) => atual.map((r) => (r.id === emEdicao.id ? { ...r, ...mudanca } : r)));
-      setCandidatos([]);
-      setEmEdicao({ ...emEdicao, ...mudanca, review: false, candidates: [] });
+      const mudanca: Partial<MapRow> = {
+        lat: typeof data?.latitude === 'number' ? data.latitude : rascunho.lat,
+        lng: typeof data?.longitude === 'number' ? data.longitude : rascunho.lng,
+        kind: 'ok',
+        source: data?.geoSource ?? 'manual',
+        verifiedAt: data?.geoVerifiedAt ?? null,
+        verifiedBy: data?.geoVerifiedBy ?? null,
+      };
+      if (candidatos.length || alvo.review) resolverNaLista(alvo.id, mudanca);
+      else setRows((atual) => atual.map((r) => (r.id === alvo.id ? { ...r, ...mudanca } : r)));
       carregarStats();
+      if (edicaoIdRef.current !== alvo.id) return;
+      setAviso('Pino salvo.');
+      setCandidatos([]);
+      setEmEdicao({ ...alvo, ...mudanca, review: false, candidates: [] });
     } catch (e) {
-      setAviso(getErrorMessage(e, 'Não foi possível salvar o pino.'));
+      if (edicaoIdRef.current === alvo.id) setAviso(getErrorMessage(e, 'Não foi possível salvar o pino.'));
     } finally {
       setSalvando(false);
     }
@@ -426,16 +475,27 @@ const TerritoryMapPage: React.FC = () => {
 
   const limparPino = async () => {
     if (!emEdicao) return;
+    const alvo = emEdicao;
+    const confirmado = await confirmAction({
+      title: `Remover o pino de “${alvo.name}”?`,
+      text: 'A comunidade some do mapa do app e da busca de Missas por perto até alguém marcar o pino de novo.',
+      confirmLabel: 'Remover pino',
+      danger: true,
+    });
+    if (!confirmado) return;
     setSalvando(true);
     setAviso('');
     try {
-      await api.patch(`/communities/${emEdicao.id}`, { latitude: null, longitude: null, geoPrecision: null });
-      setRascunho(null);
-      setAviso('Pino removido.');
-      setRows((atual) => atual.map((r) => (r.id === emEdicao.id ? { ...r, lat: null, lng: null, kind: 'sem', source: null } : r)));
+      await api.patch(`/communities/${alvo.id}`, { latitude: null, longitude: null, geoPrecision: null });
+      const mudanca: Partial<MapRow> = { lat: null, lng: null, kind: 'sem', source: null, verifiedAt: null, verifiedBy: null };
+      setRows((atual) => atual.map((r) => (r.id === alvo.id ? { ...r, ...mudanca } : r)));
       carregarStats();
+      if (edicaoIdRef.current !== alvo.id) return;
+      setRascunho(null);
+      setEmEdicao({ ...alvo, ...mudanca });
+      setAviso('Pino removido.');
     } catch (e) {
-      setAviso(getErrorMessage(e, 'Não foi possível salvar o pino.'));
+      if (edicaoIdRef.current === alvo.id) setAviso(getErrorMessage(e, 'Não foi possível remover o pino.'));
     } finally {
       setSalvando(false);
     }
@@ -449,19 +509,21 @@ const TerritoryMapPage: React.FC = () => {
 
   const confirmarCandidato = async (c: Candidate) => {
     if (!emEdicao) return;
+    const alvo = emEdicao;
     setSalvando(true);
     setAviso('');
     try {
       await api.post(`/communities/geo-candidates/${c.id}/accept`);
       const mudanca = { lat: c.lat, lng: c.lng, kind: 'ok' as PinKind, source: 'manual' };
-      resolverNaLista(emEdicao.id, mudanca);
+      resolverNaLista(alvo.id, mudanca);
+      carregarStats();
+      if (edicaoIdRef.current !== alvo.id) return;
       setCandidatos([]);
       setRascunho({ lat: c.lat, lng: c.lng });
-      setEmEdicao({ ...emEdicao, ...mudanca, review: false, candidates: [] });
+      setEmEdicao({ ...alvo, ...mudanca, review: false, candidates: [] });
       setAviso('Sugestão confirmada: o pino agora é conferido por você.');
-      carregarStats();
     } catch (e) {
-      setAviso(getErrorMessage(e, 'Não foi possível confirmar a sugestão.'));
+      if (edicaoIdRef.current === alvo.id) setAviso(getErrorMessage(e, 'Não foi possível confirmar a sugestão.'));
     } finally {
       setSalvando(false);
     }
@@ -469,18 +531,20 @@ const TerritoryMapPage: React.FC = () => {
 
   const descartarCandidato = async (c: Candidate) => {
     if (!emEdicao) return;
+    const alvo = emEdicao;
     setSalvando(true);
     setAviso('');
     try {
       await api.post(`/communities/geo-candidates/${c.id}/reject`);
       const restam = candidatos.filter((x) => x.id !== c.id);
-      setCandidatos(restam);
-      if (!restam.length) resolverNaLista(emEdicao.id, {});
-      else setRows((atual) => atual.map((r) => (r.id === emEdicao.id ? { ...r, candidates: restam } : r)));
-      setAviso(restam.length ? 'Sugestão descartada.' : 'Sugestão descartada. Esta comunidade saiu da fila.');
+      if (!restam.length) resolverNaLista(alvo.id, {});
+      else setRows((atual) => atual.map((r) => (r.id === alvo.id ? { ...r, candidates: restam } : r)));
       carregarStats();
+      if (edicaoIdRef.current !== alvo.id) return;
+      setCandidatos(restam);
+      setAviso(restam.length ? 'Sugestão descartada.' : 'Sugestão descartada. Esta comunidade saiu da fila.');
     } catch (e) {
-      setAviso(getErrorMessage(e, 'Não foi possível descartar a sugestão.'));
+      if (edicaoIdRef.current === alvo.id) setAviso(getErrorMessage(e, 'Não foi possível descartar a sugestão.'));
     } finally {
       setSalvando(false);
     }
@@ -550,8 +614,8 @@ const TerritoryMapPage: React.FC = () => {
   return (
     <div className="module-page territory-map">
       <header className="module-header">
-        <h1>
-          <TitleIcon name="comunidade" /> Mapa do território
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="comunidade" />Mapa do território
         </h1>
         <p className="module-subtitle">
           Todas as comunidades do país, a correção rápida do pino, a fila de sugestões à espera de conferência e as propostas de dados
@@ -678,6 +742,7 @@ const TerritoryMapPage: React.FC = () => {
               value={busca}
               onChange={(e) => setBusca(e.target.value)}
               placeholder="Buscar comunidade, cidade ou paróquia"
+              aria-label="Buscar comunidade, cidade ou paróquia"
             />
             <button type="submit">Buscar</button>
             {buscaAplicada && (
@@ -819,7 +884,7 @@ const TerritoryMapPage: React.FC = () => {
           </MapContainer>
 
           {emEdicao && (
-            <div className="tm-editor">
+            <div className="tm-editor" ref={editorRef}>
               <div className="tm-editor-topo">
                 <div>
                   <strong>{emEdicao.name}</strong>
@@ -837,7 +902,7 @@ const TerritoryMapPage: React.FC = () => {
                     <small className="tm-conferido">✓ {conferidoPor(emEdicao.verifiedBy)} em {new Date(emEdicao.verifiedAt).toLocaleDateString('pt-BR')}</small>
                   )}
                 </div>
-                <button type="button" className="tm-fechar" onClick={() => setEmEdicao(null)} aria-label="Fechar">
+                <button type="button" className="tm-fechar" onClick={fecharEdicao} aria-label="Fechar">
                   ×
                 </button>
               </div>

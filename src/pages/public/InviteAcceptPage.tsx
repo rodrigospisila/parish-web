@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import PublicFrame, {
@@ -10,7 +10,8 @@ import PublicFrame, {
 } from '../../components/team/PublicFrame';
 import { httpStatus, shortDate } from '../../components/team/teamApi';
 import { maskBrPhone, phoneForApi, whatsappNumber } from '../../utils/phone';
-import { SUPPORT_EMAIL } from './LandingSupport';
+import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_LABEL, supportWhatsappUrl } from './LandingSupport';
+import { SESSION_ENDED_EVENT } from '../../services/api';
 
 /**
  * Aceitar convite de equipe (Onda 1 — contrato C2; ux-acesso-05/29).
@@ -50,13 +51,38 @@ interface LoginBody {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD = 8;
 
+/** Só o que vale também no plano grátis (toda paróquia nova entra nele): escalas, dízimo etc. dependem do plano. */
 const ROLE_WELCOME: Record<string, string> = {
-  PARISH_ADMIN: 'Você vai cuidar da paróquia no painel: comunidades, equipe, membros e dízimo.',
-  COMMUNITY_COORDINATOR: 'Você vai coordenar a comunidade: membros, pastorais, escalas e eventos.',
-  PASTORAL_COORDINATOR: 'Você vai coordenar pastorais: montar escalas e acompanhar a equipe.',
-  VOLUNTEER: 'Você vai ver as suas escalas, confirmar presença e pedir trocas pelo app.',
-  FAITHFUL: 'Você vai acompanhar horários, avisos e a vida da comunidade pelo app.',
+  PARISH_ADMIN:
+    'Você vai cuidar da paróquia no painel: horários de missa e de confissão, membros, localização das igrejas e equipe.',
+  COMMUNITY_COORDINATOR:
+    'Você vai cuidar da comunidade no painel: horários de missa e de confissão, membros e localização da igreja.',
+  PASTORAL_COORDINATOR: 'Você vai entrar na equipe da comunidade como coordenador(a) de pastoral.',
+  VOLUNTEER: 'Você vai fazer parte da equipe de voluntários da comunidade.',
+  FAITHFUL: 'Você vai acompanhar os horários de missa e de confissão e a vida da comunidade.',
 };
+
+/** Papéis do dia a dia no app: depois do aceite, a tela orienta a baixar o app em vez de abrir o painel. */
+const APP_ROLES = new Set(['VOLUNTEER', 'FAITHFUL']);
+
+interface AppLinks {
+  iosUrl: string | null;
+  androidUrl: string | null;
+}
+
+/** Corpo do erro da API (código e campos extras do 409/410 do convite). */
+function errorBody(error: unknown): { code?: unknown; holder?: unknown; supportEmail?: unknown } {
+  if (!axios.isAxiosError(error)) return {};
+  const data: unknown = error.response?.data;
+  return data && typeof data === 'object' ? (data as { code?: unknown; holder?: unknown; supportEmail?: unknown }) : {};
+}
+
+/** Convite de titular vencido (410 INVITE_EXPIRED com holder): o e-mail da equipe do Parish para pedir outro link. */
+function holderSupportEmail(error: unknown): string {
+  const body = errorBody(error);
+  if (body.code !== 'INVITE_EXPIRED' || body.holder !== true) return '';
+  return typeof body.supportEmail === 'string' && body.supportEmail.trim() ? body.supportEmail.trim() : SUPPORT_EMAIL;
+}
 
 /** Força simples da senha (só orientação; a regra é a do servidor). */
 function passwordStrength(value: string): { label: string; tone: string } | null {
@@ -90,6 +116,8 @@ const InviteAcceptPage: React.FC = () => {
   const [info, setInfo] = useState<InviteInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [gone, setGone] = useState('');
+  /** Convite de titular vencido: e-mail da equipe do Parish (vazio nos demais casos) */
+  const [goneHolderEmail, setGoneHolderEmail] = useState('');
   const [loadError, setLoadError] = useState('');
 
   const [name, setName] = useState('');
@@ -101,11 +129,38 @@ const InviteAcceptPage: React.FC = () => {
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const formErrorRef = useRef<HTMLDivElement>(null);
+  /** Conta cada aviso mostrado: o mesmo texto repetido também rola até o aviso */
+  const [formErrorSeq, setFormErrorSeq] = useState(0);
+  const showFormError = (message: string) => {
+    setFormError(message);
+    setFormErrorSeq((n) => n + 1);
+  };
+  /** 409 INVITE_ACCOUNT_EXISTS ou sessão vencida: oferece entrar e voltar ao convite */
+  const [offerLoginBack, setOfferLoginBack] = useState(false);
   const [done, setDone] = useState(false);
+  /** Voluntário ou fiel: depois do aceite, a orientação para usar o app */
+  const [showAppStep, setShowAppStep] = useState(false);
+  const [appLinks, setAppLinks] = useState<AppLinks | null>(null);
 
-  const [account] = useState(() => sessionAccount());
+  const [account, setAccount] = useState(() => sessionAccount());
   /** Aplicar o convite na conta conectada (Bearer) em vez de criar outra */
   const [useOwnAccount, setUseOwnAccount] = useState(() => !!account);
+  /** O servidor recusou a sessão deste navegador com a página aberta */
+  const [sessionEnded, setSessionEnded] = useState(false);
+
+  // Sessão recusada (services/api limpa o armazenamento e avisa): a tela deixa de
+  // dizer "conectado(a) como…" e não manda mais o Bearer vencido
+  useEffect(() => {
+    if (done || !account) return;
+    const onSessionEnded = () => {
+      setAccount(null);
+      setUseOwnAccount(false);
+      setSessionEnded(true);
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, onSessionEnded);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, onSessionEnded);
+  }, [done, account]);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,6 +177,7 @@ const InviteAcceptPage: React.FC = () => {
         const status = httpStatus(error);
         if (status === 410 || status === 404) {
           setGone(publicMessage(error, 'Este convite não vale mais.'));
+          setGoneHolderEmail(holderSupportEmail(error));
         } else {
           setLoadError(publicMessage(error, 'Não foi possível abrir o convite. Tente novamente em instantes.'));
         }
@@ -142,23 +198,50 @@ const InviteAcceptPage: React.FC = () => {
     };
   }, [info]);
 
+  // O aviso fica junto do botão; no celular ainda pode estar fora da tela: rola até ele
+  useEffect(() => {
+    if (!formErrorSeq) return;
+    formErrorRef.current?.scrollIntoView({ block: 'center' });
+    formErrorRef.current?.focus({ preventScroll: true });
+  }, [formErrorSeq]);
+
+  // Links das lojas só quando a tela de "baixe o app" aparece
+  useEffect(() => {
+    if (!showAppStep) return;
+    let cancelled = false;
+    publicApi
+      .get('/public/app-config', { timeout: 10_000 })
+      .then(({ data }) => {
+        if (cancelled || !data || typeof data !== 'object') return;
+        const safe = (u: unknown) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : null);
+        setAppLinks({ iosUrl: safe(data.iosUrl), androidUrl: safe(data.androidUrl) });
+      })
+      .catch(() => {
+        if (!cancelled) setAppLinks({ iosUrl: null, androidUrl: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showAppStep]);
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (submitting) return;
     setFormError('');
-    if (name.trim().length < 3) return setFormError('Informe o seu nome completo.');
+    setOfferLoginBack(false);
+    if (name.trim().length < 3) return showFormError('Informe o seu nome completo.');
     const withSession = useOwnAccount && !!account;
     const phoneValue = phoneForApi(phone);
     if (!withSession) {
-      if (phone.trim() && !whatsappNumber(phone)) return setFormError('Confira o celular: DDD + número.');
-      if (email.trim() && !EMAIL_RE.test(email.trim())) return setFormError('Confira o e-mail digitado.');
+      if (phone.trim() && !whatsappNumber(phone)) return showFormError('Confira o celular: DDD + número.');
+      if (email.trim() && !EMAIL_RE.test(email.trim())) return showFormError('Confira o e-mail digitado.');
       if (!phoneValue && !email.trim()) {
-        return setFormError('Informe o celular (ou um e-mail): é com ele que você vai entrar.');
+        return showFormError('Informe o celular (ou um e-mail): é com ele que você vai entrar.');
       }
-      if (password.length < MIN_PASSWORD) return setFormError(`A senha precisa ter pelo menos ${MIN_PASSWORD} caracteres.`);
-      if (password !== confirmPassword) return setFormError('As duas senhas não são iguais.');
+      if (password.length < MIN_PASSWORD) return showFormError(`A senha precisa ter pelo menos ${MIN_PASSWORD} caracteres.`);
+      if (password !== confirmPassword) return showFormError('As duas senhas não são iguais.');
     }
-    if (!acceptTerms) return setFormError('Para continuar, aceite os Termos de Uso e a Política de Privacidade.');
+    if (!acceptTerms) return showFormError('Para continuar, aceite os Termos de Uso e a Política de Privacidade.');
 
     setSubmitting(true);
     try {
@@ -179,28 +262,35 @@ const InviteAcceptPage: React.FC = () => {
         navigate('/login', { replace: true });
         return;
       }
-      if (!storeSession(data)) {
-        setDone(true);
+      const stored = storeSession(data);
+      setDone(true);
+      if (info && APP_ROLES.has(info.role)) {
+        // Uso do dia a dia é no app: orienta a baixar em vez de cair no painel
+        setShowAppStep(true);
         return;
       }
-      setDone(true);
       // Recarrega no painel: o AuthProvider lê a sessão gravada no boot
-      window.location.replace('/admin');
+      if (stored) window.location.replace('/admin');
     } catch (error) {
       const status = httpStatus(error);
       if (status === 410) {
         setGone(publicMessage(error, 'Este convite não vale mais.'));
+        setGoneHolderEmail(holderSupportEmail(error));
         return;
+      }
+      if (status === 409 && errorBody(error).code === 'INVITE_ACCOUNT_EXISTS') {
+        setOfferLoginBack(true);
       }
       if (status === 401 && useOwnAccount) {
         // Sessão deste navegador venceu: não dá para usar a conta sem entrar de novo
         setUseOwnAccount(false);
-        setFormError(
+        setOfferLoginBack(true);
+        showFormError(
           'Sua sessão neste navegador expirou. Entre de novo e abra este link outra vez para usar a sua conta — ou crie um acesso novo abaixo.',
         );
         return;
       }
-      setFormError(publicMessage(error, 'Não foi possível criar o seu acesso. Tente novamente em instantes.'));
+      showFormError(publicMessage(error, 'Não foi possível criar o seu acesso. Tente novamente em instantes.'));
     } finally {
       setSubmitting(false);
     }
@@ -227,10 +317,31 @@ const InviteAcceptPage: React.FC = () => {
           <div className="donate-alert is-warning" role="alert">
             {gone}
           </div>
-          <p className="donate-muted">
-            Convites valem por 7 dias e só podem ser usados uma vez. Peça um novo link a quem convidou você (a secretaria
-            ou a coordenação da paróquia).
-          </p>
+          {goneHolderEmail ? (
+            <p className="donate-muted">
+              Convites valem por 7 dias e só podem ser usados uma vez. Fale com a equipe do Parish para receber um link
+              novo: <a href={`mailto:${goneHolderEmail}`}>{goneHolderEmail}</a>
+              {supportWhatsappUrl() && (
+                <>
+                  {' '}
+                  ou WhatsApp{' '}
+                  <a
+                    href={supportWhatsappUrl('Olá! O meu convite de administração da paróquia venceu. Podem mandar um link novo?') ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {SUPPORT_WHATSAPP_LABEL}
+                  </a>
+                </>
+              )}
+              .
+            </p>
+          ) : (
+            <p className="donate-muted">
+              Convites valem por 7 dias e só podem ser usados uma vez. Peça um novo link a quem convidou você (a
+              secretaria ou a coordenação da paróquia).
+            </p>
+          )}
           <p className="donate-muted">
             Já criou o seu acesso? <Link to="/login">Entre com o seu celular ou e-mail</Link>.
           </p>
@@ -255,6 +366,52 @@ const InviteAcceptPage: React.FC = () => {
   }
 
   const roleLabel = info.roleLabel || info.role;
+
+  if (showAppStep) {
+    const hasStore = !!(appLinks?.iosUrl || appLinks?.androidUrl);
+    return (
+      <PublicFrame kicker="Convite" title={info.parishName || 'Parish'} subtitle={info.communityName}>
+        <section className="donate-card">
+          <div className="donate-status">
+            <span className="donate-status-badge tone-declared">{withSession ? 'Convite aceito' : 'Acesso criado'}</span>
+            <h2 className="donate-status-title">Agora é pelo app Parish</h2>
+            <p className="donate-muted">
+              {withSession
+                ? 'Entre no app com a sua conta de sempre (celular ou e-mail e a mesma senha).'
+                : 'Entre no app com o celular (ou o e-mail) e a senha que você acabou de criar.'}{' '}
+              Lá você acompanha {info.role === 'VOLUNTEER' ? 'as suas escalas, confirma presença e pede trocas' : 'os horários, os avisos e a vida da comunidade'}.
+            </p>
+          </div>
+          {appLinks === null ? (
+            <p className="donate-muted donate-center" role="status">
+              Buscando os links do app…
+            </p>
+          ) : hasStore ? (
+            <div className="donate-actions is-row">
+              {appLinks.iosUrl && (
+                <a className="donate-btn" href={appLinks.iosUrl} target="_blank" rel="noopener noreferrer">
+                  Baixar para iPhone
+                </a>
+              )}
+              {appLinks.androidUrl && (
+                <a className="donate-btn" href={appLinks.androidUrl} target="_blank" rel="noopener noreferrer">
+                  Baixar para Android
+                </a>
+              )}
+            </div>
+          ) : (
+            <p className="donate-muted">
+              O app Parish está chegando às lojas. Enquanto isso, você pode usar o Parish pelo navegador.
+            </p>
+          )}
+          <p className="donate-hint donate-center" style={{ marginTop: 12 }}>
+            {/* Recarrega a página: o AuthProvider lê a sessão gravada no aceite */}
+            <a href="/admin">Abrir no navegador</a>
+          </p>
+        </section>
+      </PublicFrame>
+    );
+  }
 
   return (
     <PublicFrame kicker="Você recebeu um convite" title={info.parishName || 'Parish'} subtitle={info.communityName}>
@@ -317,12 +474,14 @@ const InviteAcceptPage: React.FC = () => {
             </button>
           </div>
         )}
+        {sessionEnded && !account && (
+          <div className="donate-alert is-info" role="status" style={{ marginBottom: 12 }}>
+            Sua sessão neste navegador venceu. Para aceitar com a sua conta,{' '}
+            <Link to={`/login?next=${encodeURIComponent(`/convite/${token}`)}`}>entre de novo e volte a este convite</Link>{' '}
+            — ou crie um acesso novo abaixo.
+          </div>
+        )}
         <form onSubmit={submit} noValidate>
-          {formError && (
-            <div className="donate-alert is-error" role="alert" style={{ marginBottom: 12 }}>
-              {formError}
-            </div>
-          )}
           <div className="donate-field">
             <label className="donate-label" htmlFor="invite-accept-name">
               Nome completo *
@@ -442,6 +601,16 @@ const InviteAcceptPage: React.FC = () => {
               .
             </span>
           </label>
+          {formError && (
+            <div ref={formErrorRef} tabIndex={-1} className="donate-alert is-error" role="alert" style={{ marginBottom: 12 }}>
+              {formError}
+              {offerLoginBack && (
+                <div style={{ marginTop: 8 }}>
+                  <Link to={`/login?next=${encodeURIComponent(`/convite/${token}`)}`}>Entrar e voltar a este convite</Link>
+                </div>
+              )}
+            </div>
+          )}
           <button type="submit" className="donate-btn" disabled={submitting || done} aria-busy={submitting}>
             {submitting
               ? withSession

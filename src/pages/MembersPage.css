@@ -1,5 +1,5 @@
 .members-page {
-  padding: 2rem;
+  padding: var(--parish-page-padding);
 }
 
 .page-header {
@@ -22,7 +22,7 @@
 }
 
 .btn-primary {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
   border: none;
   padding: 0.75rem 1.5rem;
@@ -33,11 +33,11 @@
 }
 
 .btn-primary:hover {
-  background: #075AA9;
+  background: var(--parish-btn-primary-hover);
 }
 
 .btn-export {
-  background: #6c757d;
+  background: var(--parish-btn-muted-bg);
   color: white;
   border: none;
   padding: 0.75rem 1.5rem;
@@ -48,7 +48,7 @@
 }
 
 .btn-export:hover {
-  background: #5a6268;
+  background: var(--parish-btn-muted-hover);
 }
 
 /* Filtros Section */
@@ -73,16 +73,6 @@
   border: 1px solid #ddd;
   border-radius: 8px;
   font-size: 1rem;
-}
-
-.filter-select {
-  flex: 1;
-  min-width: 150px;
-  padding: 0.75rem;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  font-size: 1rem;
-  background: white;
 }
 
 .view-controls {
@@ -110,7 +100,7 @@
 }
 
 .toggle-btn.active {
-  background: #007bff;
+  background: var(--parish-primary-strong);
   color: white;
 }
 
@@ -168,7 +158,7 @@
 }
 
 .btn-bulk-clear {
-  background: #6c757d;
+  background: var(--parish-btn-muted-bg);
   color: white;
   border: none;
   padding: 0.5rem 1rem;
@@ -178,7 +168,7 @@
 }
 
 .btn-bulk-clear:hover {
-  background: #5a6268;
+  background: var(--parish-btn-muted-hover);
 }
 
 /* Results Info */
@@ -193,6 +183,11 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
   gap: 1.5rem;
+}
+
+/* Rodapé do cartão quebra linha: com até 4 ações, nenhuma fica cortada na borda */
+.members-page .entity-card-footer {
+  flex-wrap: wrap;
 }
 
 .member-card {
@@ -249,35 +244,6 @@
   gap: 0.5rem;
   padding: 1rem 1.5rem;
   border-top: 1px solid #eee;
-}
-
-.btn-edit,
-.btn-delete {
-  flex: 1;
-  padding: 0.5rem;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.9rem;
-  transition: opacity 0.3s;
-}
-
-.btn-edit {
-  background: #28a745;
-  color: white;
-}
-
-.btn-edit:hover {
-  opacity: 0.9;
-}
-
-.btn-delete {
-  background: #dc3545;
-  color: white;
-}
-
-.btn-delete:hover {
-  opacity: 0.9;
 }
 
 /* Table Styles */
@@ -342,7 +308,9 @@
   white-space: nowrap;
 }
 
-.btn-icon {
+/* Botão de ícone (lixeira dos Sacramentos): preso na página — a cópia de
+   Usuários (texto 0,72rem, 64 px) é outra */
+.members-page .btn-icon {
   background: none;
   border: none;
   cursor: pointer;
@@ -352,11 +320,11 @@
   transition: background 0.2s;
 }
 
-.btn-icon:hover {
+.members-page .btn-icon:hover {
   background: #e9ecef;
 }
 
-.btn-icon.danger:hover {
+.members-page .btn-icon.danger:hover {
   background: #f8d7da;
 }
 
@@ -395,7 +363,7 @@
 
 .no-results-cell {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   padding: 3rem !important;
 }
 
@@ -436,9 +404,26 @@
 
 .no-results {
   text-align: center;
-  color: #999;
+  color: var(--parish-text-muted);
   font-size: 1.1rem;
   padding: 3rem;
+}
+
+/* Lista vazia (sem cadastro ou sem resultado da busca) com a próxima ação */
+.members-page .members-empty {
+  margin-bottom: 1.5rem;
+}
+
+.members-page .members-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.members-page .members-empty-actions a {
+  text-decoration: none;
 }
 
 .loading {
@@ -526,45 +511,60 @@
 }
 
 .btn-cancel {
-  background: #6c757d;
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
 }
 
 .btn-cancel:hover {
-  opacity: 0.9;
+  background: var(--parish-btn-secondary-hover);
 }
 
 .btn-submit {
-  background: #007bff;
+  background: var(--parish-btn-primary-bg);
   color: white;
 }
 
 .btn-submit:hover {
-  opacity: 0.9;
+  background: var(--parish-btn-primary-hover);
 }
 
-/* Fieldsets */
-fieldset {
+/* Seções da ficha do membro (presas no modal: a regra solta mudava todo
+   <fieldset> do painel) */
+.member-modal fieldset {
   border: 1px solid #e0e0e0;
   border-radius: 8px;
   padding: 1.5rem;
   margin-bottom: 1.5rem;
 }
 
-fieldset legend {
+.member-modal fieldset legend {
   font-weight: 600;
-  color: #4facfe;
+  color: var(--parish-navy);
   padding: 0 0.5rem;
   font-size: 1.1rem;
 }
 
-/* Status Badges */
-.status-badge {
+/* Selos de situação: presos na página (a regra solta mudava os selos do painel todo) */
+.members-page .status-badge {
   display: inline-block;
-  padding: 0.25rem 0.75rem;
+  padding: 0.25rem 0.7rem;
   border-radius: 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
+/* Dependente/menor: no lugar de "Convidar para o app" */
+.members-page .members-invite-note {
+  align-self: center;
   font-size: 0.85rem;
-  font-weight: 500;
+  color: var(--parish-text-muted);
+}
+
+/* Comunidade, situação e "Ativo no app" na mesma linha, centrados */
+.members-page .entity-chips {
+  align-items: center;
 }
 
 .badge-active {
@@ -588,14 +588,21 @@ fieldset legend {
     overflow-x: auto;
   }
   
-  .data-table {
+  /* Largura mínima só na tabela desta página (a regra solta valia para todas as
+     tabelas do painel e escondia as ações no celular) */
+  .members-page .data-table {
     min-width: 900px;
+  }
+
+  /* Sombra na borda que ainda tem colunas: mostra que a tabela rola para o lado */
+  .members-page .table-container.entity-table {
+    background: var(--parish-scroll-hint-bg);
   }
 }
 
 @media (max-width: 768px) {
   .members-page {
-    padding: 1rem;
+    padding: var(--parish-page-padding-mobile);
   }
 
   .members-grid {
@@ -612,9 +619,28 @@ fieldset legend {
     gap: 1rem;
   }
 
+  .members-page .page-header h1 {
+    font-size: var(--parish-page-title-size-mobile);
+  }
+
   .header-actions {
     width: 100%;
     justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  /* Botões do cabeçalho quebram linha; "+ Novo Membro" ocupa a primeira inteira */
+  .members-page .header-actions {
+    gap: 0.5rem;
+  }
+
+  .members-page .header-actions > * {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+
+  .members-page .header-actions .btn-primary {
+    flex-basis: 100%;
   }
 
   .filters-row {
@@ -703,6 +729,14 @@ fieldset legend {
   line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+/* Selos de consentimento no topo da ficha */
+.member-modal .member-consent-alerts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
 }
 
 .member-modal-form {

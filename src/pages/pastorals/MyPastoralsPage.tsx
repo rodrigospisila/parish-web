@@ -4,7 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { loadCoordinatedPastoralIds } from '../../hooks/useCoordinatedPastoralIds';
 import { useAuth } from '../../contexts/AuthContext';
-import { notify } from '../../services/notification.service';
+import { getErrorMessage } from '../../services/api';
+import { ErrorState } from '../../components/ui';
 import './PastoralsPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
@@ -41,8 +42,6 @@ interface MyPastoral {
   members: PastoralMember[];
   description?: string;
   status: string;
-  meetingDay?: string;
-  meetingTime?: string;
   /** Pedidos "quero participar" aguardando decisão */
   _count?: { joinRequests?: number };
 }
@@ -61,6 +60,7 @@ const MyPastoralsPage: React.FC = () => {
   const [participating, setParticipating] = useState<ParticipatingPastoral[]>([]);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     fetchData();
@@ -96,10 +96,11 @@ const MyPastoralsPage: React.FC = () => {
           })),
       );
 
-      // Buscar reuniões próximas
+      // Próximas reuniões: o servidor já devolve só reuniões de pastoral daqui em diante
       if (myPastorals.length > 0) {
         const eventsRes = await axios.get(`${API_URL}/events`, {
           headers,
+          params: { type: 'PASTORAL_MEETING', from: new Date().toISOString() },
         });
 
         const upcomingMeetings = eventsRes.data
@@ -109,16 +110,18 @@ const MyPastoralsPage: React.FC = () => {
             ) && event.type === 'PASTORAL_MEETING'
           )
           .filter((event: any) => new Date(event.startDate) > new Date())
-          .slice(0, 5)
-          .sort((a: any, b: any) => 
+          // Ordena antes de cortar: senão as 5 escolhidas não são as mais próximas
+          .sort((a: any, b: any) =>
             new Date(a.startDate).getTime() - new Date(b.startDate).getTime()
-          );
+          )
+          .slice(0, 5);
 
         setMeetings(upcomingMeetings);
       }
+      setLoadError('');
     } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-      notify.error('Erro ao carregar dados');
+      // Sem os dados, a tela mostra o erro com "Tentar de novo" em vez de "nenhuma pastoral"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar as suas pastorais.'));
     } finally {
       setLoading(false);
     }
@@ -143,9 +146,20 @@ const MyPastoralsPage: React.FC = () => {
   return (
     <div className="pastorals-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="pastoral" /> Minhas Pastorais</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="pastoral" /> Minhas pastorais</h1>
         <p>Resumo de suas pastorais e próximas atividades</p>
       </div>
+
+      {loadError && (
+        <ErrorState
+          title="Não foi possível carregar as suas pastorais"
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchData();
+          }}
+        />
+      )}
 
       {/* Resumo Rápido */}
       <div className="community-pastoral-stat-grid">
@@ -174,13 +188,13 @@ const MyPastoralsPage: React.FC = () => {
           </div>
         </div>
 
-        {pastorals.length === 0 ? (
+        {loadError ? null : pastorals.length === 0 ? (
           <div className="community-pastoral-empty-state">
             <strong>Nenhuma pastoral sob sua coordenação</strong>
             <p>Você não coordena nenhuma pastoral no momento — fale com a coordenação da sua comunidade.</p>
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '1.25rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))', gap: '1.25rem' }}>
             {pastorals.map((pastoral) => {
               const accentColor = pastoral.globalPastoral.colorHex || '#075AA9';
               const leaders = getLeaders(pastoral);
@@ -286,20 +300,6 @@ const MyPastoralsPage: React.FC = () => {
                           Membros
                         </span>
                       </div>
-                      {pastoral.meetingDay && (
-                        <div style={{
-                          flex: 2, background: '#f8fafc', borderRadius: '10px', padding: '0.65rem 0.75rem',
-                          border: '1px solid #e8edf3', display: 'flex', flexDirection: 'column', gap: '2px',
-                        }}>
-                          <span style={{ fontSize: '0.88rem', fontWeight: '700', color: '#1a2b3c' }}>
-                            {pastoral.meetingDay}
-                            {pastoral.meetingTime && ` · ${pastoral.meetingTime}`}
-                          </span>
-                          <span style={{ fontSize: '0.72rem', color: '#64748b', textTransform: 'uppercase', fontWeight: '600', letterSpacing: '0.04em' }}>
-                            Dia de reunião
-                          </span>
-                        </div>
-                      )}
                     </div>
 
                     {/* Coordenação */}
@@ -392,7 +392,7 @@ const MyPastoralsPage: React.FC = () => {
           </div>
         </div>
 
-        {meetings.length === 0 ? (
+        {loadError ? null : meetings.length === 0 ? (
           <div className="community-pastoral-empty-state">
             <strong>Nenhuma reunião próxima</strong>
             <p>Não há reuniões agendadas para suas pastorais nos próximos dias.</p>
@@ -444,11 +444,10 @@ const MyPastoralsPage: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '1rem' }}>
           {[
-            { icon: '⛪', label: 'Ver todas as pastorais', desc: 'Acesse o gerenciamento completo', path: '/admin/pastorals/community', color: '#3b82f6' },
             { icon: '📅', label: 'Criar novo evento', desc: 'Agende reuniões ou atividades', path: '/admin/events', color: '#8b5cf6' },
-            { icon: '📋', label: 'Escala de ministérios', desc: 'Gerencie as escalas', path: '/admin/schedules', color: '#f59e0b' },
+            { icon: '📋', label: 'Escalas das pastorais', desc: 'Gerencie as escalas', path: '/admin/schedules', color: '#f59e0b' },
           ].map(({ icon, label, desc, path, color }) => (
             <button
               key={path}

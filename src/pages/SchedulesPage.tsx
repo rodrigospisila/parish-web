@@ -1,10 +1,23 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import TitleIcon from '../components/TitleIcon';
 import RoomSelect from '../components/RoomSelect';
 import { DateInput, TimeInput, DateTimeInput } from '../components/DateInput';
 import { notify, confirm } from '../services/notification.service';
+import { getErrorMessage } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import { useCoordinatedPastoralIds } from '../hooks/useCoordinatedPastoralIds';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  useLatestRequest,
+  LoadingState,
+  ErrorState,
+  CommunitySearchSelect,
+} from '../components/ui';
 import { getEventTypeLabel } from '../constants/eventOptions';
 import './SchedulesPage.css';
 
@@ -81,6 +94,8 @@ interface Schedule {
   event: EventItem;
   // Pastorais vinculadas à ESCALA (fonte das vagas; vem no GET /schedules/:id)
   pastorals?: SchedulePastoralInfo[];
+  /** Quem vê pode excluir/mudar a situação da escala inteira (API nova; a atual não manda) */
+  canManageWhole?: boolean;
   assignments: Assignment[];
   _count: { assignments: number };
 }
@@ -118,11 +133,6 @@ interface RotationResponse {
   dryRun: boolean;
   created?: number;
   preview: RotationPreviewItem[];
-}
-
-interface CommunityOption {
-  id: string;
-  name: string;
 }
 
 interface EventItem {
@@ -248,6 +258,11 @@ interface OverviewItem {
   scheduleId: string;
   title: string;
   date: string;
+  startTime?: string | null;
+  /** Sem evento: `date` é só-dia e a hora vem em startTime (API nova; a antiga não manda) */
+  isStandalone?: boolean;
+  /** Situação da escala (API nova; a antiga não manda) */
+  status?: ScheduleStatus;
   event: EventItem;
   counts: {
     total: number;
@@ -462,15 +477,19 @@ const toDateTimeInput = (value: string) => {
 /** Chave de dia local (YYYY-MM-DD). */
 // schedule.date tem DUAS semânticas: date-only 00:00Z (agenda fixa/avulsa,
 // horário em startTime) e timestamp real (escala criada a partir de evento).
-// Meia-noite UTC identifica a primeira; todo helper de data DEVE usar isto.
+// Quem decide é a origem (`isStandalone`, que a API manda): um evento às 21:00
+// de Brasília também cai em 00:00Z. Meia-noite UTC fica só como reserva para
+// dados sem essa marca. Todo helper de data DEVE passar por isDateOnly.
 const isMidnightUtc = (value: string | Date) => {
   const date = new Date(value);
   return date.getUTCHours() === 0 && date.getUTCMinutes() === 0 && date.getUTCSeconds() === 0;
 };
 
-const toDayKey = (value: string | Date) => {
+const isDateOnly = (value: string | Date, dateOnly?: boolean) => dateOnly ?? isMidnightUtc(value);
+
+const toDayKey = (value: string | Date, dateOnly?: boolean) => {
   const date = new Date(value);
-  if (isMidnightUtc(value)) {
+  if (isDateOnly(value, dateOnly)) {
     return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
       date.getUTCDate(),
     ).padStart(2, '0')}`;
@@ -508,8 +527,8 @@ const toHumanDate = (value: string) =>
 // Datas de ESCALA são date-only (00:00Z) com startTime separado — renderizar
 // no fuso local mostrava o dia anterior às 21:00. Sempre usar esta função
 // para schedule.date (toHumanDate fica para timestamps reais, ex.: check-in).
-const toScheduleDate = (value: string, startTime?: string | null) => {
-  if (!isMidnightUtc(value)) {
+const toScheduleDate = (value: string, startTime?: string | null, dateOnly?: boolean) => {
+  if (!isDateOnly(value, dateOnly)) {
     // Timestamp real (escala de evento): dia e hora no fuso local
     return new Date(value).toLocaleString('pt-BR', {
       day: '2-digit',
@@ -529,16 +548,18 @@ const toScheduleDate = (value: string, startTime?: string | null) => {
 };
 
 /** Início da escala em ms: timestamp real, ou dia (00:00Z) + startTime no horário local. */
-const scheduleStartMs = (schedule: { date: string; startTime?: string | null }) => {
-  if (!isMidnightUtc(schedule.date)) return new Date(schedule.date).getTime();
+type ScheduleWhen = { date: string; startTime?: string | null; isStandalone?: boolean };
+
+const scheduleStartMs = (schedule: ScheduleWhen) => {
+  if (!isDateOnly(schedule.date, schedule.isStandalone)) return new Date(schedule.date).getTime();
   const day = new Date(schedule.date).toISOString().slice(0, 10);
   const time = /^\d{1,2}:\d{2}$/.test(schedule.startTime?.trim() ?? '') ? schedule.startTime!.trim().padStart(5, '0') : '00:00';
   return new Date(`${day}T${time}`).getTime();
 };
 
 /** Até quando a escala conta como "próxima": o início, ou o fim do dia se não tem horário. */
-const scheduleUpcomingUntilMs = (schedule: { date: string; startTime?: string | null }) => {
-  if (isMidnightUtc(schedule.date) && !schedule.startTime) {
+const scheduleUpcomingUntilMs = (schedule: ScheduleWhen) => {
+  if (isDateOnly(schedule.date, schedule.isStandalone) && !schedule.startTime) {
     const day = new Date(schedule.date).toISOString().slice(0, 10);
     return new Date(`${day}T23:59:59`).getTime();
   }
@@ -553,13 +574,13 @@ const toShortDate = (value: string) =>
     month: '2-digit',
   });
 
-const toDateTag = (value: string) => {
+const toDateTag = (value: string, dateOnly?: boolean) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     return '';
   }
   return date.toLocaleDateString('pt-BR', {
-    ...(isMidnightUtc(value) ? { timeZone: 'UTC' as const } : {}),
+    ...(isDateOnly(value, dateOnly) ? { timeZone: 'UTC' as const } : {}),
     weekday: 'long',
     day: '2-digit',
     month: '2-digit',
@@ -567,14 +588,14 @@ const toDateTag = (value: string) => {
   });
 };
 
-const toBucket = (value: string) => {
+const toBucket = (value: string, dateOnly?: boolean) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     return '';
   }
   return new Intl.DateTimeFormat('en-CA', {
     dateStyle: 'short',
-    ...(isMidnightUtc(value) ? { timeZone: 'UTC' } : {}),
+    ...(isDateOnly(value, dateOnly) ? { timeZone: 'UTC' } : {}),
   }).format(date);
 };
 
@@ -589,6 +610,16 @@ const addDays = (date: Date, days: number) => {
   d.setDate(d.getDate() + days);
   return d;
 };
+
+/** Grade do calendário do mês: do domingo anterior ao dia 1º, 6 semanas fixas (datas locais). */
+const calendarGridRange = (month: Date) => {
+  const first = new Date(month.getFullYear(), month.getMonth(), 1);
+  const start = addDays(first, -first.getDay());
+  return { start, end: addDays(start, 41) };
+};
+
+/** Passado trazido na lista de escalas (as futuras vêm todas). */
+const SCHEDULES_PAST_DAYS = 90;
 
 const getPastoralName = (eventPastoral?: EventPastoral | null) =>
   eventPastoral?.communityPastoral?.globalPastoral?.name || 'Pastoral';
@@ -641,7 +672,7 @@ const getPastoralProgress = (schedule: Schedule) => {
       : 0;
     const effectiveAssigned = byGroup ? groupsAssigned : assignedCount;
 
-    // Selo de origem: pastoral/ministério de OUTRA comunidade servindo aqui
+    // Selo de origem: pastoral de OUTRA comunidade servindo aqui
     const linkedPastoral = ((schedule.event.eventPastorals || []) as any[]).find(
       (eventPastoral) => eventPastoral.communityPastoralId === item.communityPastoralId,
     );
@@ -667,6 +698,7 @@ const getPastoralProgress = (schedule: Schedule) => {
 const SchedulesPage: React.FC = () => {
   const { user: currentUser } = useAuth();
   const managerRole = canManageSchedule(currentUser?.role as UserRole | undefined);
+  const isPastoralCoordinator = currentUser?.role === 'PASTORAL_COORDINATOR';
 
   const [events, setEvents] = useState<EventItem[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
@@ -699,6 +731,8 @@ const SchedulesPage: React.FC = () => {
     });
   };
   const [loading, setLoading] = useState(true);
+  // Depois da primeira carga, as recargas não trocam a tela (nem desmontam os modais)
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [assignSubmitting, setAssignSubmitting] = useState(false);
@@ -706,6 +740,11 @@ const SchedulesPage: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ScheduleStatus>('all');
   const [eventFilter, setEventFilter] = useState('');
+  const [showPastSchedules, setShowPastSchedules] = useState(false);
+  // Quantos dias do passado a lista traz; "Ver escalas mais antigas" amplia a janela.
+  // O ref guarda o valor para as recargas disparadas por ações já em andamento.
+  const [schedulesPastDays, setSchedulesPastDays] = useState(SCHEDULES_PAST_DAYS);
+  const schedulesPastDaysRef = useRef(SCHEDULES_PAST_DAYS);
   const [showCreateModal, setShowCreateModal] = useState(false);
   // Evento multi-dia: criar uma escala para cada dia pendente do período
   const [createAllDays, setCreateAllDays] = useState(false);
@@ -749,7 +788,6 @@ const SchedulesPage: React.FC = () => {
   const [overviewTo, setOverviewTo] = useState(toDateTimeInput(addDays(new Date(), 30).toISOString()).slice(0, 10));
 
   // Escala sem evento (Fase 4.1)
-  const [communities, setCommunities] = useState<CommunityOption[]>([]);
   const [fixedPending, setFixedPending] = useState<FixedPendingItem[]>([]);
   const [fixedOnlyMine, setFixedOnlyMine] = useState(
     () => currentUser?.role === 'PASTORAL_COORDINATOR',
@@ -769,6 +807,13 @@ const SchedulesPage: React.FC = () => {
     endTime: '',
     location: '',
   });
+  // Pastorais da comunidade escolhida e as vagas marcadas (communityPastoralId -> vagas)
+  const [standalonePastorals, setStandalonePastorals] = useState<Array<{ id: string; name: string }>>([]);
+  const [standalonePastoralsLoading, setStandalonePastoralsLoading] = useState(false);
+  const [standaloneSlots, setStandaloneSlots] = useState<Record<string, number>>({});
+  const coordinatedPastoralIds = useCoordinatedPastoralIds();
+  // Falha da carga principal: com a lista vazia, mostra "Tentar de novo" em vez de "nenhuma escala"
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Gerador de rodízio (Fase 4.6)
   const [showRotationModal, setShowRotationModal] = useState(false);
@@ -792,6 +837,13 @@ const SchedulesPage: React.FC = () => {
   const [bulkTarget, setBulkTarget] = useState<{ communityPastoralId: string; name: string; remaining: number | null } | null>(null);
   const [bulkRole, setBulkRole] = useState('');
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  // Travas contra clique duplo: criar escala e ações na linha do escalado
+  const createScheduleLock = useSubmitLock();
+  const assignmentActionLock = useSubmitLock();
+  // Respostas fora de ordem (troca rápida de mês/período): só a última grava
+  const latestOverview = useLatestRequest();
+  const latestFixedMonth = useLatestRequest();
+  const latestSchedules = useLatestRequest();
 
   const headers = {
     Authorization: `Bearer ${localStorage.getItem('token')}`,
@@ -889,7 +941,7 @@ const SchedulesPage: React.FC = () => {
       return syncScheduleState(response.data);
     } catch (error: any) {
       console.error('Erro ao carregar detalhe da escala', error);
-      notify.error(error.response?.data?.message || 'Erro ao carregar detalhe da escala');
+      notify.error(getErrorMessage(error, 'Não foi possível carregar a escala'));
       return null;
     } finally {
       if (withLoading) {
@@ -898,89 +950,127 @@ const SchedulesPage: React.FC = () => {
     }
   };
 
+  /**
+   * Período do resumo. No calendário vale o mês exibido (não os campos De/Até):
+   * 'grid' = as 6 semanas da grade com um dia de folga de cada lado (escala de
+   * evento às 21:00 cai em 00:00Z do dia seguinte); 'month' = só o mês (PDF).
+   */
+  const overviewRangeParams = (calendarSpan: 'grid' | 'month'): Record<string, string> => {
+    if (overviewView === 'calendar') {
+      const span =
+        calendarSpan === 'grid'
+          ? calendarGridRange(calMonth)
+          : {
+              start: new Date(calMonth.getFullYear(), calMonth.getMonth(), 1),
+              end: new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 0),
+            };
+      const margin = calendarSpan === 'grid' ? 1 : 0;
+      return {
+        from: `${toDayKey(addDays(span.start, -margin), false)}T00:00:00.000Z`,
+        to: `${toDayKey(addDays(span.end, margin), false)}T23:59:59.999Z`,
+      };
+    }
+    const params: Record<string, string> = {};
+    if (overviewFrom) {
+      // Range em UTC: meia-noite LOCAL virava 03:00Z e excluía as escalas
+      // date-only (00:00Z) do PRÓPRIO dia do filtro
+      params.from = `${overviewFrom}T00:00:00.000Z`;
+    }
+    if (overviewTo) {
+      params.to = `${overviewTo}T23:59:59.999Z`;
+    }
+    return params;
+  };
+
   const fetchOverview = async () => {
     if (!managerRole) {
       return;
     }
 
+    const isLatest = latestOverview();
     setOverviewLoading(true);
     try {
-      const params: Record<string, string> = {};
-      if (overviewFrom) {
-        // Range em UTC: meia-noite LOCAL virava 03:00Z e excluía as escalas
-        // date-only (00:00Z) do PRÓPRIO dia do filtro
-        params.from = `${overviewFrom}T00:00:00.000Z`;
-      }
-      if (overviewTo) {
-        params.to = `${overviewTo}T23:59:59.999Z`;
-      }
-
       const response = await axios.get(`${API_URL}/schedules/coordinator-overview`, {
         headers,
-        params,
+        params: overviewRangeParams('grid'),
       });
+      if (!isLatest()) return;
       setOverview(response.data || []);
     } catch (error: any) {
+      if (!isLatest()) return;
       if (error?.response?.status !== 403) {
-        notify.error(error.response?.data?.message || 'Erro ao carregar visão de coordenação');
+        notify.error(getErrorMessage(error, 'Não foi possível carregar o resumo do coordenador'));
       }
       setOverview([]);
     } finally {
-      setOverviewLoading(false);
+      if (isLatest()) setOverviewLoading(false);
     }
+  };
+
+  /** Recarga leve depois de mexer numa escala aberta: ela e o resumo, sem refazer a página. */
+  const refreshScheduleAndOverview = async (scheduleId: string) => {
+    await Promise.all([fetchScheduleById(scheduleId), fetchOverview()]);
   };
 
   const handleExportPdf = async () => {
     setExportingPdf(true);
     try {
-      const params: Record<string, string> = {};
-      if (overviewFrom) {
-        // Range em UTC: meia-noite LOCAL virava 03:00Z e excluía as escalas
-        // date-only (00:00Z) do PRÓPRIO dia do filtro
-        params.from = `${overviewFrom}T00:00:00.000Z`;
-      }
-      if (overviewTo) {
-        params.to = `${overviewTo}T23:59:59.999Z`;
-      }
+      const params = overviewRangeParams('month');
 
       const response = await axios.get(`${API_URL}/schedules/export.pdf`, {
         headers,
         params,
         responseType: 'blob',
+        // Gerar o PDF de um mês cheio pode passar do prazo padrão de 30 s
+        timeout: 120_000,
       });
 
       const url = window.URL.createObjectURL(response.data);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `escala-${overviewFrom || 'periodo'}.pdf`;
+      link.download = `escala-${params.from?.slice(0, 10) || 'periodo'}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       window.URL.revokeObjectURL(url);
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao gerar o PDF da escala');
+      notify.error(getErrorMessage(error, 'Não foi possível gerar o PDF da escala'));
     } finally {
       setExportingPdf(false);
     }
   };
 
   const fetchData = async () => {
+    const isLatest = latestSchedules();
     setLoading(true);
+    setLoadError(null);
     try {
-      const [eventsResponse, schedulesResponse] = await Promise.all([
-        axios.get(`${API_URL}/events`, { headers }),
-        axios.get(`${API_URL}/schedules`, { headers }),
+      // Janela explícita: os últimos meses do passado e todas as futuras (sem
+      // `from` a API devolveria o histórico do escopo inteiro). Os eventos
+      // (pendências, filtro e escolha do evento) ficam sempre na janela padrão;
+      // só as escalas acompanham "Ver escalas mais antigas".
+      const dayStartIso = (pastDays: number) =>
+        `${toDateTimeInput(addDays(new Date(), -pastDays).toISOString()).slice(0, 10)}T00:00:00.000Z`;
+      const eventsFrom = dayStartIso(SCHEDULES_PAST_DAYS);
+      const schedulesFrom = dayStartIso(schedulesPastDaysRef.current);
+      // Eventos são auxiliares (pendências, filtro, Nova escala): a falha deles não esvazia a lista
+      const [eventsResult, schedulesResult] = await Promise.allSettled([
+        axios.get(`${API_URL}/events`, { headers, params: { from: eventsFrom } }),
+        axios.get(`${API_URL}/schedules`, { headers, params: { from: schedulesFrom } }),
       ]);
+      // Outra carga começou depois (ex.: ampliou o período): só a última grava
+      if (!isLatest()) return;
+      if (schedulesResult.status === 'rejected') throw schedulesResult.reason;
 
-      setEvents(eventsResponse.data || []);
-      setSchedules(schedulesResponse.data || []);
+      setSchedules(schedulesResult.value.data || []);
+      if (eventsResult.status === 'fulfilled') {
+        setEvents(eventsResult.value.data || []);
+      } else {
+        notify.error(getErrorMessage(eventsResult.reason, 'Não foi possível carregar os eventos'));
+      }
 
       if (managerRole) {
         await fetchOverview();
-        axios
-          .get(`${API_URL}/communities`, { headers })
-          .then((res) => setCommunities(res.data || []))
-          .catch(() => setCommunities([]));
         axios
           .get(`${API_URL}/mass-schedules/pending`, {
             headers,
@@ -996,11 +1086,26 @@ const SchedulesPage: React.FC = () => {
         setFixedPending([]);
       }
     } catch (error: any) {
+      if (!isLatest()) return;
       console.error('Erro ao carregar dados de escalas', error);
-      notify.error(error.response?.data?.message || 'Erro ao carregar dados');
+      const message = getErrorMessage(error, 'Não foi possível carregar as escalas');
+      setLoadError(message);
+      notify.error(message);
     } finally {
-      setLoading(false);
+      if (isLatest()) {
+        setLoading(false);
+        setHasLoaded(true);
+      }
     }
+  };
+
+  // Amplia a janela do passado em um ano e recarrega, já mostrando as anteriores
+  const loadOlderSchedules = () => {
+    const next = schedulesPastDaysRef.current + 365;
+    schedulesPastDaysRef.current = next;
+    setSchedulesPastDays(next);
+    setShowPastSchedules(true);
+    void fetchData();
   };
 
   useEffect(() => {
@@ -1024,7 +1129,7 @@ const SchedulesPage: React.FC = () => {
   const groupedSchedules = useMemo(() => {
     const result: Record<string, Schedule[]> = {};
     for (const schedule of getFilteredSchedules) {
-      const key = toBucket(schedule.date);
+      const key = toBucket(schedule.date, schedule.isStandalone);
       if (!key) continue;
       if (!result[key]) {
         result[key] = [];
@@ -1033,9 +1138,25 @@ const SchedulesPage: React.FC = () => {
     }
 
     return Object.entries(result)
-      .map(([date, list]) => ({ date, list: list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()) }))
+      .map(([date, list]) => ({ date, list: list.sort((a, b) => scheduleStartMs(a) - scheduleStartMs(b)) }))
       .sort((a, b) => a.date.localeCompare(b.date));
   }, [getFilteredSchedules]);
+
+  // A lista abre de hoje em diante; as anteriores (já carregadas) ficam atrás de um botão
+  const todayKeyForList = todayIsoDate();
+  const visibleScheduleGroups = showPastSchedules
+    ? groupedSchedules
+    : groupedSchedules.filter((group) => group.date >= todayKeyForList);
+  const pastSchedulesCount = groupedSchedules
+    .filter((group) => group.date < todayKeyForList)
+    .reduce((acc, group) => acc + group.list.length, 0);
+
+  // Nova escala: só eventos em andamento ou futuros (a API recusa data passada)
+  const selectableEvents = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    return events.filter((eventItem) => new Date(eventItem.endDate ?? eventItem.startDate) >= startOfToday);
+  }, [events]);
 
   // Dias já escalados por evento — evento multi-dia recebe UMA escala por dia
   const scheduledDaysByEvent = useMemo(() => {
@@ -1046,13 +1167,8 @@ const SchedulesPage: React.FC = () => {
       if (!eventId) continue;
       if (!map.has(eventId)) map.set(eventId, new Set());
       const days = map.get(eventId)!;
-      days.add(toDayKey(schedule.date));
-      // Escala de evento às 21:00 (UTC-3) cai em 00:00Z e `toDayKey` leria o dia
-      // seguinte em UTC; o dia LOCAL também conta para quitar o evento
-      const local = new Date(schedule.date);
-      days.add(
-        `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`,
-      );
+      // Escala de evento é instante real: o dia é o LOCAL (21:00 de Brasília = 00:00Z)
+      days.add(toDayKey(schedule.date, false));
     }
     return map;
   }, [schedules]);
@@ -1148,7 +1264,7 @@ const SchedulesPage: React.FC = () => {
         }
       }
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao gerar escala');
+      notify.error(getErrorMessage(error, 'Não foi possível gerar a escala'));
     } finally {
       setGeneratingFixedKey(null);
     }
@@ -1176,7 +1292,8 @@ const SchedulesPage: React.FC = () => {
           pastoralIds:
             fixedOnlyMine && myPastoralIds.size > 0 ? Array.from(myPastoralIds) : undefined,
         },
-        { headers },
+        // Cria uma escala por horário, uma a uma: o mês inteiro passa dos 30 s do padrão
+        { headers, timeout: 120_000 },
       );
       const { created = 0, failed = 0, schedules: createdSchedules = [] } = response.data ?? {};
       const createdKeys = new Set(
@@ -1192,7 +1309,7 @@ const SchedulesPage: React.FC = () => {
       }
       await fetchData();
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao gerar as escalas');
+      notify.error(getErrorMessage(error, 'Não foi possível gerar as escalas'));
     } finally {
       setGeneratingAllFixed(false);
     }
@@ -1202,10 +1319,60 @@ const SchedulesPage: React.FC = () => {
 
   const resetStandaloneForm = () => {
     setStandaloneForm({ title: '', description: '', date: '', communityId: '', startTime: '', endTime: '', location: '' });
+    setStandaloneSlots({});
+  };
+
+  // Pastorais da comunidade escolhida na escala avulsa (coordenador de pastoral: só as que coordena)
+  useEffect(() => {
+    const communityId = standaloneForm.communityId;
+    setStandaloneSlots({});
+    if (!showStandaloneModal || !communityId) {
+      setStandalonePastorals([]);
+      return;
+    }
+    let active = true;
+    setStandalonePastoralsLoading(true);
+    axios
+      .get(`${API_URL}/pastorals/community`, { headers, params: { communityId } })
+      .then((res) => {
+        if (!active) return;
+        const list: Array<{ id: string; name: string }> = (Array.isArray(res.data) ? res.data : [])
+          .filter((item: any) => item?.communityId === communityId)
+          .map((item: any) => ({ id: item.id, name: item.globalPastoral?.name || 'Pastoral' }))
+          .sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'pt-BR'));
+        setStandalonePastorals(
+          currentUser?.role === 'PASTORAL_COORDINATOR'
+            ? list.filter((item) => coordinatedPastoralIds?.has(item.id))
+            : list,
+        );
+      })
+      .catch(() => {
+        if (active) setStandalonePastorals([]);
+      })
+      .finally(() => {
+        if (active) setStandalonePastoralsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showStandaloneModal, standaloneForm.communityId, coordinatedPastoralIds]);
+
+  const toggleStandalonePastoral = (pastoralId: string, checked: boolean) => {
+    setStandaloneSlots((prev) => {
+      const next = { ...prev };
+      if (checked) next[pastoralId] = prev[pastoralId] ?? 1;
+      else delete next[pastoralId];
+      return next;
+    });
   };
 
   const handleCreateStandalone = async (formEvent: React.FormEvent) => {
     formEvent.preventDefault();
+    if (!standaloneForm.communityId || !standaloneForm.date) {
+      notify.warning('Escolha a comunidade e o dia da escala');
+      return;
+    }
     setStandaloneSubmitting(true);
     try {
       await axios.post(
@@ -1213,11 +1380,16 @@ const SchedulesPage: React.FC = () => {
         {
           title: standaloneForm.title,
           description: standaloneForm.description || undefined,
-          date: new Date(standaloneForm.date).toISOString(),
+          // Só o dia (AAAA-MM-DD): a hora vem do Início
+          date: standaloneForm.date,
           communityId: standaloneForm.communityId,
           startTime: standaloneForm.startTime || undefined,
           endTime: standaloneForm.endTime || undefined,
           location: standaloneForm.location || undefined,
+          pastoralSettings: Object.entries(standaloneSlots).map(([communityPastoralId, requiredPeople]) => ({
+            communityPastoralId,
+            requiredPeople: Math.max(0, Number(requiredPeople) || 0),
+          })),
         },
         { headers },
       );
@@ -1226,7 +1398,7 @@ const SchedulesPage: React.FC = () => {
       resetStandaloneForm();
       fetchData();
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao criar escala avulsa');
+      notify.error(getErrorMessage(error, 'Não foi possível criar a escala avulsa'));
     } finally {
       setStandaloneSubmitting(false);
     }
@@ -1236,10 +1408,8 @@ const SchedulesPage: React.FC = () => {
 
   /** Escala elegível ao rodízio: aberta e de hoje em diante (dia inteiro conta). */
   const isRotationEligible = (schedule: Schedule) => {
-    // Dia civil local em meia-noite UTC — compatível com as datas date-only
-    const now = new Date();
-    const startOfTodayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-    return schedule.status === 'OPEN' && new Date(schedule.date).getTime() >= startOfTodayUtc;
+    // Dia civil da escala (só-dia ou instante local) contra o dia de hoje
+    return schedule.status === 'OPEN' && toDayKey(schedule.date, schedule.isStandalone) >= todayIsoDate();
   };
 
   const openRotation = () => {
@@ -1312,7 +1482,7 @@ const SchedulesPage: React.FC = () => {
       await fetchScheduleById(slotsEdit.scheduleId, true);
       fetchData();
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao atualizar as vagas');
+      notify.error(getErrorMessage(error, 'Não foi possível salvar as vagas'));
     } finally {
       setSlotsSaving(false);
     }
@@ -1340,7 +1510,8 @@ const SchedulesPage: React.FC = () => {
           slotOverrides: buildSlotOverrides(),
           couplesTogether: rotationCouples,
         },
-        { headers },
+        // O rodízio calcula os candidatos de cada escala escolhida: pode passar dos 30 s do padrão
+        { headers, timeout: 120_000 },
       );
       setRotationPreview(response.data);
       if (!dryRun) {
@@ -1362,7 +1533,7 @@ const SchedulesPage: React.FC = () => {
         }
       }
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao gerar o rodízio');
+      notify.error(getErrorMessage(error, 'Não foi possível gerar o rodízio'));
     } finally {
       setRotationLoading(false);
     }
@@ -1405,7 +1576,7 @@ const SchedulesPage: React.FC = () => {
       setCandidateFilter('all');
     } catch (error: any) {
       console.error('Erro ao buscar candidatos da escala', error);
-      notify.error(error.response?.data?.message || 'Erro ao carregar candidatos da escala');
+      notify.error(getErrorMessage(error, 'Não foi possível carregar os candidatos da escala'));
       setCandidates(null);
     } finally {
       setEligibleLoading(false);
@@ -1566,27 +1737,33 @@ const SchedulesPage: React.FC = () => {
   const overviewByDay = useMemo(() => {
     const map = new Map<string, OverviewItem[]>();
     for (const item of overview) {
-      const key = toDayKey(item.date);
+      const key = toDayKey(item.date, item.isStandalone);
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(item);
     }
     for (const list of map.values()) {
-      list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      list.sort((a, b) => scheduleStartMs(a) - scheduleStartMs(b));
     }
     return map;
   }, [overview]);
 
   // Células do mês exibido (inicia no domingo anterior; 6 semanas fixas)
   const calCells = useMemo(() => {
-    const first = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1);
-    const start = new Date(first);
-    start.setDate(first.getDate() - first.getDay());
+    const { start } = calendarGridRange(calMonth);
     return Array.from({ length: 42 }, (_, index) => {
-      const date = new Date(start);
-      date.setDate(start.getDate() + index);
-      return { date, key: toDayKey(date), inMonth: date.getMonth() === calMonth.getMonth() };
+      const date = addDays(start, index);
+      return { date, key: toDayKey(date, false), inMonth: date.getMonth() === calMonth.getMonth() };
     });
   }, [calMonth]);
+
+  // Impressão no calendário: só o mês exibido (a grade traz dias dos meses vizinhos)
+  // A folha vai para o mural: escala cancelada não entra (não vale mais)
+  const printOverview = useMemo(() => {
+    const valid = overview.filter((item) => item.status !== 'CANCELLED');
+    if (overviewView !== 'calendar') return valid;
+    const monthKey = `${calMonth.getFullYear()}-${String(calMonth.getMonth() + 1).padStart(2, '0')}`;
+    return valid.filter((item) => toDayKey(item.date, item.isStandalone).startsWith(monthKey));
+  }, [overview, overviewView, calMonth]);
 
   const calSelected = useMemo(
     () => overview.find((item) => item.scheduleId === calSelectedId) ?? null,
@@ -1595,20 +1772,17 @@ const SchedulesPage: React.FC = () => {
 
   // Range visivel da grade do calendario (a partir de hoje); null se todo no passado
   const calFixedRange = () => {
-    const first = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1);
-    const start = new Date(first);
-    start.setDate(first.getDate() - first.getDay());
-    const end = new Date(start);
-    end.setDate(start.getDate() + 41);
+    const { start, end } = calendarGridRange(calMonth);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     if (end < today) return null;
-    return { from: toDayKey(start < today ? today : start), to: toDayKey(end) };
+    return { from: toDayKey(start < today ? today : start, false), to: toDayKey(end, false) };
   };
 
   // Carrega as pendencias da agenda fixa para a grade do mes exibido
   useEffect(() => {
     if (!managerRole || overviewView !== 'calendar') return;
+    const isLatest = latestFixedMonth();
     const range = calFixedRange();
     if (!range) {
       setFixedPendingMonth([]);
@@ -1619,10 +1793,26 @@ const SchedulesPage: React.FC = () => {
         headers,
         params: { from: range.from, to: range.to },
       })
-      .then((res) => setFixedPendingMonth(res.data || []))
-      .catch(() => setFixedPendingMonth([]));
+      .then((res) => {
+        if (isLatest()) setFixedPendingMonth(res.data || []);
+      })
+      .catch(() => {
+        if (isLatest()) setFixedPendingMonth([]);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managerRole, overviewView, calMonth]);
+
+  // O resumo acompanha o período da tela: no calendário, cada troca de mês busca as
+  // escalas da grade; ao voltar para cards/lista, vale de novo o De/Até. A primeira
+  // carga fica com o fetchData.
+  const overviewRangeKey = overviewView === 'calendar' ? `cal-${calMonth.getTime()}` : 'period';
+  const overviewRangeKeyLoaded = useRef(overviewRangeKey);
+  useEffect(() => {
+    if (overviewRangeKeyLoaded.current === overviewRangeKey) return;
+    overviewRangeKeyLoaded.current = overviewRangeKey;
+    void fetchOverview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overviewRangeKey]);
 
   // Pendencias do mes visiveis (respeita o filtro "somente minhas pastorais")
   const visibleFixedPendingMonth = useMemo(
@@ -1677,8 +1867,10 @@ const SchedulesPage: React.FC = () => {
   // e contar as passadas fazia o número crescer para sempre
   const todayKeyForCounts = todayIsoDate();
   const openSchedulesCount = schedules.filter(
-    (schedule) => schedule.status === 'OPEN' && toDayKey(schedule.date) >= todayKeyForCounts,
+    (schedule) => schedule.status === 'OPEN' && toDayKey(schedule.date, schedule.isStandalone) >= todayKeyForCounts,
   ).length;
+  // A lista só traz o passado a partir desta data: os números e avisos dizem o período
+  const pastWindowLabel = addDays(new Date(), -schedulesPastDays).toLocaleDateString('pt-BR');
   const completedSchedulesCount = schedules.filter((schedule) => schedule.status === 'COMPLETED').length;
   const confirmedAssignmentsCount = schedules.reduce(
     (acc, schedule) =>
@@ -1708,7 +1900,10 @@ const SchedulesPage: React.FC = () => {
 
   const handleSubmitSchedule = async (event: React.FormEvent) => {
     event.preventDefault();
+    await createScheduleLock.run(() => submitSchedule());
+  };
 
+  const submitSchedule = async () => {
     if (!createForm.eventId || !createForm.title || !createForm.date) {
       notify.warning('Informe evento, título e data');
       return;
@@ -1793,26 +1988,79 @@ const SchedulesPage: React.FC = () => {
       await fetchData();
     } catch (error: any) {
       console.error('Erro ao salvar escala', error);
-      notify.error(error.response?.data?.message || 'Erro ao salvar escala');
+      notify.error(getErrorMessage(error, 'Não foi possível criar a escala'));
     }
   };
 
+  /**
+   * Coordenador de pastoral só exclui ou muda a situação de escala cujas pastorais
+   * coordena TODAS (a API recusa com 403). A API mostra a ele só as pastorais dele:
+   * escala sem nenhuma visível é das outras pastorais ou não tem pastoral.
+   */
+  const canManageWholeSchedule = (schedule: Schedule) => {
+    if (typeof schedule.canManageWhole === 'boolean') return schedule.canManageWhole;
+    if (!isPastoralCoordinator) return true;
+    const linked = schedule.event?.eventPastorals ?? [];
+    return (
+      linked.length > 0 &&
+      (!coordinatedPastoralIds || linked.every((pastoral) => coordinatedPastoralIds.has(pastoral.communityPastoralId)))
+    );
+  };
+
+  /** A API avisa quem sai da escala, a não ser que tenha recusado ou que a escala esteja cancelada ou já tenha passado. */
+  const removalWillNotify = (assignment: Assignment) =>
+    assignment.status !== 'DECLINED' &&
+    !!activeSchedule &&
+    activeSchedule.status !== 'CANCELLED' &&
+    scheduleUpcomingUntilMs(activeSchedule) >= Date.now();
+
   const handleDeleteSchedule = async (schedule: Schedule) => {
-    const ok = await confirm.delete(`a escala ${schedule.title}`);
+    // A API avisa a equipe (como no cancelamento) quando a escala ainda não passou
+    const team = schedule.assignments.filter((assignment) => assignment.status !== 'DECLINED').length;
+    const willNotify =
+      team > 0 && schedule.status !== 'CANCELLED' && scheduleUpcomingUntilMs(schedule) >= Date.now();
+    const ok = await confirmAction({
+      title: 'Excluir esta escala?',
+      text: willNotify
+        ? `"${schedule.title}" sai da lista e ${
+            team === 1 ? 'a pessoa escalada será avisada' : `as ${team} pessoas escaladas serão avisadas`
+          } de que ela foi cancelada. Esta ação não pode ser desfeita.`
+        : `"${schedule.title}" sai da lista. Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir escala',
+      danger: true,
+    });
     if (!ok) return;
 
     try {
       await axios.delete(`${API_URL}/schedules/${schedule.id}`, { headers });
-      notify.success('Escala removida');
+      notify.success('Escala excluída');
       setShowDetailModal(false);
       await fetchData();
     } catch (error: any) {
       console.error('Erro ao remover escala', error);
-      notify.error(error.response?.data?.message || 'Erro ao remover escala');
+      notify.error(getErrorMessage(error, 'Não foi possível excluir a escala'));
     }
   };
 
   const handleUpdateStatus = async (scheduleId: string, status: ScheduleStatus) => {
+    // Cancelar avisa toda a equipe por notificação: só com confirmação explícita
+    if (status === 'CANCELLED') {
+      const team =
+        activeSchedule?.id === scheduleId
+          ? activeSchedule.assignments.filter((assignment) => assignment.status !== 'DECLINED').length
+          : 0;
+      const ok = await confirmAction({
+        title: 'Cancelar esta escala?',
+        text:
+          team > 0
+            ? `${team === 1 ? 'A pessoa escalada será avisada' : `As ${team} pessoas escaladas serão avisadas`} de que a escala foi cancelada.`
+            : 'A escala fica marcada como cancelada.',
+        confirmLabel: 'Cancelar escala',
+        cancelLabel: 'Voltar',
+        danger: true,
+      });
+      if (!ok) return;
+    }
     try {
       await axios.patch(`${API_URL}/schedules/${scheduleId}/status`, { status }, { headers });
       notify.success('Status atualizado');
@@ -1820,14 +2068,17 @@ const SchedulesPage: React.FC = () => {
       await fetchScheduleById(scheduleId);
     } catch (error: any) {
       console.error('Erro ao atualizar status', error);
-      notify.error(error.response?.data?.message || 'Erro ao atualizar status');
+      notify.error(getErrorMessage(error, 'Não foi possível mudar a situação da escala'));
     }
   };
 
   const handleNotifyTeam = async (scheduleId: string) => {
+    // Coordenador de pastoral: a API avisa só os escalados das pastorais dele
     const message = await confirm.withTextarea(
-      'Avisar equipe',
-      'Mensagem para todos os membros escalados nesta escala',
+      isPastoralCoordinator ? 'Avisar minha equipe' : 'Avisar equipe',
+      isPastoralCoordinator
+        ? 'Mensagem para os membros das suas pastorais escalados nesta escala'
+        : 'Mensagem para todos os membros escalados nesta escala',
       'Ex: Missa adiantada 15 minutos hoje',
       'Enviar aviso'
     );
@@ -1850,7 +2101,7 @@ const SchedulesPage: React.FC = () => {
       );
     } catch (error: any) {
       console.error('Erro ao avisar equipe', error);
-      notify.error(error.response?.data?.message || 'Erro ao avisar equipe');
+      notify.error(getErrorMessage(error, 'Não foi possível avisar a equipe'));
     }
   };
 
@@ -1882,8 +2133,11 @@ const SchedulesPage: React.FC = () => {
   };
 
   const openAssignTarget = (member: CandidateMember) => {
+    // Na substituição a função de quem sai é mantida pela API
     const defaultRole =
-      candidates?.pastorals.find((p) => p.communityPastoralId === assignmentForm.communityPastoralId)?.role || '';
+      replaceTarget?.role ||
+      candidates?.pastorals.find((p) => p.communityPastoralId === assignmentForm.communityPastoralId)?.role ||
+      '';
     setAssignTargetRole(defaultRole);
     const spouse = spouseInCurrentPastoral(member);
     const spouseAssigned = spouse
@@ -1895,7 +2149,7 @@ const SchedulesPage: React.FC = () => {
     )?.scheduleCouplesTogether;
     // Pré-marca "escalar junto" quando a regra está ativa e há vaga para os dois
     setAssignWithSpouse(
-      Boolean(ruleOn && spouse && !spouseAssigned && (remaining === null || remaining >= 2)),
+      Boolean(!replaceTarget && ruleOn && spouse && !spouseAssigned && (remaining === null || remaining >= 2)),
     );
     setAssignTarget(member);
   };
@@ -1939,7 +2193,21 @@ const SchedulesPage: React.FC = () => {
     }
   };
 
-  /** POST de grupo/ministério com a mesma confirmação de conflito. */
+  /** Substituição atômica (a vaga de quem sai não conta); em conflito global, confirma e reenvia. */
+  const replaceAssignment = async (assignmentId: string, memberId: string) => {
+    const url = `${API_URL}/schedules/assignments/${assignmentId}/replace`;
+    try {
+      await axios.patch(url, { memberId }, { headers });
+    } catch (error: any) {
+      if (isGlobalConflict(error) && (await confirmGlobalConflict(error))) {
+        await axios.patch(url, { memberId, overrideConflict: true }, { headers });
+        return;
+      }
+      throw error;
+    }
+  };
+
+  /** POST de grupo com a mesma confirmação de conflito. */
   const postGroupAssignment = async (payload: Record<string, unknown>) => {
     try {
       return await axios.post(`${API_URL}/schedules/assignments/group`, payload, { headers });
@@ -2019,7 +2287,7 @@ const SchedulesPage: React.FC = () => {
       await fetchScheduleById(activeSchedule.id);
       await fetchOverview();
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Não foi possível convocar a pastoral');
+      notify.error(getErrorMessage(error, 'Não foi possível convocar a pastoral'));
     } finally {
       setBulkSubmitting(false);
     }
@@ -2048,7 +2316,7 @@ const SchedulesPage: React.FC = () => {
           preservePastoralId: assignmentForm.communityPastoralId,
         });
       } catch (error: any) {
-        notify.error(error.response?.data?.message || 'Não foi possível escalar o cônjuge');
+        notify.error(getErrorMessage(error, 'Não foi possível escalar o cônjuge'));
       }
     }
     setAssignTarget(null);
@@ -2083,7 +2351,7 @@ const SchedulesPage: React.FC = () => {
         preservePastoralId: group.communityPastoralId,
       });
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Não foi possível escalar o grupo');
+      notify.error(getErrorMessage(error, 'Não foi possível escalar o grupo'));
     } finally {
       setAssigningGroupId(null);
     }
@@ -2106,18 +2374,18 @@ const SchedulesPage: React.FC = () => {
       await fetchScheduleById(activeSchedule.id, true);
       fetchData();
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Não foi possível remover o grupo');
+      notify.error(getErrorMessage(error, 'Não foi possível remover o grupo'));
     }
   };
 
-  /** Troca o ministério/grupo escalado: remove o atual e escala o novo em sequência. */
+  /** Troca o grupo escalado: remove o atual e escala o novo em sequência. */
   const handleSwapGroup = async (
     newGroup: CandidateGroupSummary,
     currentGroup: { id: string; name: string; count: number },
   ) => {
     if (!activeSchedule) return;
     const ok = await confirm.action(
-      'Trocar ministério',
+      'Trocar grupo',
       `Remover "${currentGroup.name}" (${currentGroup.count} integrante(s)) e escalar "${newGroup.name}" (${newGroup.membersCount} integrante(s)) nesta escala?`,
       '🔁 Trocar',
     );
@@ -2140,7 +2408,7 @@ const SchedulesPage: React.FC = () => {
         preservePastoralId: newGroup.communityPastoralId,
       });
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Não foi possível trocar o ministério');
+      notify.error(getErrorMessage(error, 'Não foi possível trocar o grupo'));
       // O grupo atual pode já ter sido removido — recarrega o estado real
       await fetchScheduleById(activeSchedule.id, true);
     } finally {
@@ -2189,7 +2457,7 @@ const SchedulesPage: React.FC = () => {
         });
       }
     } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Não foi possível escalar o cônjuge');
+      notify.error(getErrorMessage(error, 'Não foi possível escalar o cônjuge'));
     }
   };
 
@@ -2227,7 +2495,7 @@ const SchedulesPage: React.FC = () => {
       );
 
     if (!matchesSelectedPastoral) {
-      notify.warning('O membro selecionado não pertence a pastoral desta vaga');
+      notify.warning('O membro selecionado não pertence à pastoral desta vaga');
       return false;
     }
 
@@ -2260,23 +2528,19 @@ const SchedulesPage: React.FC = () => {
 
     setAssignSubmitting(true);
     try {
-      await postAssignment({
-        scheduleId: activeSchedule.id,
-        memberId,
-        role: role.trim(),
-        communityPastoralId: assignmentForm.communityPastoralId || undefined,
-      });
-      notify.success('Membro escalado');
-
-      // Fluxo de substituição: remove o membro anterior automaticamente
       if (replaceTarget) {
-        try {
-          await axios.delete(`${API_URL}/schedules/assignments/${replaceTarget.id}`, { headers });
-          notify.success(`${replaceTarget.member.fullName} foi substituído(a).`);
-        } catch {
-          notify.error('Novo membro escalado, mas não foi possível remover o anterior — remova manualmente.');
-        }
+        // Troca numa operação só: funciona com a pastoral lotada e mantém a função de quem sai
+        await replaceAssignment(replaceTarget.id, memberId);
+        notify.success(`${replaceTarget.member.fullName} foi substituído(a).`);
         setReplaceTarget(null);
+      } else {
+        await postAssignment({
+          scheduleId: activeSchedule.id,
+          memberId,
+          role: role.trim(),
+          communityPastoralId: assignmentForm.communityPastoralId || undefined,
+        });
+        notify.success('Membro escalado');
       }
 
       // 💍 Casais juntos: oferece escalar o cônjuge quando a regra da pastoral está ativa
@@ -2310,7 +2574,7 @@ const SchedulesPage: React.FC = () => {
               });
               notify.success(`Cônjuge ${spouse.fullName} escalado(a) junto.`);
             } catch (error: any) {
-              notify.error(error.response?.data?.message || 'Não foi possível escalar o cônjuge');
+              notify.error(getErrorMessage(error, 'Não foi possível escalar o cônjuge'));
             }
           } else {
             notify.warning(`💍 ${justAssigned!.fullName} ficou escalado(a) sem o cônjuge (${spouse.fullName}).`);
@@ -2320,22 +2584,21 @@ const SchedulesPage: React.FC = () => {
         // os dois participam da mesma pastoral.
       }
 
-      if (keepOpen) {
+      // Substituição feita: volta para a gestão (o modal não continua em "Substituir membro")
+      if (keepOpen && !replaceTarget) {
         setExpandedCandidateId('');
-        await fetchData();
-        await fetchScheduleById(activeSchedule.id);
+        await refreshScheduleAndOverview(activeSchedule.id);
         await loadScheduleCandidates(activeSchedule.id, assignmentForm.communityPastoralId, {
           preservePastoralId: assignmentForm.communityPastoralId,
         });
       } else {
         closeAssignModal();
-        await fetchData();
-        await fetchScheduleById(activeSchedule.id);
+        await refreshScheduleAndOverview(activeSchedule.id);
       }
       return true;
     } catch (error: any) {
       console.error('Erro ao adicionar atribuição', error);
-      notify.error(error.response?.data?.message || 'Erro ao adicionar membro');
+      notify.error(getErrorMessage(error, 'Não foi possível escalar o membro'));
       return false;
     } finally {
       setAssignSubmitting(false);
@@ -2347,15 +2610,23 @@ const SchedulesPage: React.FC = () => {
   };
 
   const handleRemoveAssignment = async (assignment: Assignment) => {
-    const ok = await confirm.delete(`o membro ${assignment.member.fullName}`);
+    const name = assignment.member.fullName;
+    const ok = await confirmAction({
+      title: 'Remover da escala',
+      text: `Remover ${name} desta escala? O cadastro da pessoa não muda e ela pode ser escalada de novo.${
+        removalWillNotify(assignment) ? ' A pessoa será avisada.' : ''
+      }`,
+      confirmLabel: 'Remover da escala',
+    });
     if (!ok) return;
 
     try {
       await axios.delete(`${API_URL}/schedules/assignments/${assignment.id}`, { headers });
-      notify.success('Atribuição removida');
-      await fetchData();
-      if (activeSchedule) {
-        await fetchScheduleById(activeSchedule.id);
+      notify.success(`${name} saiu da escala.`);
+      if (!activeSchedule) {
+        await fetchData();
+      } else {
+        await refreshScheduleAndOverview(activeSchedule.id);
         if (showAssignModal) {
           await loadScheduleCandidates(activeSchedule.id, assignmentForm.communityPastoralId, {
             preservePastoralId: assignmentForm.communityPastoralId,
@@ -2366,35 +2637,127 @@ const SchedulesPage: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Erro ao remover atribuição', error);
-      notify.error(error.response?.data?.message || 'Erro ao remover atribuição');
+      notify.error(getErrorMessage(error, 'Não foi possível tirar a pessoa da escala'));
     }
   };
 
-  const handleCheckIn = async (assignment: Assignment) => {
-    const undo = assignment.checkedIn;
-    try {
-      const endpoint = undo
-        ? `${API_URL}/schedules/assignments/${assignment.id}/undo-checkin`
-        : `${API_URL}/schedules/assignments/${assignment.id}/checkin`;
-
-      await axios.patch(endpoint, {}, { headers });
+  const refreshAfterAssignmentAction = async () => {
+    if (activeSchedule) {
+      await refreshScheduleAndOverview(activeSchedule.id);
+    } else {
       await fetchData();
-      if (activeSchedule) {
-        await fetchScheduleById(activeSchedule.id);
-      }
-      notify.success(
-        undo
-          ? `Presença de ${assignment.member.fullName} removida.`
-          : `Check-in de ${assignment.member.fullName} registrado.`,
-      );
-    } catch (error: any) {
-      console.error('Erro ao atualizar presença', error);
-      notify.error(error.response?.data?.message || 'Erro ao atualizar presença');
     }
   };
 
-  if (loading) {
-    return <div className="loading">Carregando...</div>;
+  const handleCheckIn = (assignment: Assignment) =>
+    assignmentActionLock.run(async () => {
+      const undo = assignment.checkedIn;
+      // Quem não respondeu pelo app: a coordenação confirma por ele antes da presença
+      const confirmFirst = !undo && assignment.status === 'PENDING';
+      try {
+        if (confirmFirst) {
+          await axios.patch(`${API_URL}/schedules/assignments/${assignment.id}/confirm`, {}, { headers });
+        }
+        const endpoint = undo
+          ? `${API_URL}/schedules/assignments/${assignment.id}/undo-checkin`
+          : `${API_URL}/schedules/assignments/${assignment.id}/checkin`;
+
+        await axios.patch(endpoint, {}, { headers });
+        await refreshAfterAssignmentAction();
+        notify.success(
+          undo
+            ? `Presença de ${assignment.member.fullName} removida.`
+            : confirmFirst
+              ? `${assignment.member.fullName} confirmado(a) e com presença registrada.`
+              : `Check-in de ${assignment.member.fullName} registrado.`,
+        );
+      } catch (error: any) {
+        console.error('Erro ao atualizar presença', error);
+        notify.error(getErrorMessage(error, 'Não foi possível registrar a presença'));
+        // A confirmação pode ter passado mesmo com a presença recusada
+        if (confirmFirst) await refreshAfterAssignmentAction();
+      }
+    });
+
+  /** Resposta assistida: a coordenação confirma ou recusa pelo membro (fica registrado quem respondeu). */
+  const handleRespondFor = (assignment: Assignment, action: 'confirm' | 'decline') =>
+    assignmentActionLock.run(async () => {
+      if (action === 'decline') {
+        const ok = await confirmAction({
+          title: `Marcar ${assignment.member.fullName} como recusado(a)?`,
+          text: 'Use quando a pessoa avisou que não pode servir. A vaga fica livre para outra pessoa.',
+          confirmLabel: 'Marcar recusa',
+          cancelLabel: 'Voltar',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      try {
+        await axios.patch(`${API_URL}/schedules/assignments/${assignment.id}/${action}`, {}, { headers });
+        await refreshAfterAssignmentAction();
+        notify.success(
+          action === 'confirm'
+            ? `${assignment.member.fullName} confirmado(a) na escala.`
+            : `${assignment.member.fullName} marcado(a) como recusado(a).`,
+        );
+      } catch (error: any) {
+        notify.error(getErrorMessage(error, 'Não foi possível registrar a resposta'));
+      }
+    });
+
+  // ===== Modais: papel de diálogo, Esc, foco preso e fundo que não apaga o formulário =====
+  const closeCreateModal = () => {
+    setShowCreateModal(false);
+    resetCreateForm();
+  };
+  const closeStandaloneModal = () => {
+    setShowStandaloneModal(false);
+    resetStandaloneForm();
+  };
+  const createDialog = useDialog({
+    open: showCreateModal,
+    onClose: closeCreateModal,
+    isDirty: Boolean(createForm.eventId || createForm.title.trim() || createForm.description.trim() || createForm.date),
+  });
+  const detailDialog = useDialog({
+    open: showDetailModal && !!activeSchedule,
+    onClose: () => setShowDetailModal(false),
+  });
+  const assignDialog = useDialog({ open: showAssignModal && !!activeSchedule, onClose: closeAssignModal });
+  const standaloneDialog = useDialog({
+    open: showStandaloneModal,
+    onClose: closeStandaloneModal,
+    isDirty: Object.values(standaloneForm).some((value) => value.trim() !== ''),
+  });
+  const groupPickerDialog = useDialog({
+    open: !!groupPickerPastoralId && !!activeSchedule,
+    onClose: () => setGroupPickerPastoralId(null),
+  });
+  const assignTargetDialog = useDialog({
+    open: !!assignTarget && !!activeSchedule,
+    onClose: () => setAssignTarget(null),
+  });
+  const bulkDialog = useDialog({
+    open: !!bulkTarget && !!activeSchedule,
+    onClose: () => {
+      if (!bulkSubmitting) setBulkTarget(null);
+    },
+    closeOnOverlay: !bulkSubmitting,
+  });
+  const slotsDialog = useDialog({ open: !!slotsEdit, onClose: () => setSlotsEdit(null) });
+  const rotationDialog = useDialog({ open: showRotationModal, onClose: () => setShowRotationModal(false) });
+
+  if (loading && !hasLoaded) {
+    return <LoadingState label="Carregando escalas…" />;
+  }
+
+  // Falha ao carregar não vira "nenhuma escala": explica e oferece tentar de novo
+  if (loadError && !loading && schedules.length === 0 && events.length === 0) {
+    return (
+      <div className="schedules-page">
+        <ErrorState message={loadError} onRetry={() => void fetchData()} />
+      </div>
+    );
   }
 
   return (
@@ -2409,11 +2772,12 @@ const SchedulesPage: React.FC = () => {
           </p>
           <div className="schedules-hero-note">
             {nextSchedule
-              ? `Próxima escala: ${nextSchedule.title} em ${toScheduleDate(nextSchedule.date, (nextSchedule as any).startTime)}`
+              ? `Próxima escala: ${nextSchedule.title} em ${toScheduleDate(nextSchedule.date, nextSchedule.startTime, nextSchedule.isStandalone)}`
               : schedules.length > 0
                 ? 'Nenhuma escala futura.'
-                : 'Nenhuma escala cadastrada até o momento.'}
+                : `Nenhuma escala de ${pastWindowLabel} em diante.`}
           </div>
+          {loading && <LoadingState compact label="Atualizando…" />}
         </div>
         <div className="schedules-hero-actions">
           {managerRole && (
@@ -2450,10 +2814,12 @@ const SchedulesPage: React.FC = () => {
           <div className="schedule-summary-card is-green">
             <span>Membros confirmados</span>
             <strong>{confirmedAssignmentsCount}</strong>
+            <small>desde {pastWindowLabel}</small>
           </div>
           <div className="schedule-summary-card is-slate">
-            <span>Escalas concluidas</span>
+            <span>Escalas concluídas</span>
             <strong>{completedSchedulesCount}</strong>
+            <small>desde {pastWindowLabel}</small>
           </div>
         </div>
       </header>
@@ -2473,6 +2839,7 @@ const SchedulesPage: React.FC = () => {
                 <button
                   type="button"
                   className={overviewView === 'cards' ? 'active' : ''}
+                  aria-pressed={overviewView === 'cards'}
                   onClick={() => changeOverviewView('cards')}
                 >
                   ▦ Cards
@@ -2480,6 +2847,7 @@ const SchedulesPage: React.FC = () => {
                 <button
                   type="button"
                   className={overviewView === 'list' ? 'active' : ''}
+                  aria-pressed={overviewView === 'list'}
                   onClick={() => changeOverviewView('list')}
                 >
                   ☰ Lista
@@ -2487,6 +2855,7 @@ const SchedulesPage: React.FC = () => {
                 <button
                   type="button"
                   className={overviewView === 'calendar' ? 'active' : ''}
+                  aria-pressed={overviewView === 'calendar'}
                   onClick={() => changeOverviewView('calendar')}
                 >
                   🗓 Calendário
@@ -2499,22 +2868,28 @@ const SchedulesPage: React.FC = () => {
           </div>
 
           <div className="coordinator-controls">
-            <div className="coordinator-period">
-              <label className="coordinator-date-field">
-                <span>De</span>
-                <DateInput value={overviewFrom} onChange={(value) => setOverviewFrom(value)} />
-              </label>
-              <span className="coordinator-period-sep" aria-hidden="true">
-                →
-              </span>
-              <label className="coordinator-date-field">
-                <span>Até</span>
-                <DateInput value={overviewTo} onChange={(value) => setOverviewTo(value)} />
-              </label>
-              <button className="overview-action-button is-primary" onClick={fetchOverview}>
-                Aplicar
-              </button>
-            </div>
+            {overviewView === 'calendar' ? (
+              <p className="coordinator-period-note">
+                Período: o mês exibido no calendário. Use ‹ › para trocar de mês.
+              </p>
+            ) : (
+              <div className="coordinator-period">
+                <div className="coordinator-date-field">
+                  <label htmlFor="resumo-de">De</label>
+                  <DateInput id="resumo-de" value={overviewFrom} onChange={(value) => setOverviewFrom(value)} />
+                </div>
+                <span className="coordinator-period-sep" aria-hidden="true">
+                  →
+                </span>
+                <div className="coordinator-date-field">
+                  <label htmlFor="resumo-ate">Até</label>
+                  <DateInput id="resumo-ate" value={overviewTo} onChange={(value) => setOverviewTo(value)} />
+                </div>
+                <button className="overview-action-button is-primary" onClick={fetchOverview}>
+                  Aplicar
+                </button>
+              </div>
+            )}
             <div className="coordinator-actions">
               <button className="overview-action-button is-secondary" onClick={() => window.print()}>
                 🖨️ Imprimir
@@ -2600,6 +2975,7 @@ const SchedulesPage: React.FC = () => {
                   <button
                     type="button"
                     className={`cal-members-toggle${calShowMembers ? ' active' : ''}`}
+                    aria-pressed={calShowMembers}
                     onClick={toggleCalMembers}
                     title="Exibir os membros escalados dentro dos dias"
                   >
@@ -2628,7 +3004,7 @@ const SchedulesPage: React.FC = () => {
               <div className="cal-grid">
                 {calCells.map((cell) => {
                   const daySchedules = overviewByDay.get(cell.key) ?? [];
-                  const isToday = cell.key === toDayKey(new Date());
+                  const isToday = cell.key === toDayKey(new Date(), false);
                   return (
                     <div
                       key={cell.key}
@@ -2636,8 +3012,8 @@ const SchedulesPage: React.FC = () => {
                     >
                       <span className="cal-day-num">{cell.date.getDate()}</span>
                       {daySchedules.map((item) => {
-                        const time = isMidnightUtc(item.date)
-                          ? ((item as any).startTime as string | undefined) ?? '00:00'
+                        const time = isDateOnly(item.date, item.isStandalone)
+                          ? item.startTime ?? '00:00'
                           : new Date(item.date).toLocaleTimeString('pt-BR', {
                               hour: '2-digit',
                               minute: '2-digit',
@@ -2656,14 +3032,15 @@ const SchedulesPage: React.FC = () => {
                               type="button"
                               className={`cal-pill${item.counts.total === 0 ? ' is-empty' : ''}${
                                 calSelectedId === item.scheduleId ? ' is-active' : ''
-                              }`}
+                              }${item.status === 'CANCELLED' ? ' is-cancelled' : ''}`}
                               onClick={() => {
                                 setCalSelectedId(item.scheduleId);
                                 void openManageFromOverview(item.scheduleId);
                               }}
-                              title={`${item.title} — ${item.counts.total} escalado(s) · clique para gerenciar`}
+                              title={`${item.status === 'CANCELLED' ? 'Cancelada — ' : ''}${item.title} — ${item.counts.total} escalado(s) · clique para gerenciar`}
                             >
                               {time !== '00:00' && <span className="cal-pill-time">{time}</span>}
+                              {item.status === 'CANCELLED' && <span className="sr-only">Cancelada: </span>}
                               <span className="cal-pill-title">{item.title.replace(/^Escala - /, '')}</span>
                               {(item.counts.swapsPending ?? 0) > 0 && (
                                 <span
@@ -2780,7 +3157,10 @@ const SchedulesPage: React.FC = () => {
                   <div className="cal-detail-head">
                     <div>
                       <strong>{calSelected.title}</strong>
-                      <span className="cal-detail-date">{toScheduleDate(calSelected.date, (calSelected as any).startTime)}</span>
+                      {calSelected.status === 'CANCELLED' && (
+                        <span className="ui-badge ui-badge--error schedule-cancelled-badge">Cancelada</span>
+                      )}
+                      <span className="cal-detail-date">{toScheduleDate(calSelected.date, calSelected.startTime, calSelected.isStandalone)}</span>
                     </div>
                     <button aria-label="Fechar" type="button" className="cal-detail-close" onClick={() => setCalSelectedId(null)}>
                       ×
@@ -2857,7 +3237,7 @@ const SchedulesPage: React.FC = () => {
                     return (
                       <React.Fragment key={item.scheduleId}>
                         <tr
-                          className={`overview-row ${isOpen ? 'is-open' : ''}`}
+                          className={`overview-row ${isOpen ? 'is-open' : ''}${item.status === 'CANCELLED' ? ' is-cancelled' : ''}`}
                           onClick={() => setExpandedOverviewId(isOpen ? null : item.scheduleId)}
                           title={isOpen ? 'Ocultar membros escalados' : 'Ver membros escalados'}
                         >
@@ -2868,8 +3248,23 @@ const SchedulesPage: React.FC = () => {
                               </span>
                               <span>
                                 <span className="overview-title-line">
-                                  <strong>{item.title}</strong>
-                                  {item.counts.total === 0 && (
+                                  <strong>
+                                    <button
+                                      type="button"
+                                      className="ui-link-button"
+                                      aria-expanded={isOpen}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        setExpandedOverviewId(isOpen ? null : item.scheduleId);
+                                      }}
+                                    >
+                                      {item.title}
+                                    </button>
+                                  </strong>
+                                  {item.status === 'CANCELLED' && (
+                                    <span className="ui-badge ui-badge--error schedule-cancelled-badge">Cancelada</span>
+                                  )}
+                                  {item.status !== 'CANCELLED' && item.counts.total === 0 && (
                                     <span
                                       className="overview-alert-chip"
                                       title="Nenhum membro foi atribuído a esta escala"
@@ -2886,12 +3281,13 @@ const SchedulesPage: React.FC = () => {
                                     </span>
                                   )}
                                 </span>
-                                <small>{item.event.title}</small>
+                                {item.event.title && item.event.title !== item.title && <small>{item.event.title}</small>}
                               </span>
                             </span>
                           </td>
-                          <td className="nowrap">{toScheduleDate(item.date, (item as any).startTime)}</td>
-                          <td className="num warn">{item.counts.pending}</td>
+                          <td className="nowrap">{toScheduleDate(item.date, item.startTime, item.isStandalone)}</td>
+                          {/* Escala cancelada não espera resposta de ninguém */}
+                          <td className="num warn">{item.status === 'CANCELLED' ? '—' : item.counts.pending}</td>
                           <td className="num ok">{item.counts.confirmed}</td>
                           <td className="num danger">{item.counts.declined}</td>
                           <td className="num ok">{item.counts.checkedIn}</td>
@@ -2948,16 +3344,22 @@ const SchedulesPage: React.FC = () => {
           ) : (
             <div className="coordinator-schedule-grid">
               {overview.map((item) => (
-                <div key={item.scheduleId} className="coordinator-schedule-card">
+                <div
+                  key={item.scheduleId}
+                  className={`coordinator-schedule-card${item.status === 'CANCELLED' ? ' is-cancelled' : ''}`}
+                >
                   <div className="coordinator-schedule-header">
                     <div>
                       <h3>{item.title}</h3>
-                      <p className="coordinator-schedule-date">{toScheduleDate(item.date, (item as any).startTime)}</p>
-                      <p>{item.event.title}</p>
+                      <p className="coordinator-schedule-date">{toScheduleDate(item.date, item.startTime, item.isStandalone)}</p>
+                      {item.event.title && item.event.title !== item.title && <p>{item.event.title}</p>}
                     </div>
                     <div className="coordinator-schedule-badges">
+                      {item.status === 'CANCELLED' && (
+                        <span className="ui-badge ui-badge--error schedule-cancelled-badge">Cancelada</span>
+                      )}
                       <span className="status-chip status-rate">{item.attendanceRate}% presentes</span>
-                      {item.counts.total === 0 && (
+                      {item.status !== 'CANCELLED' && item.counts.total === 0 && (
                         <span className="overview-alert-chip" title="Nenhum membro foi atribuído a esta escala">
                           ⚠️ Sem atribuições
                         </span>
@@ -2973,7 +3375,9 @@ const SchedulesPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="assignment-status-summary">
-                    <span className="status-pill status-pending">Pendentes: {item.counts.pending}</span>
+                    {item.status !== 'CANCELLED' && (
+                      <span className="status-pill status-pending">Pendentes: {item.counts.pending}</span>
+                    )}
                     <span className="status-pill status-confirmed">Confirmados: {item.counts.confirmed}</span>
                     <span className="status-pill status-declined">Recusados: {item.counts.declined}</span>
                     <span className="status-pill status-ok">Presentes: {item.counts.checkedIn}</span>
@@ -2986,7 +3390,7 @@ const SchedulesPage: React.FC = () => {
                           <br />
                           <em>{assignment.role}</em>
                         </span>
-                        <span>{assignment.checkedIn ? 'Presente' : assignment.status}</span>
+                        <span>{assignment.checkedIn ? 'Presente' : statusLabel[assignment.status]}</span>
                       </div>
                     ))}
                     {item.assignments.length > 2 && (
@@ -3002,13 +3406,19 @@ const SchedulesPage: React.FC = () => {
           <div className="schedule-print-view">
             <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="escala" /> Escala de Serviço</h1>
             <p className="schedule-print-period">
-              Período de {overviewFrom ? toHumanDate(`${overviewFrom}T00:00:00`) : '—'} até{' '}
-              {overviewTo ? toHumanDate(`${overviewTo}T23:59:59`) : '—'}
+              {overviewView === 'calendar' ? (
+                <>Mês de {calMonth.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</>
+              ) : (
+                <>
+                  Período de {overviewFrom ? toHumanDate(`${overviewFrom}T00:00:00`) : '—'} até{' '}
+                  {overviewTo ? toHumanDate(`${overviewTo}T23:59:59`) : '—'}
+                </>
+              )}
             </p>
-            {overview.map((item) => (
+            {printOverview.map((item) => (
               <div key={`print-${item.scheduleId}`} className="print-schedule">
                 <h2>
-                  {toScheduleDate(item.date, (item as any).startTime)} — {item.event.title}
+                  {toScheduleDate(item.date, item.startTime, item.isStandalone)} — {item.event.title}
                 </h2>
                 {item.event.community?.name && <p>{item.event.community.name}</p>}
                 <table>
@@ -3067,11 +3477,13 @@ const SchedulesPage: React.FC = () => {
           <input
             className="search-input"
             placeholder="Buscar por título, evento ou comunidade"
+            aria-label="Buscar escala por título, evento ou comunidade"
             value={searchText}
             onChange={(event) => setSearchText(event.target.value)}
           />
           <select
             className="filter-select"
+            aria-label="Filtrar por situação"
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value as 'all' | ScheduleStatus)}
           >
@@ -3081,7 +3493,12 @@ const SchedulesPage: React.FC = () => {
             <option value="COMPLETED">Concluída</option>
             <option value="CANCELLED">Cancelada</option>
           </select>
-          <select className="filter-select" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}>
+          <select
+            className="filter-select"
+            aria-label="Filtrar por evento"
+            value={eventFilter}
+            onChange={(event) => setEventFilter(event.target.value)}
+          >
             <option value="">Todos os eventos</option>
             {events.map((eventItem) => (
               <option key={eventItem.id} value={eventItem.id}>
@@ -3248,7 +3665,7 @@ const SchedulesPage: React.FC = () => {
                   <div className="event-copy">
                     <div className="event-title-row">
                       <strong>{eventItem.title}</strong>
-                      <span className="event-date-chip">{toDateTag(eventItem.startDate)}</span>
+                      <span className="event-date-chip">{toDateTag(eventItem.startDate, false)}</span>
                       {eventDayKeys(eventItem).length > 1 && (
                         <span className="event-date-chip" title="Evento de vários dias — uma escala por dia">
                           {scheduledDaysByEvent.get(eventItem.id)?.size ?? 0} de {eventDayKeys(eventItem).length} dias com escala
@@ -3276,13 +3693,35 @@ const SchedulesPage: React.FC = () => {
       </section>
 
       <section className="schedules-list">
-        {groupedSchedules.length === 0 ? (
-          <div className="no-results">Nenhuma escala encontrada</div>
+        <div className="schedules-past-toggle">
+          {pastSchedulesCount > 0 && (
+            <button
+              type="button"
+              className="overview-action-button is-secondary"
+              aria-pressed={showPastSchedules}
+              onClick={() => setShowPastSchedules((prev) => !prev)}
+            >
+              {showPastSchedules
+                ? 'Ocultar escalas anteriores'
+                : `Ver escalas anteriores (${pastSchedulesCount}, desde ${pastWindowLabel})`}
+            </button>
+          )}
+          {/* O histórico fora da janela fica a um clique, mesmo sem nenhuma escala recente */}
+          <button type="button" className="overview-action-button is-secondary" onClick={loadOlderSchedules}>
+            Ver escalas mais antigas (antes de {pastWindowLabel})
+          </button>
+        </div>
+        {visibleScheduleGroups.length === 0 ? (
+          <div className="no-results">
+            {pastSchedulesCount > 0
+              ? 'Nenhuma escala de hoje em diante'
+              : `Nenhuma escala encontrada de ${pastWindowLabel} em diante`}
+          </div>
         ) : (
-          groupedSchedules.map((group) => (
+          visibleScheduleGroups.map((group) => (
             <div className="schedule-group" key={group.date}>
               <div className="schedule-group-header">
-                <h3 className="group-date">{toDateTag(group.list[0]?.date || group.date)}</h3>
+                <h3 className="group-date">{toDateTag(group.list[0]?.date || group.date, group.list[0]?.isStandalone)}</h3>
                 <span className="schedule-group-count">{group.list.length} escala(s)</span>
               </div>
               <div className="schedules-grid">
@@ -3320,14 +3759,14 @@ const SchedulesPage: React.FC = () => {
                         <div className="schedule-card-meta-grid">
                           <div className="schedule-card-meta-item">
                             <span>Quando</span>
-                            <strong>{toScheduleDate(schedule.date, (schedule as any).startTime)}</strong>
+                            <strong>{toScheduleDate(schedule.date, schedule.startTime, schedule.isStandalone)}</strong>
                           </div>
                           <div className="schedule-card-meta-item">
                             <span>Comunidade</span>
                             <strong>{schedule.event.community?.name || 'Não informada'}</strong>
                           </div>
                           <div className="schedule-card-meta-item">
-                            <span>Paroquia</span>
+                            <span>Paróquia</span>
                             <strong>{schedule.event.community?.parish?.name || 'Não informada'}</strong>
                           </div>
                         </div>
@@ -3372,9 +3811,11 @@ const SchedulesPage: React.FC = () => {
                         <button className="btn-small btn-add" onClick={() => void openAssign(schedule)}>
                           Preencher vagas
                         </button>
-                        <button className="btn-small btn-delete" onClick={() => void handleDeleteSchedule(schedule)}>
-                          Excluir
-                        </button>
+                        {canManageWholeSchedule(schedule) && (
+                          <button className="btn-small btn-delete" onClick={() => void handleDeleteSchedule(schedule)}>
+                            Excluir
+                          </button>
+                        )}
                       </div>
                     </article>
                   );
@@ -3385,22 +3826,23 @@ const SchedulesPage: React.FC = () => {
         )}
       </section>
       {showCreateModal && (
-        <div className="modal-overlay" onClick={() => { setShowCreateModal(false); resetCreateForm(); }}>
-          <div className="modal-content modal-large" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar" className="modal-close" onClick={() => { setShowCreateModal(false); resetCreateForm(); }}>
+        <div className="modal-overlay" {...createDialog.overlayProps}>
+          <div className="modal-content modal-large" {...createDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={closeCreateModal}>
               ×
             </button>
-            <h2>Nova escala</h2>
+            <h2 {...createDialog.titleProps}>Nova escala</h2>
             <form onSubmit={handleSubmitSchedule}>
               <div className="form-group">
-                <label>Evento</label>
+                <label htmlFor="escala-evento">Evento</label>
                 <select
+                  id="escala-evento"
                   required
                   value={createForm.eventId}
                   onChange={(event) => handleCreateEventChange(event.target.value)}
                 >
                   <option value="">Selecione</option>
-                  {events.map((eventItem) => (
+                  {selectableEvents.map((eventItem) => (
                     <option key={eventItem.id} value={eventItem.id}>
                       {eventItem.title} ({eventItem.community.name})
                     </option>
@@ -3409,8 +3851,9 @@ const SchedulesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Título</label>
+                <label htmlFor="escala-titulo">Título</label>
                 <input
+                  id="escala-titulo"
                   type="text"
                   required
                   value={createForm.title}
@@ -3419,8 +3862,9 @@ const SchedulesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Descrição</label>
+                <label htmlFor="escala-descricao">Descrição</label>
                 <textarea
+                  id="escala-descricao"
                   rows={3}
                   value={createForm.description}
                   onChange={(event) => setCreateForm({ ...createForm, description: event.target.value })}
@@ -3428,8 +3872,10 @@ const SchedulesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Data e hora</label>
+                <label htmlFor="escala-data">Data e hora</label>
                 <DateTimeInput
+                  id="escala-data"
+                  timeLabel="Hora da escala"
                   required
                   value={createForm.date}
                   onChange={(value) => setCreateForm({ ...createForm, date: value })}
@@ -3496,6 +3942,7 @@ const SchedulesPage: React.FC = () => {
                           <input
                             type="number"
                             min="0"
+                            aria-label={`Vagas de ${pastoralSetting.name}`}
                             value={pastoralSetting.requiredPeople}
                             onChange={(event) =>
                               handleCreatePastoralRequiredPeopleChange(
@@ -3514,23 +3961,16 @@ const SchedulesPage: React.FC = () => {
                   </div>
                 )}
 
-                <small className="create-slots-hint">Use `0` para indicar vagas sem limite.</small>
+                <small className="create-slots-hint">Use 0 para indicar vagas sem limite.</small>
               </div>
 
-              <div className="modal-actions">
-                <button
-                  className="btn-cancel"
-                  type="button"
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    resetCreateForm();
-                  }}
-                >
+              <div className="modal-actions ui-modal-footer">
+                <button className="btn-cancel" type="button" onClick={closeCreateModal}>
                   Cancelar
                 </button>
-                <button className="btn-submit" type="submit">
+                <SubmitButton className="btn-submit" busy={createScheduleLock.busy} busyLabel="Criando…">
                   Criar
-                </button>
+                </SubmitButton>
               </div>
             </form>
           </div>
@@ -3538,15 +3978,23 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {showDetailModal && activeSchedule && (
-        <div className="modal-overlay manage-overlay" onClick={() => setShowDetailModal(false)}>
-          <div className="modal-content modal-manage" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-overlay manage-overlay" {...detailDialog.overlayProps}>
+          <div className="modal-content modal-manage" {...detailDialog.dialogProps}>
             <div className="manage-topbar">
               <div className="manage-title-block">
                 <span className="manage-kicker">Gestão da escala</span>
-                <h2>{activeSchedule.title}</h2>
+                {/* Foco inicial no título, e não no seletor de situação (setas mudariam a situação) */}
+                <h2 {...detailDialog.titleProps} tabIndex={-1} data-autofocus>
+                  {activeSchedule.title}
+                </h2>
                 <div className="manage-meta">
-                  <span>📅 {toScheduleDate(activeSchedule.date, (activeSchedule as any).startTime)}</span>
-                  <span>⛪ {activeSchedule.isStandalone ? 'Serviço contínuo' : activeSchedule.event.title}</span>
+                  <span>📅 {toScheduleDate(activeSchedule.date, activeSchedule.startTime, activeSchedule.isStandalone)}</span>
+                  {activeSchedule.isStandalone ? (
+                    <span>⛪ Serviço contínuo</span>
+                  ) : (
+                    activeSchedule.event.title &&
+                    activeSchedule.event.title !== activeSchedule.title && <span>⛪ {activeSchedule.event.title}</span>
+                  )}
                   {activeSchedule.event.community?.name && <span>📍 {activeSchedule.event.community.name}</span>}
                   {activeSchedule.event.location && <span>🗺 {activeSchedule.event.location}</span>}
                 </div>
@@ -3556,7 +4004,13 @@ const SchedulesPage: React.FC = () => {
                   className="manage-status-select"
                   value={activeSchedule.status}
                   onChange={(event) => handleUpdateStatus(activeSchedule.id, event.target.value as ScheduleStatus)}
-                  title="Status da escala"
+                  disabled={!canManageWholeSchedule(activeSchedule)}
+                  title={
+                    canManageWholeSchedule(activeSchedule)
+                      ? 'Situação da escala'
+                      : 'Esta escala tem outras pastorais: só a coordenação da comunidade muda a situação dela'
+                  }
+                  aria-label="Situação da escala"
                 >
                   <option value="OPEN">Aberta</option>
                   <option value="CLOSED">Fechada</option>
@@ -3571,12 +4025,14 @@ const SchedulesPage: React.FC = () => {
                   ⚡ Preencher automático
                 </button>
                 <button className="manage-action" onClick={() => handleNotifyTeam(activeSchedule.id)}>
-                  📣 Avisar equipe
+                  📣 {isPastoralCoordinator ? 'Avisar minha equipe' : 'Avisar equipe'}
                 </button>
-                <button className="manage-action danger" onClick={() => void handleDeleteSchedule(activeSchedule)}>
-                  🗑 Excluir
-                </button>
-                <button className="manage-close" onClick={() => setShowDetailModal(false)} aria-label="Fechar">
+                {canManageWholeSchedule(activeSchedule) && (
+                  <button className="manage-action danger" onClick={() => void handleDeleteSchedule(activeSchedule)}>
+                    🗑 Excluir
+                  </button>
+                )}
+                <button type="button" className="manage-close" onClick={() => setShowDetailModal(false)} aria-label="Fechar">
                   ×
                 </button>
               </div>
@@ -3660,7 +4116,7 @@ const SchedulesPage: React.FC = () => {
                           {pastoral.foreignCommunityName && (
                             <small
                               className="pastoral-origin-tag"
-                              title={`Ministério de ${pastoral.foreignCommunityName} servindo nesta escala`}
+                              title={`Pastoral de ${pastoral.foreignCommunityName} servindo nesta escala`}
                             >
                               🏘 de {pastoral.foreignCommunityName}
                             </small>
@@ -3710,6 +4166,7 @@ const SchedulesPage: React.FC = () => {
                                   type="button"
                                   className="side-group-remove"
                                   title={`Remover o grupo ${group.name} da escala`}
+                                  aria-label={`Remover o grupo ${group.name} da escala`}
                                   onClick={() => void handleRemoveGroup(group.id, group.name)}
                                 >
                                   ×
@@ -3726,13 +4183,14 @@ const SchedulesPage: React.FC = () => {
                 )}
               </div>
 
-                {detailPastoralProgress.some((pastoral) => pastoral.requiredPeople === 0) && (
+                {(detailPastoralProgress.length === 0 ||
+                  detailPastoralProgress.some((pastoral) => pastoral.requiredPeople === 0)) && (
                   <button
                     className="manage-add-people"
                     type="button"
                     onClick={() => void openAssign(activeSchedule)}
                   >
-                    ➕ Adicionar mais pessoas
+                    {detailPastoralProgress.length === 0 ? '➕ Adicionar pessoas' : '➕ Adicionar mais pessoas'}
                   </button>
                 )}
               </aside>
@@ -3745,12 +4203,14 @@ const SchedulesPage: React.FC = () => {
                     type="text"
                     className="search-input"
                     placeholder="Buscar membro"
+                    aria-label="Buscar membro escalado"
                     value={assignmentSearch}
                     onChange={(event) => setAssignmentSearch(event.target.value)}
                   />
                   <button
                     type="button"
                     className={`assignment-filter ${assignmentStatusFilter === 'all' ? 'active' : ''}`}
+                    aria-pressed={assignmentStatusFilter === 'all'}
                     onClick={() => setAssignmentStatusFilter('all')}
                   >
                     Todos
@@ -3758,6 +4218,7 @@ const SchedulesPage: React.FC = () => {
                   <button
                     type="button"
                     className={`assignment-filter ${assignmentStatusFilter === 'PENDING' ? 'active' : ''}`}
+                    aria-pressed={assignmentStatusFilter === 'PENDING'}
                     onClick={() => setAssignmentStatusFilter('PENDING')}
                   >
                     Pendente
@@ -3765,6 +4226,7 @@ const SchedulesPage: React.FC = () => {
                   <button
                     type="button"
                     className={`assignment-filter ${assignmentStatusFilter === 'CONFIRMED' ? 'active' : ''}`}
+                    aria-pressed={assignmentStatusFilter === 'CONFIRMED'}
                     onClick={() => setAssignmentStatusFilter('CONFIRMED')}
                   >
                     Confirmado
@@ -3772,6 +4234,7 @@ const SchedulesPage: React.FC = () => {
                   <button
                     type="button"
                     className={`assignment-filter ${assignmentStatusFilter === 'DECLINED' ? 'active' : ''}`}
+                    aria-pressed={assignmentStatusFilter === 'DECLINED'}
                     onClick={() => setAssignmentStatusFilter('DECLINED')}
                   >
                     Recusado
@@ -3920,15 +4383,48 @@ const SchedulesPage: React.FC = () => {
                       </div>
 
                       <div className="assignment-actions">
-                        {assignment.status === 'CONFIRMED' ? (
+                        {/* Resposta assistida: muitos escalados não usam o app. Escala cancelada não pede resposta (a API recusa) */}
+                        {activeSchedule.status !== 'CANCELLED' && assignment.status !== 'CONFIRMED' && (
+                          <button
+                            className="btn-small btn-surface"
+                            type="button"
+                            disabled={assignmentActionLock.busy}
+                            title="Registrar que a pessoa confirmou com a coordenação"
+                            onClick={() => void handleRespondFor(assignment, 'confirm')}
+                          >
+                            Confirmar
+                          </button>
+                        )}
+                        {assignment.status !== 'DECLINED' && (activeSchedule.status !== 'CANCELLED' || assignment.checkedIn) && (
                           <button
                             className="btn-small btn-checkin"
                             type="button"
-                            onClick={() => handleCheckIn(assignment)}
+                            disabled={assignmentActionLock.busy}
+                            title={
+                              assignment.status === 'PENDING'
+                                ? 'Confirma a pessoa e registra a presença'
+                                : undefined
+                            }
+                            onClick={() => void handleCheckIn(assignment)}
                           >
-                            {assignment.checkedIn ? 'Desfazer' : 'Check-in'}
+                            {assignment.checkedIn
+                              ? 'Desfazer presença'
+                              : assignment.status === 'PENDING'
+                                ? 'Confirmar e marcar presença'
+                                : 'Check-in'}
                           </button>
-                        ) : null}
+                        )}
+                        {activeSchedule.status !== 'CANCELLED' && assignment.status !== 'DECLINED' && !assignment.checkedIn && (
+                          <button
+                            className="btn-small btn-surface"
+                            type="button"
+                            disabled={assignmentActionLock.busy}
+                            title="Registrar que a pessoa avisou que não pode servir"
+                            onClick={() => void handleRespondFor(assignment, 'decline')}
+                          >
+                            Recusar
+                          </button>
+                        )}
                         <button
                           className="btn-small btn-surface"
                           type="button"
@@ -3959,16 +4455,17 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {showAssignModal && activeSchedule && (
-        <div className="modal-overlay" onClick={closeAssignModal}>
-          <div className="modal-content modal-assign" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar" className="modal-close" onClick={closeAssignModal}>×</button>
+        <div className="modal-overlay" {...assignDialog.overlayProps}>
+          <div className="modal-content modal-assign" {...assignDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={closeAssignModal}>×</button>
 
             <div className="assign-modal-header">
-              <h2>{replaceTarget ? 'Substituir membro' : 'Preencher vaga'}</h2>
+              <h2 {...assignDialog.titleProps}>{replaceTarget ? 'Substituir membro' : 'Preencher vaga'}</h2>
               {replaceTarget && (
                 <div className="assign-replace-banner">
-                  🔁 Substituindo <strong>{replaceTarget.member.fullName}</strong> — ao escalar o novo membro, o
-                  anterior será removido automaticamente.
+                  🔁 Substituindo <strong>{replaceTarget.member.fullName}</strong> — quem você escolher entra no
+                  lugar dessa pessoa, com a mesma função ({replaceTarget.role}).
+                  {removalWillNotify(replaceTarget) && ' A pessoa será avisada.'}
                   <button type="button" onClick={() => setReplaceTarget(null)}>
                     cancelar substituição
                   </button>
@@ -3985,7 +4482,7 @@ const SchedulesPage: React.FC = () => {
                 )}
               {candidates && (
                 <p className="assign-modal-context">
-                  {activeSchedule.title} • {toScheduleDate(activeSchedule.date, (activeSchedule as any).startTime)}
+                  {activeSchedule.title} • {toScheduleDate(activeSchedule.date, activeSchedule.startTime, activeSchedule.isStandalone)}
                   {activeSchedule.event.location ? ` • ${activeSchedule.event.location}` : ` • ${candidates.event.community?.name ?? ''}`}
                 </p>
               )}
@@ -4009,6 +4506,7 @@ const SchedulesPage: React.FC = () => {
                           key={pastoral.communityPastoralId}
                           type="button"
                           className={`assign-pastoral-tab${isActive ? ' active' : ''}${isFull ? ' full' : ''}`}
+                          aria-pressed={isActive}
                           onClick={() => handlePastoralSelection(pastoral.communityPastoralId)}
                         >
                           <span className="assign-pastoral-tab-name">{pastoral.name}</span>
@@ -4100,7 +4598,8 @@ const SchedulesPage: React.FC = () => {
                   <input
                     type="text"
                     className="search-input assign-search-input"
-                    placeholder="Buscar por nome ou email"
+                    placeholder="Buscar por nome ou e-mail"
+                    aria-label="Buscar membro por nome ou e-mail"
                     value={memberSearch}
                     onChange={(event) => setMemberSearch(event.target.value)}
                   />
@@ -4108,6 +4607,7 @@ const SchedulesPage: React.FC = () => {
                     <button
                       type="button"
                       className={`assignment-filter ${candidateFilter === 'all' ? 'active' : ''}`}
+                      aria-pressed={candidateFilter === 'all'}
                       onClick={() => setCandidateFilter('all')}
                     >
                       Todos ({candidateCounts.all})
@@ -4115,6 +4615,7 @@ const SchedulesPage: React.FC = () => {
                     <button
                       type="button"
                       className={`assignment-filter ${candidateFilter === 'recommended' ? 'active' : ''}`}
+                      aria-pressed={candidateFilter === 'recommended'}
                       onClick={() => setCandidateFilter('recommended')}
                     >
                       Prontos ({candidateCounts.recommended})
@@ -4122,6 +4623,7 @@ const SchedulesPage: React.FC = () => {
                     <button
                       type="button"
                       className={`assignment-filter ${candidateFilter === 'attention' ? 'active' : ''}`}
+                      aria-pressed={candidateFilter === 'attention'}
                       onClick={() => setCandidateFilter('attention')}
                     >
                       Atenção ({candidateCounts.attention})
@@ -4129,6 +4631,7 @@ const SchedulesPage: React.FC = () => {
                     <button
                       type="button"
                       className={`assignment-filter ${candidateFilter === 'conflict' ? 'active' : ''}`}
+                      aria-pressed={candidateFilter === 'conflict'}
                       onClick={() => setCandidateFilter('conflict')}
                     >
                       Conflito ({candidateCounts.conflict})
@@ -4138,6 +4641,7 @@ const SchedulesPage: React.FC = () => {
                     <button aria-label="Ver em cartões"
                       type="button"
                       className={assignView === 'cards' ? 'active' : ''}
+                      aria-pressed={assignView === 'cards'}
                       onClick={() => changeAssignView('cards')}
                     >
                       ▦
@@ -4145,6 +4649,7 @@ const SchedulesPage: React.FC = () => {
                     <button aria-label="Ver em lista"
                       type="button"
                       className={assignView === 'list' ? 'active' : ''}
+                      aria-pressed={assignView === 'list'}
                       onClick={() => changeAssignView('list')}
                     >
                       ☰
@@ -4185,7 +4690,17 @@ const SchedulesPage: React.FC = () => {
                                       </span>
                                       <span className="assign-row-member-copy">
                                         <strong>
-                                          {member.fullName}
+                                          <button
+                                            type="button"
+                                            className="ui-link-button"
+                                            aria-expanded={isExpanded}
+                                            onClick={(event) => {
+                                              event.stopPropagation();
+                                              handleExpandMember(member.id);
+                                            }}
+                                          >
+                                            {member.fullName}
+                                          </button>
                                           {spouseInCurrentPastoral(member) && (
                                             <span
                                               title={`Cônjuge: ${member.spouse?.fullName || 'membro'} — também participa desta pastoral`}
@@ -4268,7 +4783,19 @@ const SchedulesPage: React.FC = () => {
                             <div className="candidate-content">
                               <div className="candidate-header">
                                 <div>
-                                  <h4>{member.fullName}</h4>
+                                  <h4>
+                                    <button
+                                      type="button"
+                                      className="ui-link-button"
+                                      aria-expanded={isExpanded}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        handleExpandMember(member.id);
+                                      }}
+                                    >
+                                      {member.fullName}
+                                    </button>
+                                  </h4>
                                   <p>{member.email || member.phone || 'Sem contato informado'}</p>
                                 </div>
                                 <div className="candidate-score-block">
@@ -4392,16 +4919,18 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {showStandaloneModal && (
-        <div className="modal-overlay" onClick={() => { setShowStandaloneModal(false); resetStandaloneForm(); }}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Nova escala avulsa (serviço contínuo)</h2>
-            <p style={{ color: '#666', fontSize: '0.9rem', marginTop: '-0.5rem' }}>
+        <div className="modal-overlay" {...standaloneDialog.overlayProps}>
+          <div className="modal-content" {...standaloneDialog.dialogProps}>
+            <ModalCloseButton onClick={closeStandaloneModal} />
+            <h2 {...standaloneDialog.titleProps}>Nova escala avulsa (serviço contínuo)</h2>
+            <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.9rem', marginTop: '-0.5rem' }}>
               Para serviços sem evento: limpeza, secretaria, plantão do dízimo, adoração...
             </p>
             <form onSubmit={handleCreateStandalone}>
               <div className="form-group">
-                <label>Título *</label>
+                <label htmlFor="avulsa-titulo">Título *</label>
                 <input
+                  id="avulsa-titulo"
                   type="text"
                   required
                   placeholder="Ex.: Limpeza da Igreja"
@@ -4411,63 +4940,114 @@ const SchedulesPage: React.FC = () => {
               </div>
               <div className="form-group">
                 <label>Comunidade *</label>
-                <select
-                  required
+                <CommunitySearchSelect
                   value={standaloneForm.communityId}
-                  onChange={(event) => setStandaloneForm({ ...standaloneForm, communityId: event.target.value })}
-                >
-                  <option value="">Selecione</option>
-                  {communities.map((community) => (
-                    <option key={community.id} value={community.id}>{community.name}</option>
-                  ))}
-                </select>
+                  onChange={(id) => setStandaloneForm({ ...standaloneForm, communityId: id })}
+                  placeholder="Escolha a comunidade"
+                  searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                />
               </div>
               <div className="form-group">
-                <label>Data *</label>
-                <DateTimeInput
+                <label htmlFor="avulsa-data">Dia *</label>
+                <DateInput
+                  id="avulsa-data"
                   required
+                  min={todayIsoDate()}
                   value={standaloneForm.date}
                   onChange={(value) => setStandaloneForm({ ...standaloneForm, date: value })}
                 />
               </div>
               <div className="form-row" style={{ display: 'flex', gap: '0.75rem' }}>
                 <div className="form-group" style={{ flex: 1 }}>
-                  <label>Início (HH:MM)</label>
+                  <label htmlFor="avulsa-inicio">Início (HH:MM)</label>
                   <TimeInput
+                    id="avulsa-inicio"
                     value={standaloneForm.startTime}
                     onChange={(value) => setStandaloneForm({ ...standaloneForm, startTime: value })}
                   />
                 </div>
                 <div className="form-group" style={{ flex: 1 }}>
-                  <label>Fim (HH:MM)</label>
+                  <label htmlFor="avulsa-fim">Fim (HH:MM)</label>
                   <TimeInput
+                    id="avulsa-fim"
                     value={standaloneForm.endTime}
                     onChange={(value) => setStandaloneForm({ ...standaloneForm, endTime: value })}
                   />
                 </div>
               </div>
+              {standaloneForm.communityId && (
+                <div className="create-slots-panel">
+                  <div className="create-slots-header">
+                    <strong>Pastorais e vagas</strong>
+                    <span>Marque as pastorais que servem nesta escala; o rodízio e o “Preencher vagas” usam essas vagas.</span>
+                  </div>
+                  {standalonePastoralsLoading ? (
+                    <div className="create-slots-empty">Carregando as pastorais da comunidade…</div>
+                  ) : standalonePastorals.length > 0 ? (
+                    <div className="create-slots-list">
+                      {standalonePastorals.map((pastoral) => {
+                        const checked = pastoral.id in standaloneSlots;
+                        return (
+                          <div key={pastoral.id} className="create-slot-row">
+                            <label className="create-slot-copy" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(event) => toggleStandalonePastoral(pastoral.id, event.target.checked)}
+                                style={{ width: 16, height: 16 }}
+                              />
+                              <strong>{pastoral.name}</strong>
+                            </label>
+                            {checked && (
+                              <label className="create-slot-input">
+                                <span>Vagas</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  aria-label={`Vagas de ${pastoral.name}`}
+                                  value={standaloneSlots[pastoral.id]}
+                                  onChange={(event) =>
+                                    setStandaloneSlots((prev) => ({
+                                      ...prev,
+                                      [pastoral.id]: Math.max(0, Number(event.target.value) || 0),
+                                    }))
+                                  }
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="create-slots-empty">
+                      Nenhuma pastoral desta comunidade para escolher. A escala pode ser criada assim mesmo: as pessoas
+                      são escaladas pela gestão da escala.
+                    </div>
+                  )}
+                  <small className="create-slots-hint">Use 0 para indicar vagas sem limite.</small>
+                </div>
+              )}
               <div className="form-group">
-                <label>Local</label>
+                <label htmlFor="avulsa-local">Local</label>
                 <RoomSelect
+                  id="avulsa-local"
                   communityId={standaloneForm.communityId || undefined}
                   value={standaloneForm.location}
                   onChange={(location) => setStandaloneForm({ ...standaloneForm, location })}
                 />
               </div>
               <div className="form-group">
-                <label>Descrição</label>
+                <label htmlFor="avulsa-descricao">Descrição</label>
                 <textarea
+                  id="avulsa-descricao"
                   rows={3}
                   value={standaloneForm.description}
                   onChange={(event) => setStandaloneForm({ ...standaloneForm, description: event.target.value })}
                 />
               </div>
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn-cancel"
-                  onClick={() => { setShowStandaloneModal(false); resetStandaloneForm(); }}
-                >
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={closeStandaloneModal}>
                   Cancelar
                 </button>
                 <button type="submit" className="btn-submit" disabled={standaloneSubmitting}>
@@ -4480,12 +5060,12 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {groupPickerPastoralId && activeSchedule && (
-        <div className="modal-overlay assign-target-overlay" onClick={() => setGroupPickerPastoralId(null)}>
-          <div className="modal-content assign-target-modal" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar" className="modal-close" onClick={() => setGroupPickerPastoralId(null)}>
+        <div className="modal-overlay assign-target-overlay" {...groupPickerDialog.overlayProps}>
+          <div className="modal-content assign-target-modal" {...groupPickerDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={() => setGroupPickerPastoralId(null)}>
               ×
             </button>
-            <h2>🎵 Escalar grupo</h2>
+            <h2 {...groupPickerDialog.titleProps}>🎵 Escalar grupo</h2>
             <p className="assign-modal-context">
               {candidates?.pastorals.find((p) => p.communityPastoralId === groupPickerPastoralId)?.name ||
                 'Pastoral'}{' '}
@@ -4518,10 +5098,10 @@ const SchedulesPage: React.FC = () => {
                     {progress && progress.requiredPeople > 0 && (
                       <p className="group-picker-capacity">
                         {progress.byGroup
-                          ? `${assignedGroups.length}/${progress.requiredPeople} vaga(s) de ministério ocupada(s)`
+                          ? `${assignedGroups.length}/${progress.requiredPeople} vaga(s) de grupo ocupada(s)`
                           : `${progress.assignedCount}/${progress.requiredPeople} vaga(s) ocupada(s)`}
                         {swapSource
-                          ? ' — use 🔁 Trocar para substituir o ministério escalado.'
+                          ? ' — use 🔁 Trocar para substituir o grupo escalado.'
                           : ''}
                       </p>
                     )}
@@ -4562,7 +5142,7 @@ const SchedulesPage: React.FC = () => {
                               type="button"
                               className="btn-small btn-surface"
                               disabled
-                              title="Vagas completas — remova um dos ministérios escalados para liberar"
+                              title="Vagas completas — remova um dos grupos escalados para liberar"
                             >
                               Sem vaga
                             </button>
@@ -4588,12 +5168,12 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {assignTarget && activeSchedule && (
-        <div className="modal-overlay assign-target-overlay" onClick={() => setAssignTarget(null)}>
-          <div className="modal-content assign-target-modal" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar" className="modal-close" onClick={() => setAssignTarget(null)}>
+        <div className="modal-overlay assign-target-overlay" {...assignTargetDialog.overlayProps}>
+          <div className="modal-content assign-target-modal" {...assignTargetDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={() => setAssignTarget(null)}>
               ×
             </button>
-            <h2>Escalar membro</h2>
+            <h2 {...assignTargetDialog.titleProps}>{replaceTarget ? 'Colocar no lugar' : 'Escalar membro'}</h2>
             <div className="assign-target-member">
               <span className="member-avatar candidate-avatar">
                 {assignTarget.fullName.charAt(0).toUpperCase()}
@@ -4611,7 +5191,7 @@ const SchedulesPage: React.FC = () => {
 
             {(() => {
               const spouse = spouseInCurrentPastoral(assignTarget);
-              if (!spouse) return null;
+              if (!spouse || replaceTarget) return null;
               const spouseAssigned = activeSchedule.assignments.some((a) => a.member.id === spouse.id);
               const remaining = currentPastoralRemaining();
               if (spouseAssigned) {
@@ -4655,8 +5235,15 @@ const SchedulesPage: React.FC = () => {
                 value={assignTargetRole}
                 onChange={(event) => setAssignTargetRole(event.target.value)}
                 placeholder="Ex: Leitor, Cantor, Slide"
+                readOnly={Boolean(replaceTarget)}
+                aria-describedby={replaceTarget ? 'assign-target-role-hint' : undefined}
                 autoFocus
               />
+              {replaceTarget && (
+                <small id="assign-target-role-hint" className="create-slots-hint">
+                  Na substituição a função de quem sai é mantida.
+                </small>
+              )}
               <datalist id="assign-target-roles">
                 {roleSuggestions.map((role) => (
                   <option key={role} value={role} />
@@ -4676,9 +5263,11 @@ const SchedulesPage: React.FC = () => {
               >
                 {assignSubmitting
                   ? 'Salvando...'
-                  : assignWithSpouse && spouseInCurrentPastoral(assignTarget)
-                    ? '💍 Escalar casal (2)'
-                    : 'Escalar'}
+                  : replaceTarget
+                    ? '🔁 Substituir'
+                    : assignWithSpouse && spouseInCurrentPastoral(assignTarget)
+                      ? '💍 Escalar casal (2)'
+                      : 'Escalar'}
               </button>
             </div>
           </div>
@@ -4686,12 +5275,12 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {bulkTarget && activeSchedule && (
-        <div className="modal-overlay assign-target-overlay" onClick={() => !bulkSubmitting && setBulkTarget(null)}>
-          <div className="modal-content assign-target-modal" onClick={(event) => event.stopPropagation()}>
-            <button aria-label="Fechar" className="modal-close" onClick={() => setBulkTarget(null)} disabled={bulkSubmitting}>
+        <div className="modal-overlay assign-target-overlay" {...bulkDialog.overlayProps}>
+          <div className="modal-content assign-target-modal" {...bulkDialog.dialogProps}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={() => setBulkTarget(null)} disabled={bulkSubmitting}>
               ×
             </button>
-            <h2>Convocar toda a pastoral</h2>
+            <h2 {...bulkDialog.titleProps}>Convocar toda a pastoral</h2>
             <p className="candidate-inline-summary">
               Todos os membros ativos de <strong>{bulkTarget.name}</strong> entram em <strong>{activeSchedule.title}</strong>{' '}
               e recebem o aviso para confirmar.
@@ -4735,12 +5324,12 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {slotsEdit && (
-        <div className="modal-overlay" onClick={() => setSlotsEdit(null)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()} style={{ maxWidth: 480 }}>
-            <button aria-label="Fechar" className="modal-close" onClick={() => setSlotsEdit(null)}>
+        <div className="modal-overlay" {...slotsDialog.overlayProps}>
+          <div className="modal-content" {...slotsDialog.dialogProps} style={{ maxWidth: 480 }}>
+            <button type="button" aria-label="Fechar" className="modal-close" onClick={() => setSlotsEdit(null)}>
               ×
             </button>
-            <h2>Editar vagas por pastoral</h2>
+            <h2 {...slotsDialog.titleProps}>Editar vagas por pastoral</h2>
             <p style={{ color: '#52606d', fontSize: '0.9rem', margin: '0.25rem 0 1rem' }}>
               As vagas valem só para esta escala. O gerador de rodízio usa esses números para sugerir membros.
             </p>
@@ -4763,6 +5352,7 @@ const SchedulesPage: React.FC = () => {
                   <input
                     type="number"
                     min={0}
+                    aria-label={`Vagas de ${item.name}`}
                     value={item.requiredPeople}
                     onChange={(event) =>
                       setSlotsEdit((prev) =>
@@ -4796,9 +5386,10 @@ const SchedulesPage: React.FC = () => {
       )}
 
       {showRotationModal && (
-        <div className="modal-overlay" onClick={() => setShowRotationModal(false)}>
-          <div className="modal-content modal-large" onClick={(event) => event.stopPropagation()}>
-            <h2>Gerador de rodízio</h2>
+        <div className="modal-overlay" {...rotationDialog.overlayProps}>
+          <div className="modal-content modal-large" {...rotationDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowRotationModal(false)} />
+            <h2 {...rotationDialog.titleProps}>Gerador de rodízio</h2>
             <p style={{ color: '#666', fontSize: '0.9rem', marginTop: '-0.5rem' }}>
               Sugere automaticamente os membros para as escalas abertas, equilibrando a carga entre eles.
               Gere a prévia, revise e publique — as atribuições entram como pendentes de confirmação.
@@ -4806,7 +5397,7 @@ const SchedulesPage: React.FC = () => {
 
             <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid #eee', borderRadius: 8, padding: '0.6rem', marginBottom: '1rem' }}>
               {schedules.filter((schedule) => isRotationEligible(schedule) || rotationSelection.includes(schedule.id)).length === 0 && (
-                <p style={{ color: '#888' }}>Nenhuma escala aberta futura para gerar rodízio.</p>
+                <p style={{ color: 'var(--parish-text-muted)' }}>Nenhuma escala aberta futura para gerar rodízio.</p>
               )}
               {schedules
                 // Elegíveis + a escala focada (ex.: aberta via "Preencher automático")
@@ -4819,7 +5410,7 @@ const SchedulesPage: React.FC = () => {
                       onChange={() => toggleRotationSchedule(schedule.id)}
                     />
                     <span>
-                      <strong>{schedule.title}</strong> — {toScheduleDate(schedule.date, (schedule as any).startTime)}
+                      <strong>{schedule.title}</strong> — {toScheduleDate(schedule.date, schedule.startTime, schedule.isStandalone)}
                       {schedule.isStandalone ? ' · serviço contínuo' : ''}
                     </span>
                   </label>
@@ -4855,7 +5446,12 @@ const SchedulesPage: React.FC = () => {
                 <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.05rem', color: '#2c3e50' }}>Prévia do rodízio</h3>
                 {rotationPreview.preview.map((item) => (
                   <div key={item.scheduleId} style={{ border: '1px solid #eee', borderRadius: 8, padding: '0.6rem 0.8rem', marginBottom: '0.5rem' }}>
-                    <strong>{item.title}</strong> — {toScheduleDate(item.date, (item as any).startTime)}
+                    <strong>{item.title}</strong> —{' '}
+                    {(() => {
+                      // A prévia não diz a origem da escala; a lista já carregada diz
+                      const source = schedules.find((schedule) => schedule.id === item.scheduleId);
+                      return toScheduleDate(item.date, source?.startTime, source?.isStandalone);
+                    })()}
                     {(item.pastorals?.length ?? 0) > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', margin: '0.45rem 0 0.2rem' }}>
                         {item.pastorals!.map((pastoral) => (
@@ -4878,6 +5474,7 @@ const SchedulesPage: React.FC = () => {
                             <input
                               type="number"
                               min={0}
+                              aria-label={`Vagas de ${pastoral.name} em ${item.title}`}
                               value={
                                 rotationSlots[item.scheduleId]?.[pastoral.communityPastoralId] ??
                                 pastoral.requiredPeople
@@ -4893,7 +5490,7 @@ const SchedulesPage: React.FC = () => {
                             />
                           </label>
                         ))}
-                        <span style={{ fontSize: '0.75rem', color: '#8b97a4', alignSelf: 'center' }}>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--parish-text-muted)', alignSelf: 'center' }}>
                           Ajustou? Clique em “Gerar prévia” de novo — ao publicar, as vagas são salvas na escala.
                         </span>
                       </div>
@@ -4934,7 +5531,7 @@ const SchedulesPage: React.FC = () => {
                         para as próximas herdarem).
                       </p>
                     ) : (
-                      <p style={{ margin: '0.35rem 0 0 0', color: '#888', fontSize: '0.9rem' }}>
+                      <p style={{ margin: '0.35rem 0 0 0', color: 'var(--parish-text-muted)', fontSize: '0.9rem' }}>
                         Sem candidatos elegíveis para as vagas desta escala.
                       </p>
                     )}

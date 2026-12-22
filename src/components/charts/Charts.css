@@ -3,7 +3,7 @@
   --ch-surface: #ffffff;
   --ch-ink: #151a20;
   --ch-text: #52606d;
-  --ch-muted: #7b8794;
+  --ch-muted: var(--parish-text-muted);
   --ch-line: #e6ebf0;
   --ch-border: #d8dee6;
   --ch-accent: #0a84ff;
@@ -97,7 +97,7 @@
 .chart-axis-text {
   font-family: inherit;
   font-size: 11px;
-  fill: #7b8794;
+  fill: var(--parish-text-muted);
 }
 
 .chart-axis-text.is-strong {
@@ -116,7 +116,7 @@
   margin: 0;
   padding: 1.6rem 0.5rem;
   text-align: center;
-  color: #7b8794;
+  color: var(--parish-text-muted);
   font-size: 0.88rem;
 }
 
@@ -264,7 +264,7 @@
 
 .hbar__sub {
   font-size: 0.7rem;
-  color: #7b8794;
+  color: var(--parish-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -358,7 +358,7 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #7b8794;
+  color: var(--parish-text-muted);
 }
 
 .stat__row {
@@ -392,5 +392,5 @@
 .stat__delta--neutral { color: #52606d; }
 
 .stat__hint {
-  color: #7b8794;
+  color: var(--parish-text-muted);
 }

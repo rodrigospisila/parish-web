@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import './DateInput.css';
 
 /**
@@ -8,6 +8,10 @@ import './DateInput.css';
  * o componente entrega/recebe o valor ISO que o resto do sistema já usa
  * (`aaaa-mm-dd`, `HH:mm`, `aaaa-mm-ddTHH:mm`, `aaaa-mm`). O calendário nativo
  * continua disponível pelo ícone, só como atalho de escolha.
+ *
+ * Texto que não dá para interpretar NÃO é apagado: fica na tela com uma linha
+ * de erro (ligada ao campo por aria-describedby) e o navegador recusa o envio
+ * do formulário (setCustomValidity) — o formulário não segue com o valor antigo.
  */
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -30,25 +34,105 @@ const brToIso = (text: string): string | null => {
   return `${year}-${pad(month)}-${pad(day)}`;
 };
 
-/** Máscara progressiva dd/mm/aaaa a partir dos dígitos digitados */
-const maskDate = (raw: string): string => {
-  const digits = raw.replace(/\D/g, '').slice(0, 8);
-  const parts = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4, 8)].filter((p, i) => p.length > 0 || i === 0);
+/**
+ * Máscara por partes ("05/01/2027", "01/2027"). Sem separador digitado, as
+ * barras entram sozinhas a cada parte completa; com a barra digitada pela
+ * pessoa, dia e mês podem ter um dígito ("5/1/2027").
+ */
+const maskParts = (raw: string, limits: number[]): string => {
+  if (!raw.includes('/')) {
+    const digits = raw.replace(/\D/g, '').slice(0, limits.reduce((sum, limit) => sum + limit, 0));
+    const parts: string[] = [];
+    let position = 0;
+    for (const limit of limits) {
+      if (position >= digits.length && parts.length > 0) break;
+      parts.push(digits.slice(position, position + limit));
+      position += limit;
+    }
+    return parts.join('/');
+  }
+  const parts: string[] = [];
+  let carry = '';
+  for (const segment of raw.split('/')) {
+    if (parts.length === limits.length) break;
+    const limit = limits[parts.length];
+    const digits = carry + segment.replace(/\D/g, '');
+    parts.push(digits.slice(0, limit));
+    carry = digits.slice(limit);
+  }
+  while (carry && parts.length < limits.length) {
+    const limit = limits[parts.length];
+    parts.push(carry.slice(0, limit));
+    carry = carry.slice(limit);
+  }
   return parts.join('/');
 };
 
+const maskDate = (raw: string): string => maskParts(raw, [2, 2, 4]);
+
+const maskMonth = (raw: string): string => maskParts(raw, [2, 4]);
+
+/** Máscara hh:mm; hora de um dígito de 3 a 9 ganha o zero ("730" → 07:30) */
 const maskTime = (raw: string): string => {
-  const digits = raw.replace(/\D/g, '').slice(0, 4);
+  if (raw.includes(':')) {
+    const [hours, ...rest] = raw.split(':');
+    return `${hours.replace(/\D/g, '').slice(0, 2)}:${rest.join('').replace(/\D/g, '').slice(0, 2)}`;
+  }
+  let digits = raw.replace(/\D/g, '').slice(0, 4);
+  if (digits.length >= 2 && Number(digits[0]) >= 3) digits = `0${digits}`.slice(0, 4);
   return digits.length <= 2 ? digits : `${digits.slice(0, 2)}:${digits.slice(2)}`;
 };
 
-const validTime = (text: string): string | null => {
-  const m = /^(\d{2}):(\d{2})$/.exec(text);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const mm = Number(m[2]);
-  if (h > 23 || mm > 59) return null;
-  return `${m[1]}:${m[2]}`;
+const DATE_INCOMPLETE = 'Data incompleta — use dd/mm/aaaa';
+const DATE_INVALID = 'Data inexistente — confira o dia, o mês e o ano';
+const TIME_INCOMPLETE = 'Hora incompleta — use hh:mm';
+const TIME_INVALID = 'Hora inválida — use de 00:00 a 23:59';
+const MONTH_INCOMPLETE = 'Mês incompleto — use mm/aaaa';
+const MONTH_INVALID = 'Mês inválido — use mm/aaaa';
+
+const rangeProblem = (iso: string, min?: string, max?: string): string | null => {
+  const low = min?.slice(0, 10);
+  const high = max?.slice(0, 10);
+  if ((!low || iso >= low) && (!high || iso <= high)) return null;
+  if (low && high) return `Escolha uma data entre ${isoToBr(low)} e ${isoToBr(high)}`;
+  return low ? `A data não pode ser antes de ${isoToBr(low)}` : `A data não pode ser depois de ${isoToBr(high!)}`;
+};
+
+/** Texto digitado → aaaa-mm-dd ('' = vazio) ou o problema para mostrar */
+const readDate = (text: string, min?: string, max?: string): { iso: string | null; problem: string | null } => {
+  if (!text) return { iso: '', problem: null };
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (!m) return { iso: null, problem: DATE_INCOMPLETE };
+  const iso = brToIso(`${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`);
+  if (!iso) return { iso: null, problem: DATE_INVALID };
+  const outOfRange = rangeProblem(iso, min, max);
+  return outOfRange ? { iso: null, problem: outOfRange } : { iso, problem: null };
+};
+
+/**
+ * Texto digitado → HH:mm. Com `complete` (ao sair do campo), completa as formas
+ * curtas: "8" → 08:00, "19" → 19:00, "7:30" → 07:30.
+ */
+const readTime = (text: string, complete: boolean): { time: string | null; problem: string | null } => {
+  if (!text) return { time: '', problem: null };
+  const full = /^(\d{1,2}):(\d{2})$/.exec(text);
+  const short = complete ? /^(\d{1,2}):?$/.exec(text) : null;
+  if (!full && !short) return { time: null, problem: TIME_INCOMPLETE };
+  const hours = Number((full ?? short)![1]);
+  const minutes = full ? Number(full[2]) : 0;
+  if (hours > 23 || minutes > 59) return { time: null, problem: TIME_INVALID };
+  return { time: `${pad(hours)}:${pad(minutes)}`, problem: null };
+};
+
+/** Texto digitado → aaaa-mm (aceita "5/2027") */
+const readMonth = (text: string): { iso: string | null; problem: string | null } => {
+  if (!text) return { iso: '', problem: null };
+  const m = /^(\d{1,2})\/(\d{4})$/.exec(text);
+  if (!m) return { iso: null, problem: MONTH_INCOMPLETE };
+  const month = Number(m[1]);
+  const year = Number(m[2]);
+  if (month < 1 || month > 12 || year < 1900 || year > 2100) return { iso: null, problem: MONTH_INVALID };
+  return { iso: `${year}-${pad(month)}`, problem: null };
 };
 
 /**
@@ -66,9 +150,38 @@ const openNativePicker = (input: HTMLInputElement | null) => {
   }
 };
 
-const maskMonth = (raw: string): string => {
-  const digits = raw.replace(/\D/g, '').slice(0, 6);
-  return digits.length <= 2 ? digits : `${digits.slice(0, 2)}/${digits.slice(2)}`;
+/**
+ * Estado de erro comum aos campos: o problema do texto digitado bloqueia o envio
+ * na hora (validação do navegador), mas a linha de erro só aparece quando a
+ * pessoa sai do campo ou termina de digitar algo impossível.
+ */
+const useFieldError = (id: string | undefined, problem: string | null, missingMessage?: string, isEmpty?: boolean) => {
+  const autoId = useId();
+  const errorId = `${id ?? autoId}-erro`;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [showProblem, setShowProblem] = useState(false);
+  const missing = isEmpty && missingMessage ? missingMessage : null;
+  const message = (showProblem ? problem : null) ?? missing;
+  const validity = problem ?? missing ?? '';
+
+  useLayoutEffect(() => {
+    inputRef.current?.setCustomValidity(validity);
+  }, [validity]);
+
+  return {
+    inputRef,
+    message,
+    setShowProblem,
+    inputProps: {
+      'aria-invalid': message ? true : undefined,
+      'aria-describedby': message ? errorId : undefined,
+    },
+    errorNode: message ? (
+      <span id={errorId} className="ui-field-error date-br__error" role="alert">
+        {message}
+      </span>
+    ) : null,
+  };
 };
 
 interface BaseProps {
@@ -80,67 +193,73 @@ interface BaseProps {
   placeholder?: string;
   autoFocus?: boolean;
   'aria-label'?: string;
+  /** Aviso quando o campo está vazio mas precisa ser preenchido junto de outro (data + hora) */
+  missingMessage?: string;
 }
 
 interface DateInputProps extends BaseProps {
   /** ISO aaaa-mm-dd ('' = vazio) */
   value: string;
   onChange: (iso: string) => void;
-  /** Limites ISO (aplicados ao calendário nativo e à validação ao sair do campo) */
+  /** Limites ISO (aplicados ao calendário nativo e à validação do texto digitado) */
   min?: string;
   max?: string;
 }
 
-export const DateInput: React.FC<DateInputProps> = ({ value, onChange, min, max, className, style, placeholder, ...rest }) => {
+export const DateInput: React.FC<DateInputProps> = ({
+  value,
+  onChange,
+  min,
+  max,
+  className,
+  style,
+  placeholder,
+  missingMessage,
+  ...rest
+}) => {
   const [text, setText] = useState(isoToBr(value));
-  const [invalid, setInvalid] = useState(false);
+  // Texto digitado pela pessoa (o que veio do valor do formulário não é conferido)
+  const [touched, setTouched] = useState(false);
   const nativeRef = useRef<HTMLInputElement>(null);
+  const read = touched ? readDate(text, min, max) : null;
+  const field = useFieldError(rest.id, read?.problem ?? null, missingMessage, !text);
 
   // Valor mudou por fora (reset do formulário, carga da edição)
   useEffect(() => {
     setText(isoToBr(value));
-    setInvalid(false);
+    setTouched(false);
+    field.setShowProblem(false);
   }, [value]);
 
-  const commit = (candidate: string) => {
-    if (!candidate) {
-      setInvalid(false);
-      if (value) onChange('');
-      return;
-    }
-    const iso = brToIso(candidate);
-    const inRange = iso && (!min || iso >= min.slice(0, 10)) && (!max || iso <= max.slice(0, 10));
-    if (iso && inRange) {
-      setInvalid(false);
-      if (iso !== value) onChange(iso);
-    } else {
-      setInvalid(true);
-    }
-  };
-
   return (
-    <span className={`date-br${invalid ? ' is-invalid' : ''}`} style={style}>
+    <span className={`date-br${field.message ? ' is-invalid' : ''}`} style={style}>
       <input
         {...rest}
+        {...field.inputProps}
+        ref={field.inputRef}
         type="text"
         inputMode="numeric"
         className={className}
         placeholder={placeholder ?? 'dd/mm/aaaa'}
         maxLength={10}
-        pattern="\d{2}/\d{2}/\d{4}"
         title="Data no formato dd/mm/aaaa"
         value={text}
         onChange={(e) => {
           const masked = maskDate(e.target.value);
           setText(masked);
-          if (masked.length === 10 || masked.length === 0) commit(masked);
+          setTouched(true);
+          const next = readDate(masked, min, max);
+          if (next.iso !== null) {
+            field.setShowProblem(false);
+            if (next.iso !== value) onChange(next.iso);
+            else setText(isoToBr(next.iso));
+          } else if (next.problem !== DATE_INCOMPLETE) {
+            // Data completa, mas impossível ou fora do período: avisa na hora
+            field.setShowProblem(true);
+          }
         }}
         onBlur={() => {
-          if (text.length !== 10 && text.length !== 0) {
-            // Incompleto: volta para o último valor válido
-            setText(isoToBr(value));
-            setInvalid(false);
-          }
+          if (touched && read?.problem) field.setShowProblem(true);
         }}
       />
       <span
@@ -165,11 +284,13 @@ export const DateInput: React.FC<DateInputProps> = ({ value, onChange, min, max,
           onChange={(e) => {
             const iso = e.target.value;
             setText(isoToBr(iso));
-            setInvalid(false);
+            setTouched(false);
+            field.setShowProblem(false);
             onChange(iso);
           }}
         />
       </span>
+      {field.errorNode}
     </span>
   );
 };
@@ -180,47 +301,70 @@ interface TimeInputProps extends BaseProps {
   onChange: (time: string) => void;
 }
 
-export const TimeInput: React.FC<TimeInputProps> = ({ value, onChange, className, style, placeholder, ...rest }) => {
+export const TimeInput: React.FC<TimeInputProps> = ({
+  value,
+  onChange,
+  className,
+  style,
+  placeholder,
+  missingMessage,
+  ...rest
+}) => {
   const [text, setText] = useState(value ?? '');
-  const [invalid, setInvalid] = useState(false);
+  const [touched, setTouched] = useState(false);
+  const read = touched ? readTime(text, false) : null;
+  const field = useFieldError(rest.id, read?.problem ?? null, missingMessage, !text);
 
   useEffect(() => {
     setText(value ?? '');
-    setInvalid(false);
+    setTouched(false);
+    field.setShowProblem(false);
   }, [value]);
 
   return (
-    <span className={`time-br${invalid ? ' is-invalid' : ''}`} style={style}>
-      <input
-        {...rest}
-        type="text"
-        inputMode="numeric"
-        className={className}
-        placeholder={placeholder ?? 'hh:mm'}
-        maxLength={5}
-        pattern="([01]\d|2[0-3]):[0-5]\d"
-        title="Horário no formato 24 h (hh:mm)"
-        value={text}
-        onChange={(e) => {
-          const masked = maskTime(e.target.value);
-          setText(masked);
-          if (masked.length === 0) {
-            setInvalid(false);
-            if (value) onChange('');
-          } else if (masked.length === 5) {
-            const time = validTime(masked);
-            setInvalid(!time);
-            if (time && time !== value) onChange(time);
-          }
-        }}
-        onBlur={() => {
-          if (text.length !== 5 && text.length !== 0) {
-            setText(value ?? '');
-            setInvalid(false);
-          }
-        }}
-      />
-      <span className="time-br__hint" aria-hidden="true">24h</span>
+    <span className={`time-br${field.message ? ' is-invalid' : ''}`} style={style}>
+      <span className="time-br__field">
+        <input
+          {...rest}
+          {...field.inputProps}
+          ref={field.inputRef}
+          type="text"
+          inputMode="numeric"
+          className={className}
+          placeholder={placeholder ?? 'hh:mm'}
+          maxLength={5}
+          title="Horário no formato 24 h (hh:mm)"
+          value={text}
+          onChange={(e) => {
+            const masked = maskTime(e.target.value);
+            setText(masked);
+            setTouched(true);
+            const next = readTime(masked, false);
+            if (next.time !== null) {
+              field.setShowProblem(false);
+              if (next.time !== value) onChange(next.time);
+              else setText(next.time);
+            } else if (next.problem === TIME_INVALID) {
+              field.setShowProblem(true);
+            }
+          }}
+          onBlur={() => {
+            if (!touched) return;
+            // Ao sair, completa o que dá para entender: "8" → 08:00, "7:30" → 07:30
+            const next = readTime(text, true);
+            if (next.time === null) {
+              field.setShowProblem(true);
+              return;
+            }
+            field.setShowProblem(false);
+            setText(next.time);
+            setTouched(false);
+            if (next.time !== value) onChange(next.time);
+          }}
+        />
+        <span className="time-br__hint" aria-hidden="true">24h</span>
+      </span>
+      {field.errorNode}
     </span>
   );
 };
@@ -231,10 +375,12 @@ interface DateTimeInputProps extends BaseProps {
   onChange: (value: string) => void;
   min?: string;
   max?: string;
+  /** Nome da metade da hora para o leitor de tela (o <label htmlFor> aponta para a data) */
+  timeLabel?: string;
 }
 
 /** Data + hora lado a lado; só emite valor quando as duas partes estão preenchidas. */
-export const DateTimeInput: React.FC<DateTimeInputProps> = ({ value, onChange, min, max, required, id, disabled, style, className }) => {
+export const DateTimeInput: React.FC<DateTimeInputProps> = ({ value, onChange, min, max, required, id, disabled, style, className, timeLabel }) => {
   const [datePart, setDatePart] = useState(value ? value.slice(0, 10) : '');
   const [timePart, setTimePart] = useState(value ? value.slice(11, 16) : '');
   // Limpar só a hora (ou só a data) esvazia o valor do pai; a outra metade
@@ -268,6 +414,8 @@ export const DateTimeInput: React.FC<DateTimeInputProps> = ({ value, onChange, m
         value={datePart}
         min={min?.slice(0, 10)}
         max={max?.slice(0, 10)}
+        // Só a hora preenchida: o valor ainda não vale — avisa em vez de descartar calado
+        missingMessage={timePart ? 'Informe também a data' : undefined}
         onChange={(date) => {
           setDatePart(date);
           emit(date, timePart);
@@ -275,9 +423,11 @@ export const DateTimeInput: React.FC<DateTimeInputProps> = ({ value, onChange, m
       />
       <TimeInput
         className={className}
+        aria-label={timeLabel ?? 'Hora'}
         required={required}
         disabled={disabled}
         value={timePart}
+        missingMessage={datePart ? 'Informe também a hora' : undefined}
         onChange={(time) => {
           setTimePart(time);
           emit(datePart, time);
@@ -293,55 +443,59 @@ interface MonthInputProps extends BaseProps {
   onChange: (month: string) => void;
 }
 
-export const MonthInput: React.FC<MonthInputProps> = ({ value, onChange, className, style, placeholder, ...rest }) => {
+export const MonthInput: React.FC<MonthInputProps> = ({
+  value,
+  onChange,
+  className,
+  style,
+  placeholder,
+  missingMessage,
+  ...rest
+}) => {
   const toBr = (iso: string) => {
     const m = /^(\d{4})-(\d{2})$/.exec(iso ?? '');
     return m ? `${m[2]}/${m[1]}` : '';
   };
   const [text, setText] = useState(toBr(value));
-  const [invalid, setInvalid] = useState(false);
+  const [touched, setTouched] = useState(false);
   const nativeRef = useRef<HTMLInputElement>(null);
+  const read = touched ? readMonth(text) : null;
+  const field = useFieldError(rest.id, read?.problem ?? null, missingMessage, !text);
 
   useEffect(() => {
     setText(toBr(value));
-    setInvalid(false);
+    setTouched(false);
+    field.setShowProblem(false);
   }, [value]);
 
   return (
-    <span className={`date-br${invalid ? ' is-invalid' : ''}`} style={style}>
+    <span className={`date-br${field.message ? ' is-invalid' : ''}`} style={style}>
       <input
         {...rest}
+        {...field.inputProps}
+        ref={field.inputRef}
         type="text"
         inputMode="numeric"
         className={className}
         placeholder={placeholder ?? 'mm/aaaa'}
         maxLength={7}
-        pattern="\d{2}/\d{4}"
         title="Mês no formato mm/aaaa"
         value={text}
         onChange={(e) => {
           const masked = maskMonth(e.target.value);
           setText(masked);
-          if (masked.length === 0) {
-            setInvalid(false);
-            if (value) onChange('');
-          } else if (masked.length === 7) {
-            const m = /^(\d{2})\/(\d{4})$/.exec(masked);
-            const month = m ? Number(m[1]) : 0;
-            const year = m ? Number(m[2]) : 0;
-            const valid = !!m && month >= 1 && month <= 12 && year >= 1900 && year <= 2100;
-            setInvalid(!valid);
-            if (valid) {
-              const iso = `${m![2]}-${m![1]}`;
-              if (iso !== value) onChange(iso);
-            }
+          setTouched(true);
+          const next = readMonth(masked);
+          if (next.iso !== null) {
+            field.setShowProblem(false);
+            if (next.iso !== value) onChange(next.iso);
+            else setText(toBr(next.iso));
+          } else if (next.problem === MONTH_INVALID) {
+            field.setShowProblem(true);
           }
         }}
         onBlur={() => {
-          if (text.length !== 7 && text.length !== 0) {
-            setText(toBr(value));
-            setInvalid(false);
-          }
+          if (touched && read?.problem) field.setShowProblem(true);
         }}
       />
       <span
@@ -362,11 +516,13 @@ export const MonthInput: React.FC<MonthInputProps> = ({ value, onChange, classNa
           disabled={rest.disabled}
           onChange={(e) => {
             setText(toBr(e.target.value));
-            setInvalid(false);
+            setTouched(false);
+            field.setShowProblem(false);
             onChange(e.target.value);
           }}
         />
       </span>
+      {field.errorNode}
     </span>
   );
 };

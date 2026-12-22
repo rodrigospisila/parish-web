@@ -17,7 +17,10 @@
   font-family: var(--parish-font);
   line-height: 1.55;
   min-height: 100vh;
+  /* "clip" corta o estouro lateral sem virar contêiner de rolagem ("hidden" vira, e o cabeçalho
+     sticky deixa de acompanhar a página). "hidden" fica antes só para navegador antigo. */
   overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .lp a { color: var(--lp-blue); }
@@ -307,6 +310,28 @@
 .lp-find-item strong { color: var(--lp-navy); display: block; }
 .lp-find-sub { display: block; color: var(--lp-slate); font-size: 0.88rem; }
 .lp-find-rodape { margin-top: 18px; }
+.lp-find-filtro { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 8px; }
+.lp-find-filtro label { font-size: 0.9rem; font-weight: 700; color: var(--lp-navy); }
+.lp-find-filtro input {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 2px solid var(--lp-border);
+  border-radius: 12px;
+  font: inherit;
+  font-size: 1rem;
+}
+.lp-find-filtro input:focus { border-color: var(--lp-blue); outline: none; }
+/* Lista longa (cidade grande) rola dentro da seção, sem empurrar o resto da página */
+.lp-find-lista--longa { max-height: min(70vh, 560px); overflow-y: auto; padding-right: 4px; }
+.lp-find-limpar {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--lp-blue);
+  text-decoration: underline;
+  cursor: pointer;
+}
 
 /* ── Demonstração ── */
 .lp-demo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 32px; align-items: start; }
@@ -548,6 +573,18 @@
   gap: 14px;
 }
 .lp-recurso { background: #f8fafc; border: 1px solid #e3e8ef; border-radius: 14px; padding: 16px; }
+/* No celular cada grupo abre ao toque; no computador fica aberto e o "Ver os recursos" some */
+.lp-grupo-detalhes > summary {
+  cursor: pointer;
+  padding: 10px 0;
+  font-weight: 800;
+  color: var(--lp-blue);
+  list-style-position: inside;
+}
+.lp-grupo-detalhes[open] > summary { margin-bottom: 10px; }
+@media (min-width: 601px) {
+  .lp-grupo-detalhes[open] > summary { display: none; }
+}
 .lp-pontos { list-style: none; margin: 0; padding: 0; }
 .lp-pontos li { position: relative; padding: 3px 0 3px 18px; color: #3e4c59; font-size: 0.95rem; }
 .lp-pontos li::before {
@@ -617,6 +654,8 @@
   .lp-hero-painel { padding: 18px; }
 }
 @media (max-width: 600px) {
+  /* O painel repete a lista da seção "Grátis", logo abaixo: no celular só alongava a página */
+  .lp-hero-painel { display: none; }
   .lp-gratis-grid { grid-template-columns: 1fr; }
   .lp-grupo { padding: 16px; border-radius: 16px; }
   .lp-grupo-topo { align-items: flex-start; }

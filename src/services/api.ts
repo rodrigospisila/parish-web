@@ -4,11 +4,20 @@ import { getDeviceId, getDeviceName } from './device';
 const API_BASE = String(import.meta.env.VITE_API_URL ?? '');
 
 /**
+ * Prazo padrão de toda requisição (instância `api` e axios global): sem ele,
+ * com a rede travada, "Entrando…"/"Carregando…" ficavam para sempre. Operações
+ * longas (importação, exportação, PDF, upload) passam um prazo maior na chamada.
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+axios.defaults.timeout = DEFAULT_REQUEST_TIMEOUT_MS;
+
+/**
  * Cliente HTTP compartilhado das páginas de módulos (Fases 3–4).
  * Anexa o token automaticamente; as páginas legadas seguem usando axios direto.
  */
 export const api = axios.create({
   baseURL: API_BASE,
+  timeout: DEFAULT_REQUEST_TIMEOUT_MS,
 });
 
 api.interceptors.request.use((config) => {
@@ -47,6 +56,36 @@ function attachDeviceInterceptor(instance: AxiosInstance) {
 
 attachDeviceInterceptor(api);
 attachDeviceInterceptor(axios);
+
+/**
+ * Operações em lote que o servidor pode levar mais de 30 s para concluir
+ * (aprovar centenas de propostas, concluir ou virar turma, gerar encontros,
+ * escalas ou o balancete). Cortar no prazo padrão faria a tela perder o
+ * resultado enquanto o servidor continua gravando. Vale só quando a chamada
+ * não pediu um prazo próprio.
+ */
+export const LONG_REQUEST_TIMEOUT_MS = 120_000;
+const LONG_RUNNING_POSTS = [
+  /\/platform\/data-proposals\/bulk(?:[/?]|$)/,
+  /\/catechesis\/classes\/[^/?]+\/(?:complete-batch|rollover|generate-sessions)(?:[/?]|$)/,
+  /\/finance\/statements\/generate(?:[/?]|$)/,
+  /\/schedules\/generate(?:[/?]|$)/,
+  /\/mass-schedules\/generate-pending(?:[/?]|$)/,
+];
+
+function attachLongRequestTimeout(instance: AxiosInstance) {
+  instance.interceptors.request.use((config) => {
+    const method = String(config.method ?? 'get').toLowerCase();
+    const url = config.url ?? '';
+    if (method === 'post' && config.timeout === DEFAULT_REQUEST_TIMEOUT_MS && LONG_RUNNING_POSTS.some((re) => re.test(url))) {
+      config.timeout = LONG_REQUEST_TIMEOUT_MS;
+    }
+    return config;
+  });
+}
+
+attachLongRequestTimeout(api);
+attachLongRequestTimeout(axios);
 
 /**
  * Troca a sessão pelos tokens devolvidos por uma ação que encerra as demais
@@ -221,13 +260,40 @@ export async function endServerSession(accessToken: string | null, refreshToken:
 export const PASSWORD_CHANGE_REQUIRED = 'PASSWORD_CHANGE_REQUIRED';
 export const CHANGE_PASSWORD_PATH = '/trocar-senha';
 
+/** Disparado quando o servidor recusa a sessão; o AuthContext zera o estado em memória. */
+export const SESSION_ENDED_EVENT = 'parish:session-ended';
+
+/**
+ * Rotas que exigem login. Lista de PERMISSÃO: fora dela (landing, convite,
+ * reivindicação, doação, páginas legais, login, "esqueci a senha" e as rotas
+ * públicas que vierem) uma sessão vencida só é limpa, sem levar ao login.
+ */
+function isPanelPath(pathname: string): boolean {
+  return pathname.startsWith('/admin') || pathname.startsWith(CHANGE_PASSWORD_PATH);
+}
+
+/**
+ * Login depois de a sessão terminar no painel: diz o motivo e guarda a tela em
+ * que a pessoa estava (a LoginPage só aceita voltar para /admin).
+ */
+function sessionEndedLoginUrl(): string {
+  const { pathname, search } = window.location;
+  const params = new URLSearchParams({ motivo: 'sessao' });
+  if (pathname.startsWith('/admin/')) params.set('next', `${pathname}${search}`);
+  return `/login?${params.toString()}`;
+}
+
 function endSession() {
   localStorage.removeItem('token');
   localStorage.removeItem('refreshToken');
   localStorage.removeItem('user');
-  if (!window.location.pathname.startsWith('/login')) {
-    window.location.href = '/login';
+  // No painel a página é recarregada no login (o estado em memória vai junto);
+  // o evento ficaria disputando com o redirecionamento e perderia o motivo
+  if (isPanelPath(window.location.pathname)) {
+    window.location.href = sessionEndedLoginUrl();
+    return;
   }
+  window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
 }
 
 function attachRefreshInterceptor(instance: { interceptors: any }) {
@@ -246,7 +312,9 @@ function attachRefreshInterceptor(instance: { interceptors: any }) {
         } catch {
           // usuário guardado ilegível: só redireciona
         }
-        if (!window.location.pathname.startsWith(CHANGE_PASSWORD_PATH)) window.location.href = CHANGE_PASSWORD_PATH;
+        // Só dentro do painel: na página pública a troca fica para o próximo acesso ao painel
+        const path = window.location.pathname;
+        if (isPanelPath(path) && !path.startsWith(CHANGE_PASSWORD_PATH)) window.location.href = CHANGE_PASSWORD_PATH;
         return Promise.reject(error);
       }
       if (status !== 401 || isAuthRoute || !original || original._retried) {
@@ -312,13 +380,30 @@ export function withServerErrorCode(message: string, error: unknown): string {
   return `${message} (código ${code})`;
 }
 
+const TIMEOUT_MESSAGE = 'A conexão demorou demais. Verifique a internet e tente de novo.';
+const OFFLINE_MESSAGE = 'Sem conexão com o servidor. Confira a internet e tente de novo.';
+const THROTTLE_MESSAGE = 'Muitas tentativas em pouco tempo. Aguarde um minuto e tente de novo.';
+
+/** "Erro ao salvar" → "Erro ao salvar. Tente de novo." (sem repetir quando o texto já orienta). */
+function withRetryHint(message: string): string {
+  if (/tente/i.test(message)) return message;
+  return `${message.replace(/[\s.!]+$/, '')}. Tente de novo.`;
+}
+
 export function getErrorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
-    const message = error.response?.data?.message;
+    // Sem resposta: a internet caiu ou o prazo acabou — o texto da tela não diria o que fazer
+    if (!error.response) {
+      if (error.code === 'ERR_CANCELED') return fallback;
+      return error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT' ? TIMEOUT_MESSAGE : OFFLINE_MESSAGE;
+    }
+    const message = error.response.data?.message;
     if (Array.isArray(message)) return message.join('; ');
-    if (typeof message === 'string') return withServerErrorCode(message, error);
+    if (typeof message === 'string' && message.trim()) return withServerErrorCode(message, error);
+    if (error.response.status === 429) return THROTTLE_MESSAGE;
     // 5xx sem corpo JSON (proxy, servidor fora do ar): texto da tela + código
-    return withServerErrorCode(fallback, error);
+    if (error.response.status >= 500) return withServerErrorCode(withRetryHint(fallback), error);
+    return fallback;
   }
   return fallback;
 }

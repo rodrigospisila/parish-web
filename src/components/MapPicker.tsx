@@ -57,7 +57,9 @@ const Recenter: React.FC<{ value: LatLng | null }> = ({ value }) => {
 const MapPicker: React.FC<MapPickerProps> = ({ value, onChange, height = 260 }) => {
   const center = value ?? DEFAULT_CENTER;
   return (
-    <div style={{ height, borderRadius: 10, overflow: 'hidden', border: '1px solid #ddd' }}>
+    // isolation: as camadas do Leaflet (z-index 400+) não passam por cima do
+    // rodapé fixo e do × do modal enquanto o formulário rola
+    <div style={{ height, borderRadius: 10, overflow: 'hidden', border: '1px solid #ddd', isolation: 'isolate' }}>
       <MapContainer
         center={[center.lat, center.lng]}
         zoom={value ? 15 : 4}

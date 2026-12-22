@@ -26,7 +26,7 @@ export const CHART = {
   grid: '#e6ebf0',
   axis: '#c9d2db',
   text: '#52606d',
-  textMuted: '#7b8794',
+  textMuted: '#5b6878',
   ink: '#151a20',
   surface: '#ffffff',
 };
@@ -60,6 +60,18 @@ const niceMax = (max: number): number => {
   const normalized = max / magnitude;
   const step = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
   return step * magnitude;
+};
+
+/** Espaço mínimo entre rótulos do eixo X ("dd/mm" de 11 px mede ~29 px) */
+const AXIS_LABEL_MIN_GAP = 34;
+
+/**
+ * Rótulo do eixo X no índice `i`? Decide pelo espaço entre pontos (no celular
+ * pula mais), contando a partir do último — o período atual sempre aparece.
+ */
+const showAxisLabel = (i: number, n: number, spacing: number) => {
+  const every = spacing > 0 ? Math.max(1, Math.ceil(AXIS_LABEL_MIN_GAP / spacing)) : 1;
+  return (n - 1 - i) % every === 0;
 };
 
 /** Ticks inteiros e redondos: 4 intervalos para tetos 2×10^k (e 4), 5 para 1×/5×10^k */
@@ -345,7 +357,7 @@ export const LineAreaChart: React.FC<LineAreaChartProps> = ({
             </g>
           ))}
           {points.map((p, i) =>
-            n <= 10 || i % 2 === 0 ? (
+            showAxisLabel(i, n, n > 1 ? innerW / (n - 1) : innerW) ? (
               <text key={p.label + i} x={xOf(i)} y={height - 8} textAnchor="middle" className="chart-axis-text">
                 {p.label}
               </text>
@@ -509,14 +521,16 @@ export const StackedColumns: React.FC<StackedColumnsProps> = ({ groups, series, 
                     <rect key={seg.key} x={x} y={seg.yTop + 2} width={barW} height={seg.drawH} fill={seg.color} />
                   ),
                 )}
-                <text
-                  x={pad.left + band * i + band / 2}
-                  y={height - 8}
-                  textAnchor="middle"
-                  className={`chart-axis-text${g.highlight ? ' is-strong' : ''}`}
-                >
-                  {g.label}
-                </text>
+                {showAxisLabel(i, n, band) && (
+                  <text
+                    x={pad.left + band * i + band / 2}
+                    y={height - 8}
+                    textAnchor="middle"
+                    className={`chart-axis-text${g.highlight ? ' is-strong' : ''}`}
+                  >
+                    {g.label}
+                  </text>
+                )}
                 <rect
                   x={pad.left + band * i}
                   y={pad.top}

@@ -12,14 +12,33 @@
     <meta name="description" content="Toda paróquia tem o Parish de graça: horários de missa e de confissão no mapa, cadastro de membros e localização das igrejas. O plano completo traz catequese, escalas, dízimo e sacramentos." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Parish" />
-    <meta property="og:title" content="Parish · Grátis para toda paróquia" />
-    <meta property="og:description" content="Horários de missa e de confissão no mapa, cadastro de membros e localização das igrejas, de graça para a paróquia. Catequese, escalas, dízimo e sacramentos no plano completo." />
+    <!-- Prévia de link (WhatsApp, Facebook): os robôs não rodam o JavaScript, então este texto vale para TODAS
+         as páginas (doação, convite, reivindicação). Fica neutro. A imagem precisa de endereço absoluto: trocar
+         junto com o domínio quando ele mudar. -->
+    <meta property="og:title" content="Parish · Sua paróquia, mais perto de você" />
+    <meta property="og:description" content="Horários de missa e de confissão, avisos e a vida da comunidade da sua paróquia." />
     <meta property="og:locale" content="pt_BR" />
-    <meta property="og:image" content="/favicon-180.png" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content="https://parish-web-three.vercel.app/og-parish.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Parish — sua paróquia, mais perto de você" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <!-- Aviso de carregamento do #root. Só CSS (o CSP não deixa script inline): se em 20 s o React não
+         iniciou, "Carregando…" dá lugar à mensagem de falha com o link para recarregar. -->
+    <style>
+      .index-boot { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 0 1rem; text-align: center; font-family: system-ui, sans-serif; color: #5b6878; }
+      .index-boot > p { grid-area: 1 / 1; margin: 0; }
+      .index-boot-wait { animation: index-boot-hide 0s 20s forwards; }
+      .index-boot-fail { visibility: hidden; animation: index-boot-show 0s 20s forwards; }
+      .index-boot-fail a { color: #075aa9; font-weight: 600; }
+      @keyframes index-boot-hide { to { visibility: hidden; } }
+      @keyframes index-boot-show { to { visibility: visible; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Aparece só enquanto o JavaScript baixa (internet lenta); o React troca pelo conteúdo ao iniciar -->
+    <div id="root"><div class="index-boot" role="status"><p class="index-boot-wait">Carregando…</p><p class="index-boot-fail">Não foi possível carregar. Verifique a internet e <a href="">recarregue a página</a>.</p></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

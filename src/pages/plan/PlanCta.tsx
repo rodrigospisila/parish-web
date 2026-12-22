@@ -1,9 +1,10 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ModalCloseButton, useDialog } from '../../components/ui';
 import { useAuth } from '../../contexts/AuthContext';
 import { canOfferTrial, usePlanTrial } from '../../hooks/usePlanTrial';
 import { usePlanEntitlements } from '../../hooks/usePlanEntitlements';
-import { MY_PLAN_PATH } from '../../services/planErrors';
+import { MY_PLAN_PATH, MY_PLAN_PRICES_ANCHOR } from '../../services/planErrors';
 import { COORDINATION_ROLES } from '../../components/accessRules';
 import { TRIAL_DAYS } from './featureCatalog';
 import '../modules/ModulePages.css';
@@ -18,22 +19,14 @@ export const TrialConfirmDialog: React.FC<{
   onConfirm: () => void;
   onClose: () => void;
 }> = ({ busy, onConfirm, onClose }) => {
-  const titleId = useId();
-  const confirmRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    confirmRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
+  // Enquanto o pedido está saindo, Esc e o fundo não fecham
+  const dialog = useDialog({ open: true, onClose: () => !busy && onClose(), closeOnOverlay: !busy });
 
   return (
-    <div className="module-modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="module-modal planv-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <h2 id={titleId}>Começar o teste de {TRIAL_DAYS} dias?</h2>
+    <div className="module-modal-overlay" {...dialog.overlayProps}>
+      <div className="module-modal planv-dialog" {...dialog.dialogProps}>
+        <ModalCloseButton onClick={() => !busy && onClose()} />
+        <h2 {...dialog.titleProps}>Começar o teste de {TRIAL_DAYS} dias?</h2>
         <p>
           Todas as comunidades ativas da paróquia ficam com o <strong>plano completo liberado por {TRIAL_DAYS} dias</strong>, a
           partir de agora. Não pedimos cartão e nada é cobrado.
@@ -46,7 +39,7 @@ export const TrialConfirmDialog: React.FC<{
           <button type="button" className="btn-cancel" onClick={onClose} disabled={busy}>
             Agora não
           </button>
-          <button ref={confirmRef} type="button" className="btn-submit" onClick={onConfirm} disabled={busy} aria-busy={busy}>
+          <button data-autofocus type="button" className="btn-submit" onClick={onConfirm} disabled={busy} aria-busy={busy}>
             {busy ? 'Iniciando…' : 'Começar o teste'}
           </button>
         </div>
@@ -98,7 +91,7 @@ const PlanCta: React.FC<{ align?: 'start' | 'center' }> = ({ align = 'start' }) 
             Testar grátis por {TRIAL_DAYS} dias
           </button>
         )}
-        <Link to={MY_PLAN_PATH} className={`planv-btn ${offerTrial ? 'planv-btn--ghost' : 'planv-btn--primary'}`}>
+        <Link to={`${MY_PLAN_PATH}#${MY_PLAN_PRICES_ANCHOR}`} className={`planv-btn ${offerTrial ? 'planv-btn--ghost' : 'planv-btn--primary'}`}>
           Ver planos
         </Link>
       </div>

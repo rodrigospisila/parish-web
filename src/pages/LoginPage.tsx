@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth, AuthError } from '../contexts/AuthContext';
 import { notify } from '../services/notification.service';
+import { displayEmail } from '../utils/displayEmail';
 import './LoginPage.css';
 
 type Step = 'credentials' | 'twoFactor';
@@ -14,9 +15,30 @@ function isValidCode(value: string): boolean {
   return TOTP_PATTERN.test(value) || RECOVERY_PATTERN.test(value);
 }
 
+/**
+ * Volta para onde a pessoa estava: a tela do painel em que a sessão terminou
+ * (ou o link de e-mail, ex.: /admin/meu-plano) e a página pública que pediu
+ * "entre e abra de novo" (convite, reivindicação). Só esses caminhos internos:
+ * nunca outro site.
+ */
+function safeNextPath(next: string | null): string {
+  if (!next || next.includes('//') || next.includes('\\')) return '/admin';
+  const allowed =
+    next === '/admin' ||
+    next.startsWith('/admin/') ||
+    next.startsWith('/admin?') ||
+    next.startsWith('/convite/') ||
+    next.startsWith('/reivindicar/');
+  return allowed ? next : '/admin';
+}
+
 const LoginPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
+  // A API recusou a sessão (vencida ou encerrada): explica por que voltou ao login
+  const sessionEnded = searchParams.get('motivo') === 'sessao';
   const [step, setStep] = useState<Step>('credentials');
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [challengeToken, setChallengeToken] = useState('');
   const [challengeName, setChallengeName] = useState('');
@@ -32,26 +54,33 @@ const LoginPage: React.FC = () => {
     if (newDevice) {
       notify.info('Primeiro acesso neste dispositivo');
     }
-    navigate('/admin');
+    navigate(nextPath);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const value = identifier.trim();
+    // Sem "@" é celular: precisa ter algum número (o servidor confere o resto)
+    if (!value.includes('@') && !/\d/.test(value)) {
+      setError('Informe o e-mail ou o celular com DDD.');
+      return;
+    }
     setError('');
     setLoading(true);
 
     try {
-      const result = await login(email, password);
+      const result = await login(value, password);
       if (result.requiresTwoFactor) {
         setChallengeToken(result.challengeToken);
-        setChallengeName(result.user.name || result.user.email);
+        // Conta só com celular tem e-mail técnico, que nunca aparece na tela
+        setChallengeName(result.user.name || displayEmail(result.user.email) || 'você');
         setCode('');
         setStep('twoFactor');
         return;
       }
       finishLogin(result.newDevice);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao fazer login');
+      setError(err instanceof Error ? err.message : 'Não foi possível entrar. Tente de novo.');
     } finally {
       setLoading(false);
     }
@@ -109,9 +138,15 @@ const LoginPage: React.FC = () => {
       <div className="login-card">
         <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" className="login-logo" />
         <p className="login-tagline">Comunidade, fé e serviço.</p>
-        <p className="login-subtitle">
+        <h1 className="login-subtitle">
           {step === 'credentials' ? 'Faça login para continuar' : 'Verificação em duas etapas'}
-        </p>
+        </h1>
+
+        {sessionEnded && step === 'credentials' && !error && (
+          <div className="login-info-message" role="status">
+            Sua sessão terminou. Entre de novo para continuar.
+          </div>
+        )}
 
         {error && (
           <div className="error-message" role="alert">
@@ -123,15 +158,18 @@ const LoginPage: React.FC = () => {
           <>
             <form onSubmit={handleSubmit} className="login-form">
               <div className="form-group">
-                <label htmlFor="login-email">Email</label>
+                <label htmlFor="login-email">E-mail ou celular</label>
                 <input
                   id="login-email"
-                  type="email"
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  type="text"
+                  inputMode="email"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
                   required
-                  placeholder="seu@email.com"
+                  placeholder="seu@email.com ou (42) 99999-0000"
                 />
               </div>
 
@@ -191,6 +229,12 @@ const LoginPage: React.FC = () => {
                 {loading ? 'Verificando...' : 'Entrar'}
               </button>
             </form>
+
+            <p className="login-2fa-lost">
+              Perdeu o celular e os códigos de recuperação? Peça à administração da sua paróquia para
+              redefinir a verificação em duas etapas em Usuários. Se você é o administrador, fale com o{' '}
+              <Link to="/suporte">suporte do Parish</Link>.
+            </p>
 
             <p style={{ textAlign: 'center', marginTop: 16 }}>
               <button

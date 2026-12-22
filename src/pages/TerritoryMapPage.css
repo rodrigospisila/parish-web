@@ -29,7 +29,7 @@
 .territory-map .tm-kpi.tm-ok strong { color: #2e9d62; }
 .territory-map .tm-kpi.tm-local strong { color: #2f7fc1; }
 .territory-map .tm-kpi.tm-dup strong { color: #c78216; }
-.territory-map .tm-kpi.tm-sem strong { color: #8b97a4; }
+.territory-map .tm-kpi.tm-sem strong { color: var(--parish-text-muted); }
 
 /* Barra de cobertura: verde = na porta, verde-claro = na rua, azul = centro do povoado/bairro, âmbar = centro da cidade */
 .territory-map .tm-barra {
@@ -145,8 +145,8 @@
   padding: 4px 6px 8px;
   border-bottom: 1px solid #eef1f5;
 }
-.territory-map .tm-aviso { color: #8b97a4; }
-.territory-map .tm-vazio { font-size: 13px; color: #8b97a4; padding: 10px 6px; }
+.territory-map .tm-aviso { color: var(--parish-text-muted); }
+.territory-map .tm-vazio { font-size: 13px; color: var(--parish-text-muted); padding: 10px 6px; }
 .territory-map .tm-lista ul { list-style: none; margin: 0; padding: 0; }
 .territory-map .tm-item {
   width: 100%;
@@ -198,7 +198,9 @@
   right: 12px;
   top: 12px;
   z-index: 1000;
-  width: 300px;
+  width: 320px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   background: #fff;
   border: 1px solid #d8dee6;
   border-radius: 12px;
@@ -215,7 +217,7 @@
   border: none;
   font-size: 20px;
   line-height: 1;
-  color: #8b97a4;
+  color: var(--parish-text-muted);
   cursor: pointer;
 }
 .territory-map .tm-dica { font-size: 12px; color: #52606d; margin: 9px 0 6px; }
@@ -293,7 +295,7 @@
 .territory-map .tm-uf-item strong { font-size: 14px; color: #17324d; }
 .territory-map .tm-uf-item span { font-size: 11.5px; color: #6b7785; }
 .territory-map .tm-uf-pct { color: #2e9d62 !important; font-weight: 700; }
-.territory-map .tm-uf-zero { color: #8b97a4 !important; }
+.territory-map .tm-uf-zero { color: var(--parish-text-muted) !important; }
 .territory-map .tm-uf-local { color: #2f7fc1 !important; font-size: 11.5px; }
 
 /* Editor: de onde veio o pino atual */
@@ -305,7 +307,22 @@
 @media (max-width: 900px) {
   .territory-map .tm-corpo { grid-template-columns: 1fr; }
   .territory-map .tm-lista { max-height: 260px; }
-  .territory-map .tm-editor { position: static; width: auto; margin-top: 10px; box-shadow: none; }
+  /* O editor vem DEPOIS do mapa: a área não pode recortá-lo, e o mapa ganha altura fixa */
+  .territory-map .tm-mapa {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    min-height: 0;
+    border: none;
+    border-radius: 0;
+  }
+  .territory-map .tm-mapa .leaflet-container {
+    flex: 0 0 auto;
+    height: min(420px, 65vh) !important;
+    border: 1px solid #e3e8ef;
+    border-radius: 12px;
+  }
+  .territory-map .tm-editor { position: static; width: auto; max-height: none; margin-top: 10px; box-shadow: none; }
 }
 
 /* ── Pino "na rua": veio do CEP ou do Nominatim — meio do logradouro, não a porta ── */
@@ -353,7 +370,6 @@
 .leaflet-tooltip.tm-letra::before { display: none; }
 
 /* Sugestões dentro do editor */
-.territory-map .tm-editor { max-height: calc(100% - 24px); overflow-y: auto; width: 320px; }
 .territory-map .tm-sugestoes {
   margin-top: 10px;
   padding: 9px;

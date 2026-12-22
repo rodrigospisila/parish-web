@@ -1,0 +1,63 @@
+/* Trocas de Escala no celular: cada pedido vira um cartão (a tabela de 5 colunas
+   ficava com 800 px e escondia "Situação" e os botões de aceitar/cancelar).
+   O prefixo duplo vence as regras de .module-page .data-table e o min-width
+   de .data-table que outras telas deixam valer para o painel todo. */
+
+/* Tablet (641–768 px): continua tabela, mais estreita, com "Ações" sempre à vista
+   na borda direita enquanto o resto rola (a pista de rolagem vem de ModulePages.css). */
+@media (max-width: 768px) {
+  .module-page.swaps-page .swaps-table {
+    min-width: 560px;
+  }
+
+  .module-page.swaps-page .swaps-table th:last-child,
+  .module-page.swaps-page .swaps-table .actions-cell {
+    position: sticky;
+    right: 0;
+  }
+
+  /* O cabeçalho já tem fundo opaco (ModulePages.css); a célula precisa do seu */
+  .module-page.swaps-page .swaps-table .actions-cell {
+    background: #fff;
+  }
+}
+
+@media (max-width: 640px) {
+  .module-page.swaps-page .data-table {
+    min-width: 0;
+  }
+
+  .module-page.swaps-page .data-table thead {
+    display: none;
+  }
+
+  .module-page.swaps-page .data-table tr {
+    display: block;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid #eef1f4;
+  }
+
+  .module-page.swaps-page .data-table td {
+    display: block;
+    padding: 0.2rem 0;
+    border: 0;
+  }
+
+  .module-page.swaps-page .data-table td[data-label]::before {
+    content: attr(data-label) ': ';
+    font-weight: 600;
+    color: var(--parish-text-muted);
+  }
+
+  .module-page.swaps-page .data-table .actions-cell {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+  }
+
+  .module-page.swaps-page .data-table .actions-cell:empty {
+    display: none;
+  }
+}

@@ -9,8 +9,11 @@
   background-color: rgba(17, 24, 39, 0.58);
 }
 
+/* max-width próprio: sem ele vale o ".modal-content { max-width: 500px }" de
+   outra tela e a coluna estreita faz a Comunidade invadir o Status */
 .modal-content.create-event-modal {
   width: min(1040px, 96vw);
+  max-width: 600px;
   max-height: 94vh;
   padding: 0;
   overflow: hidden;
@@ -23,10 +26,10 @@
 
 .create-event-modal .modal-close {
   position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 36px;
-  height: 36px;
+  top: 10px;
+  right: 10px;
+  width: var(--parish-touch-target);
+  height: var(--parish-touch-target);
   border: 0;
   border-radius: 50%;
   background: transparent;
@@ -174,7 +177,7 @@
   font-weight: 700;
 }
 
-.section-description {
+.create-event-modal .section-description {
   margin: -8px 0 16px;
   color: #6b7280;
   font-size: 0.9rem;
@@ -230,6 +233,23 @@
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
 }
 
+.create-event-modal .event-status-hint {
+  display: block;
+  margin-top: 6px;
+  color: var(--parish-text-muted);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+/* Busca de comunidade: cabe na coluna e tem a altura do select vizinho */
+.create-event-modal .search-select {
+  min-width: 0;
+}
+
+.create-event-modal .search-select-toggle {
+  min-height: 50px;
+}
+
 .form-group select:disabled {
   color: #64748b;
   background: #f8fafc;
@@ -275,7 +295,8 @@
   margin-bottom: 16px;
 }
 
-.empty-state {
+/* Presos no modal: soltos, pintavam os estados vazios das outras telas */
+.create-event-modal .empty-state {
   padding: 30px 16px;
   border: 1px dashed #cbd5e1;
   border-radius: 8px;
@@ -284,7 +305,7 @@
   text-align: center;
 }
 
-.empty-state p {
+.create-event-modal .empty-state p {
   margin: 0;
 }
 
@@ -418,6 +439,12 @@
   background: #ffffff;
 }
 
+/* "Cancelar" do tamanho do texto: o "flex: 1" do base.css o fazia crescer
+   mais que "Próximo/Criar" */
+.create-event-modal .modal-actions .btn-cancel {
+  flex: 0 0 auto;
+}
+
 .btn-cancel,
 .btn-secondary,
 .btn-primary,
@@ -436,15 +463,16 @@
 
 .btn-cancel,
 .btn-secondary {
-  background: #64748b;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
 }
 
 .btn-primary {
-  background: #2563eb;
+  background: var(--parish-btn-primary-bg);
 }
 
 .btn-submit {
-  background: #16a34a;
+  background: var(--parish-btn-primary-bg);
 }
 
 .btn-cancel:hover,
@@ -456,7 +484,6 @@
 }
 
 .btn-submit:disabled {
-  background: #94a3b8;
   cursor: not-allowed;
 }
 
@@ -479,12 +506,27 @@
     padding-right: 16px;
   }
 
-  .step-indicator {
-    grid-template-columns: 1fr;
+  /* Os 3 passos continuam lado a lado (número em cima do nome) */
+  .create-event-modal .step-indicator {
+    gap: 4px;
   }
 
-  .step {
-    padding: 8px 10px;
+  .create-event-modal .step {
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 4px;
+    text-align: center;
+  }
+
+  .create-event-modal .step-number {
+    width: 24px;
+    height: 24px;
+    font-size: 0.8rem;
+  }
+
+  .create-event-modal .step-label {
+    max-width: 100%;
+    font-size: 0.85rem;
   }
 
   .form-row,
@@ -492,15 +534,22 @@
     grid-template-columns: 1fr;
   }
 
-  .create-event-modal .modal-actions {
+  /* Rodapé em linha, com quebra: vence o ".events-page .modal-actions" em coluna */
+  .modal-content.create-event-modal .modal-actions {
+    flex-direction: row;
     flex-wrap: wrap;
   }
 
+  .modal-content.create-event-modal .modal-actions > button {
+    width: auto;
+  }
+
+  /* auto (e não 130px): em contêiner em coluna a base vira altura */
   .btn-cancel,
   .btn-secondary,
   .btn-primary,
   .btn-submit {
-    flex: 1 1 130px;
+    flex: 1 1 auto;
   }
 
   .summary-item {

@@ -3,8 +3,18 @@ import TitleIcon from '../../components/TitleIcon';
 import { DateInput } from '../../components/DateInput';
 import SacramentCertificateDialog from '../../components/SacramentCertificateDialog';
 import api, { getErrorMessage } from '../../services/api';
-import { formatCivilDate } from '../../utils/dateFormat';
+import { formatCivilDate, civilDateInputValue } from '../../utils/dateFormat';
 import { notify } from '../../services/notification.service';
+import MemberPickerSelect from '../../components/team/MemberPickerSelect';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  ErrorState,
+  CommunitySearchSelect,
+} from '../../components/ui';
 import './ModulePages.css';
 
 interface ChecklistItem {
@@ -31,16 +41,6 @@ interface SacramentProcess {
 /** Certidão só com livro + folha + termo e assento gravado; senão sai a declaração para conferência */
 const hasNumbering = (process: SacramentProcess) =>
   !!(process.sacramentId && process.book?.trim() && process.page?.trim() && process.term?.trim());
-
-interface Community {
-  id: string;
-  name: string;
-}
-
-interface Member {
-  id: string;
-  fullName: string;
-}
 
 const SACRAMENT_LABELS: Record<string, string> = {
   BAPTISM: 'Batismo',
@@ -78,11 +78,12 @@ const INFORMED_RESOLUTION_LABELS: Record<InformedResolution, string> = {
 };
 const DECISION_REASON_MIN = 10;
 
+const EMPTY_CELEBRATE_FORM = { date: '', minister: '', book: '', page: '', term: '', place: '' };
+
 const SacramentProcessesPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [processes, setProcesses] = useState<SacramentProcess[]>([]);
-  const [communities, setCommunities] = useState<Community[]>([]);
-  const [members, setMembers] = useState<Member[]>([]);
+  const [loadError, setLoadError] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createForm, setCreateForm] = useState({ type: 'BAPTISM', memberId: '', communityId: '', scheduledDate: '', celebrant: '' });
@@ -92,7 +93,14 @@ const SacramentProcessesPage: React.FC = () => {
   const [newItem, setNewItem] = useState('');
 
   const [celebrateProcess, setCelebrateProcess] = useState<SacramentProcess | null>(null);
-  const [celebrateForm, setCelebrateForm] = useState({ date: '', minister: '', book: '', page: '', term: '', place: '' });
+  const [celebrateForm, setCelebrateForm] = useState(EMPTY_CELEBRATE_FORM);
+  // Como o formulário abriu (data de hoje e celebrante já preenchidos): só a mudança pede confirmação ao fechar
+  const [celebrateInitial, setCelebrateInitial] = useState(JSON.stringify(EMPTY_CELEBRATE_FORM));
+
+  // Corrigir data prevista e celebrante; `advanceTo` muda a etapa depois de salvar
+  const [editProcess, setEditProcess] = useState<SacramentProcess | null>(null);
+  const [editForm, setEditForm] = useState({ scheduledDate: '', celebrant: '' });
+  const [editAdvanceTo, setEditAdvanceTo] = useState<string | null>(null);
   /**
    * 409 SACRAMENT_INFORMED_DECISION_REQUIRED: o membro já tem o sacramento
    * irrepetível só INFORMADO. O servidor manda a mensagem e as opções; a
@@ -118,18 +126,44 @@ const SacramentProcessesPage: React.FC = () => {
   // Certidão (2ª via) com finalidade opcional
   const [certificateProcess, setCertificateProcess] = useState<SacramentProcess | null>(null);
 
+  const createLock = useSubmitLock();
+  const checklistLock = useSubmitLock();
+  const editLock = useSubmitLock();
+  const createDialog = useDialog({
+    open: showCreateModal,
+    onClose: () => setShowCreateModal(false),
+    isDirty: !!(createForm.memberId || createForm.communityId || createForm.scheduledDate || createForm.celebrant.trim()),
+  });
+  const checklistDialog = useDialog({
+    open: !!checklistProcess,
+    onClose: () => setChecklistProcess(null),
+    isDirty:
+      !!checklistProcess &&
+      JSON.stringify(checklist) !==
+        JSON.stringify(Array.isArray(checklistProcess.documentsChecklist) ? checklistProcess.documentsChecklist : []),
+  });
+  const celebrateDialog = useDialog({
+    open: !!celebrateProcess,
+    onClose: closeCelebrate,
+    isDirty: JSON.stringify(celebrateForm) !== celebrateInitial || !!decisionReason.trim(),
+  });
+  const editDialog = useDialog({
+    open: !!editProcess,
+    onClose: () => setEditProcess(null),
+    isDirty:
+      !!editProcess &&
+      (editForm.scheduledDate !== civilDateInputValue(editProcess.scheduledDate) ||
+        editForm.celebrant !== (editProcess.celebrant ?? '')),
+  });
+
   const fetchData = useCallback(async () => {
     try {
-      const [processesRes, communitiesRes, membersRes] = await Promise.all([
-        api.get('/sacrament-processes'),
-        api.get('/communities'),
-        api.get('/members'),
-      ]);
+      const processesRes = await api.get('/sacrament-processes');
       setProcesses(processesRes.data);
-      setCommunities(communitiesRes.data);
-      setMembers(membersRes.data);
+      setLoadError('');
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar processos'));
+      // Sem a lista, o quadro mostra o erro com "Tentar de novo" em vez de colunas vazias
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar os processos.'));
     } finally {
       setLoading(false);
     }
@@ -141,22 +175,32 @@ const SacramentProcessesPage: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await api.post('/sacrament-processes', {
-        type: createForm.type,
-        memberId: createForm.memberId,
-        communityId: createForm.communityId,
-        // Data civil AAAA-MM-DD: o backend ancora no fuso de Brasília
-        scheduledDate: createForm.scheduledDate || undefined,
-        celebrant: createForm.celebrant || undefined,
-      });
-      notify.success('Processo aberto!');
-      setShowCreateModal(false);
-      setCreateForm({ type: 'BAPTISM', memberId: '', communityId: '', scheduledDate: '', celebrant: '' });
-      fetchData();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao abrir processo'));
+    if (!createForm.memberId) {
+      notify.warning('Escolha o membro que vai receber o sacramento.');
+      return;
     }
+    if (!createForm.communityId) {
+      notify.warning('Escolha a comunidade do processo.');
+      return;
+    }
+    await createLock.run(async () => {
+      try {
+        await api.post('/sacrament-processes', {
+          type: createForm.type,
+          memberId: createForm.memberId,
+          communityId: createForm.communityId,
+          // Data civil AAAA-MM-DD: o backend ancora no fuso de Brasília
+          scheduledDate: createForm.scheduledDate || undefined,
+          celebrant: createForm.celebrant || undefined,
+        });
+        notify.success('Processo aberto!');
+        setShowCreateModal(false);
+        setCreateForm({ type: 'BAPTISM', memberId: '', communityId: '', scheduledDate: '', celebrant: '' });
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível abrir o processo.'));
+      }
+    });
   };
 
   const handleStatus = async (process: SacramentProcess, status: string) => {
@@ -165,8 +209,76 @@ const SacramentProcessesPage: React.FC = () => {
       notify.success('Etapa atualizada!');
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao atualizar etapa'));
+      notify.error(getErrorMessage(error, 'Não foi possível mudar a etapa.'));
     }
+  };
+
+  const openEdit = (process: SacramentProcess, advanceTo: string | null = null) => {
+    setEditProcess(process);
+    setEditForm({ scheduledDate: civilDateInputValue(process.scheduledDate), celebrant: process.celebrant ?? '' });
+    setEditAdvanceTo(advanceTo);
+  };
+
+  /** Agendar pede a data: sem ela, "Avançar" abre a edição antes de mudar a etapa */
+  const handleAdvance = (process: SacramentProcess) => {
+    const next = NEXT_STATUS[process.status];
+    if (!next) return;
+    if (next === 'SCHEDULED' && !process.scheduledDate) {
+      openEdit(process, next);
+      return;
+    }
+    void handleStatus(process, next);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editProcess) return;
+    if (editAdvanceTo === 'SCHEDULED' && !editForm.scheduledDate) {
+      notify.warning('Informe a data prevista para agendar.');
+      return;
+    }
+    await editLock.run(async () => {
+      try {
+        await api.patch(`/sacrament-processes/${editProcess.id}`, {
+          // Data civil AAAA-MM-DD; vazio limpa o campo
+          scheduledDate: editForm.scheduledDate || null,
+          celebrant: editForm.celebrant.trim() || null,
+        });
+        if (editAdvanceTo) {
+          await api.patch(`/sacrament-processes/${editProcess.id}/status`, { status: editAdvanceTo });
+        }
+        notify.success(editAdvanceTo ? 'Processo agendado.' : 'Processo atualizado.');
+        setEditProcess(null);
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar o processo.'));
+        fetchData();
+      }
+    });
+  };
+
+  const openCelebrate = (process: SacramentProcess) => {
+    // Hoje (Brasília) e o celebrante previsto já preenchidos: quem registra só confere
+    const initial = {
+      ...EMPTY_CELEBRATE_FORM,
+      date: civilDateInputValue(new Date()),
+      minister: process.celebrant ?? '',
+    };
+    setCelebrateForm(initial);
+    setCelebrateInitial(JSON.stringify(initial));
+    setCelebrateProcess(process);
+  };
+
+  const handleCancelProcess = async (process: SacramentProcess) => {
+    const ok = await confirmAction({
+      title: 'Cancelar processo',
+      text: `Cancelar a preparação de ${process.member.fullName} (${SACRAMENT_LABELS[process.type] ?? process.type})?`,
+      confirmLabel: 'Sim, cancelar',
+      cancelLabel: 'Voltar',
+      danger: true,
+    });
+    if (!ok) return;
+    await handleStatus(process, 'CANCELLED');
   };
 
   const openChecklist = (process: SacramentProcess) => {
@@ -183,7 +295,7 @@ const SacramentProcessesPage: React.FC = () => {
       setChecklistProcess(null);
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao salvar checklist'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar o checklist.'));
     }
   };
 
@@ -191,6 +303,10 @@ const SacramentProcessesPage: React.FC = () => {
     e.preventDefault();
     if (!celebrateProcess || celebrating) return;
     setDecisionError('');
+    if (!celebrateForm.date || !celebrateForm.minister.trim()) {
+      notify.warning('Informe a data da celebração e o ministro.');
+      return;
+    }
     // Decisão pedida pelo servidor: opção e motivo obrigatórios antes de reenviar
     if (informedDecision) {
       if (!decisionChoice) {
@@ -202,11 +318,24 @@ const SacramentProcessesPage: React.FC = () => {
         return;
       }
     }
+    // Sem livro, folha e termo o assento fica sem numeração: confirma antes de gravar
+    const missingNumbering = !celebrateForm.book.trim() || !celebrateForm.page.trim() || !celebrateForm.term.trim();
+    if (missingNumbering && !informedDecision) {
+      const ok = await confirmAction({
+        title: 'Registrar sem livro, folha e termo?',
+        text:
+          'Sem a numeração completa será emitida apenas a declaração. ' +
+          'Depois, complete a numeração no cadastro do membro, em Sacramentos.',
+        confirmLabel: 'Registrar assim mesmo',
+        cancelLabel: 'Voltar e preencher',
+      });
+      if (!ok) return;
+    }
     setCelebrating(true);
     try {
       await api.patch(`/sacrament-processes/${celebrateProcess.id}/celebrate`, {
-        date: celebrateForm.date || undefined,
-        minister: celebrateForm.minister || undefined,
+        date: celebrateForm.date,
+        minister: celebrateForm.minister.trim(),
         book: celebrateForm.book || undefined,
         page: celebrateForm.page || undefined,
         term: celebrateForm.term || undefined,
@@ -215,9 +344,14 @@ const SacramentProcessesPage: React.FC = () => {
           ? { informedResolution: decisionChoice, resolutionReason: decisionReason.trim() }
           : {}),
       });
-      notify.success('Sacramento celebrado e registrado no livro!');
+      notify.success(
+        missingNumbering
+          ? 'Celebração registrada. Complete livro, folha e termo no cadastro do membro, em Sacramentos.'
+          : 'Sacramento celebrado e registrado no livro!',
+      );
       closeCelebrate();
-      setCelebrateForm({ date: '', minister: '', book: '', page: '', term: '', place: '' });
+      setCelebrateForm(EMPTY_CELEBRATE_FORM);
+      setCelebrateInitial(JSON.stringify(EMPTY_CELEBRATE_FORM));
       fetchData();
     } catch (error: any) {
       const data = error?.response?.data;
@@ -233,8 +367,8 @@ const SacramentProcessesPage: React.FC = () => {
         );
         return;
       }
-      if (informedDecision) setDecisionError(getErrorMessage(error, 'Erro ao registrar celebração'));
-      else notify.error(getErrorMessage(error, 'Erro ao registrar celebração'));
+      if (informedDecision) setDecisionError(getErrorMessage(error, 'Não foi possível registrar a celebração.'));
+      else notify.error(getErrorMessage(error, 'Não foi possível registrar a celebração.'));
     } finally {
       setCelebrating(false);
     }
@@ -252,12 +386,24 @@ const SacramentProcessesPage: React.FC = () => {
   return (
     <div className="module-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="cruz" /> Preparação de Sacramentos</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="cruz" /> Preparação de sacramentos</h1>
         <div className="header-actions">
           <button className="btn-primary" onClick={() => setShowCreateModal(true)}>+ Novo Processo</button>
         </div>
       </div>
 
+      {loadError && (
+        <ErrorState
+          title="Não foi possível carregar os processos"
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchData();
+          }}
+        />
+      )}
+
+      {!loadError && (
       <div className="kanban">
         {COLUMNS.map((column) => {
           const cards = processes.filter((p) => p.status === column.status);
@@ -273,6 +419,9 @@ const SacramentProcessesPage: React.FC = () => {
                       📅 {formatCivilDate(process.scheduledDate)}
                     </p>
                   )}
+                  {process.celebrant && (
+                    <p style={{ margin: '0.3rem 0 0 0', color: '#666' }}>Celebrante: {process.celebrant}</p>
+                  )}
                   {checklistProgress(process) && (
                     <p style={{ margin: '0.3rem 0 0 0', color: '#666' }}>📋 {checklistProgress(process)}</p>
                   )}
@@ -280,15 +429,24 @@ const SacramentProcessesPage: React.FC = () => {
                     {process.status !== 'CELEBRATED' && process.status !== 'CANCELLED' && (
                       <>
                         <button className="btn-small" onClick={() => openChecklist(process)}>Docs</button>
+                        <button className="btn-small" onClick={() => openEdit(process)}>Editar</button>
                         {NEXT_STATUS[process.status] && (
-                          <button className="btn-small" onClick={() => handleStatus(process, NEXT_STATUS[process.status]!)}>
+                          <button className="btn-small" onClick={() => handleAdvance(process)}>
                             Avançar →
                           </button>
                         )}
                         {process.status === 'SCHEDULED' && (
-                          <button className="btn-small success" onClick={() => setCelebrateProcess(process)}>Celebrar</button>
+                          <button className="btn-small success" onClick={() => openCelebrate(process)}>Celebrar</button>
                         )}
-                        <button className="btn-small danger" onClick={() => handleStatus(process, 'CANCELLED')}>Cancelar</button>
+                        {/* Texto curto: "Cancelar processo" quebrava em duas linhas no cartão estreito */}
+                        <button
+                          className="btn-small danger-ghost"
+                          aria-label={`Cancelar o processo de ${process.member.fullName}`}
+                          title="Cancelar processo"
+                          onClick={() => void handleCancelProcess(process)}
+                        >
+                          Cancelar
+                        </button>
                       </>
                     )}
                     {process.status === 'CELEBRATED' && (
@@ -301,59 +459,71 @@ const SacramentProcessesPage: React.FC = () => {
                       </button>
                     )}
                     {process.status === 'CANCELLED' && (
-                      <button className="btn-small" onClick={() => handleStatus(process, 'REQUESTED')}>Reabrir</button>
+                      <>
+                        <button className="btn-small" onClick={() => openEdit(process)}>Editar</button>
+                        <button className="btn-small" onClick={() => handleStatus(process, 'REQUESTED')}>Reabrir</button>
+                      </>
                     )}
                   </div>
                 </div>
               ))}
-              {cards.length === 0 && <p style={{ color: '#999', fontSize: '0.85rem', textAlign: 'center' }}>vazio</p>}
+              {cards.length === 0 && <p className="kanban-empty">Nenhum processo</p>}
             </div>
           );
         })}
       </div>
+      )}
 
       {showCreateModal && (
-        <div className="module-modal-overlay" onClick={() => setShowCreateModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Novo Processo de Sacramento</h2>
+        <div className="module-modal-overlay" {...createDialog.overlayProps}>
+          <div className="module-modal" {...createDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowCreateModal(false)} />
+            <h2 {...createDialog.titleProps}>Novo Processo de Sacramento</h2>
             <form onSubmit={handleCreate}>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Sacramento *</label>
-                  <select value={createForm.type} onChange={(e) => setCreateForm({ ...createForm, type: e.target.value })}>
+                  <label htmlFor="processo-sacramento">Sacramento *</label>
+                  <select id="processo-sacramento" value={createForm.type} onChange={(e) => setCreateForm({ ...createForm, type: e.target.value })}>
                     {Object.entries(SACRAMENT_LABELS).map(([value, label]) => (
                       <option key={value} value={value}>{label}</option>
                     ))}
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>Comunidade *</label>
-                  <select required value={createForm.communityId} onChange={(e) => setCreateForm({ ...createForm, communityId: e.target.value })}>
-                    <option value="">Selecione</option>
-                    {communities.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
+                  <label htmlFor="processo-comunidade">Comunidade *</label>
+                  <CommunitySearchSelect
+                    id="processo-comunidade"
+                    value={createForm.communityId}
+                    onChange={(communityId) => setCreateForm({ ...createForm, communityId })}
+                    placeholder="Selecione a comunidade"
+                    searchPlaceholder="Buscar comunidade..."
+                  />
                 </div>
               </div>
               <div className="form-group">
-                <label>Membro *</label>
-                <select required value={createForm.memberId} onChange={(e) => setCreateForm({ ...createForm, memberId: e.target.value })}>
-                  <option value="">Selecione</option>
-                  {members.map((m) => <option key={m.id} value={m.id}>{m.fullName}</option>)}
-                </select>
+                <label htmlFor="processo-membro">Membro *</label>
+                <MemberPickerSelect
+                  id="processo-membro"
+                  serverSearch
+                  localOptions={[]}
+                  value={createForm.memberId}
+                  onChange={(memberId) => setCreateForm({ ...createForm, memberId })}
+                  placeholder="Escolha o membro"
+                />
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Data prevista</label>
-                  <DateInput value={createForm.scheduledDate} onChange={(value) => setCreateForm({ ...createForm, scheduledDate: value })} />
+                  <label htmlFor="processo-data">Data prevista</label>
+                  <DateInput id="processo-data" value={createForm.scheduledDate} onChange={(value) => setCreateForm({ ...createForm, scheduledDate: value })} />
                 </div>
                 <div className="form-group">
-                  <label>Celebrante</label>
-                  <input type="text" placeholder="Ex.: Pe. João" value={createForm.celebrant} onChange={(e) => setCreateForm({ ...createForm, celebrant: e.target.value })} />
+                  <label htmlFor="processo-celebrante">Celebrante</label>
+                  <input id="processo-celebrante" type="text" placeholder="Ex.: Pe. João" value={createForm.celebrant} onChange={(e) => setCreateForm({ ...createForm, celebrant: e.target.value })} />
                 </div>
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowCreateModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Abrir processo</button>
+                <SubmitButton className="btn-submit" busy={createLock.busy}>Abrir processo</SubmitButton>
               </div>
             </form>
           </div>
@@ -361,9 +531,10 @@ const SacramentProcessesPage: React.FC = () => {
       )}
 
       {checklistProcess && (
-        <div className="module-modal-overlay" onClick={() => setChecklistProcess(null)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Checklist de documentos — {checklistProcess.member.fullName}</h2>
+        <div className="module-modal-overlay" {...checklistDialog.overlayProps}>
+          <div className="module-modal" {...checklistDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setChecklistProcess(null)} />
+            <h2 {...checklistDialog.titleProps}>Checklist de documentos — {checklistProcess.member.fullName}</h2>
             <div className="checklist" style={{ marginBottom: '1rem' }}>
               {checklist.map((item, index) => (
                 <label key={index}>
@@ -394,6 +565,7 @@ const SacramentProcessesPage: React.FC = () => {
                 type="text"
                 style={{ flex: 1 }}
                 placeholder="Novo documento exigido"
+                aria-label="Novo documento exigido"
                 value={newItem}
                 onChange={(e) => setNewItem(e.target.value)}
               />
@@ -409,50 +581,68 @@ const SacramentProcessesPage: React.FC = () => {
                 Adicionar
               </button>
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button type="button" className="btn-cancel" onClick={() => setChecklistProcess(null)}>Cancelar</button>
-              <button type="button" className="btn-submit" onClick={handleSaveChecklist}>Salvar checklist</button>
+              <SubmitButton
+                type="button"
+                className="btn-submit"
+                busy={checklistLock.busy}
+                onClick={() => void checklistLock.run(handleSaveChecklist)}
+              >
+                Salvar checklist
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {celebrateProcess && (
-        <div className="module-modal-overlay" onClick={closeCelebrate}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Celebrar {SACRAMENT_LABELS[celebrateProcess.type] ?? celebrateProcess.type} — {celebrateProcess.member.fullName}</h2>
+        <div className="module-modal-overlay" {...celebrateDialog.overlayProps}>
+          <div className="module-modal" {...celebrateDialog.dialogProps}>
+            <ModalCloseButton onClick={closeCelebrate} />
+            <h2 {...celebrateDialog.titleProps}>Celebrar {SACRAMENT_LABELS[celebrateProcess.type] ?? celebrateProcess.type} — {celebrateProcess.member.fullName}</h2>
             <p style={{ color: '#666', marginTop: '-0.75rem', marginBottom: '1rem', fontSize: '0.9rem' }}>
               Gera o registro sacramental oficial com numeração de livro/folha/termo e habilita a certidão em PDF.
+            </p>
+            <p className="module-warning-note" role="note">
+              Este registro é definitivo. Sem livro, folha e termo será emitida apenas a declaração; complete a
+              numeração no cadastro do membro, em Sacramentos.
             </p>
             <form onSubmit={handleCelebrate}>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Data da celebração</label>
-                  <DateInput value={celebrateForm.date} onChange={(value) => setCelebrateForm({ ...celebrateForm, date: value })} />
+                  <label htmlFor="celebracao-data">Data da celebração *</label>
+                  <DateInput
+                    id="celebracao-data"
+                    required
+                    max={civilDateInputValue(new Date())}
+                    value={celebrateForm.date}
+                    onChange={(value) => setCelebrateForm({ ...celebrateForm, date: value })}
+                  />
                 </div>
                 <div className="form-group">
-                  <label>Ministro</label>
-                  <input type="text" placeholder="Ex.: Pe. João" value={celebrateForm.minister} onChange={(e) => setCelebrateForm({ ...celebrateForm, minister: e.target.value })} />
-                </div>
-              </div>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Livro</label>
-                  <input type="text" value={celebrateForm.book} onChange={(e) => setCelebrateForm({ ...celebrateForm, book: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label>Folha</label>
-                  <input type="text" value={celebrateForm.page} onChange={(e) => setCelebrateForm({ ...celebrateForm, page: e.target.value })} />
+                  <label htmlFor="celebracao-ministro">Ministro *</label>
+                  <input id="celebracao-ministro" type="text" required placeholder="Ex.: Pe. João" value={celebrateForm.minister} onChange={(e) => setCelebrateForm({ ...celebrateForm, minister: e.target.value })} />
                 </div>
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Termo</label>
-                  <input type="text" value={celebrateForm.term} onChange={(e) => setCelebrateForm({ ...celebrateForm, term: e.target.value })} />
+                  <label htmlFor="celebracao-livro">Livro</label>
+                  <input id="celebracao-livro" type="text" value={celebrateForm.book} onChange={(e) => setCelebrateForm({ ...celebrateForm, book: e.target.value })} />
                 </div>
                 <div className="form-group">
-                  <label>Local</label>
-                  <input type="text" value={celebrateForm.place} onChange={(e) => setCelebrateForm({ ...celebrateForm, place: e.target.value })} />
+                  <label htmlFor="celebracao-folha">Folha</label>
+                  <input id="celebracao-folha" type="text" value={celebrateForm.page} onChange={(e) => setCelebrateForm({ ...celebrateForm, page: e.target.value })} />
+                </div>
+              </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="celebracao-termo">Termo</label>
+                  <input id="celebracao-termo" type="text" value={celebrateForm.term} onChange={(e) => setCelebrateForm({ ...celebrateForm, term: e.target.value })} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="celebracao-local">Local</label>
+                  <input id="celebracao-local" type="text" value={celebrateForm.place} onChange={(e) => setCelebrateForm({ ...celebrateForm, place: e.target.value })} />
                 </div>
               </div>
               {informedDecision && (
@@ -463,8 +653,8 @@ const SacramentProcessesPage: React.FC = () => {
                   <p style={{ margin: '0 0 0.75rem', color: '#5c4400', fontSize: '0.9rem' }}>{informedDecision.message}</p>
                   {informedDecision.options.length > 0 ? (
                     <>
-                      <div className="form-group">
-                        <label>Como prosseguir *</label>
+                      <div className="form-group" role="radiogroup" aria-labelledby="informed-resolution-label">
+                        <label id="informed-resolution-label">Como prosseguir *</label>
                         {informedDecision.options.map((option) => (
                           <label key={option} style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 'normal' }}>
                             <input
@@ -504,7 +694,7 @@ const SacramentProcessesPage: React.FC = () => {
                   {decisionError && <div className="error-message">{decisionError}</div>}
                 </div>
               )}
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={closeCelebrate}>Cancelar</button>
                 <button
                   type="submit"
@@ -513,6 +703,51 @@ const SacramentProcessesPage: React.FC = () => {
                 >
                   {celebrating ? 'Registrando…' : informedDecision ? 'Confirmar e registrar' : 'Registrar celebração'}
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editProcess && (
+        <div className="module-modal-overlay" {...editDialog.overlayProps}>
+          <div className="module-modal" {...editDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setEditProcess(null)} />
+            <h2 {...editDialog.titleProps}>
+              {editAdvanceTo === 'SCHEDULED' ? 'Agendar' : 'Editar'} {SACRAMENT_LABELS[editProcess.type] ?? editProcess.type} — {editProcess.member.fullName}
+            </h2>
+            {editAdvanceTo === 'SCHEDULED' && (
+              <p style={{ color: '#666', marginTop: '-0.75rem', marginBottom: '1rem', fontSize: '0.9rem' }}>
+                Para passar para Agendado, informe a data prevista.
+              </p>
+            )}
+            <form onSubmit={handleSaveEdit}>
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="processo-editar-data">Data prevista{editAdvanceTo === 'SCHEDULED' ? ' *' : ''}</label>
+                  <DateInput
+                    id="processo-editar-data"
+                    required={editAdvanceTo === 'SCHEDULED'}
+                    value={editForm.scheduledDate}
+                    onChange={(value) => setEditForm({ ...editForm, scheduledDate: value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="processo-editar-celebrante">Celebrante</label>
+                  <input
+                    id="processo-editar-celebrante"
+                    type="text"
+                    placeholder="Ex.: Pe. João"
+                    value={editForm.celebrant}
+                    onChange={(e) => setEditForm({ ...editForm, celebrant: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => setEditProcess(null)}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={editLock.busy}>
+                  {editAdvanceTo === 'SCHEDULED' ? 'Salvar e agendar' : 'Salvar'}
+                </SubmitButton>
               </div>
             </form>
           </div>

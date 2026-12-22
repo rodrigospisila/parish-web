@@ -22,6 +22,7 @@ import OnboardingChecklistCard from '../components/team/OnboardingChecklistCard'
 import { usePlanEntitlements } from '../hooks/usePlanEntitlements';
 import { planFeaturePath } from '../services/planErrors';
 import FreeHome from './plan/FreeHome';
+import { useLatestRequest } from '../components/ui';
 import './modules/ModulePages.css';
 import './DashboardPage.css';
 
@@ -308,14 +309,19 @@ const CoordinatorDashboard: React.FC = () => {
   const [communityId, setCommunityId] = useState('');
   const [prayers, setPrayers] = useState<PendingPrayer[]>([]);
   const [prayerBusy, setPrayerBusy] = useState<string | null>(null);
+  // Recusa aberta: campo opcional de motivo, que o autor recebe no aviso
+  const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
   // Falha dos indicadores/orações não é mais silenciosa (ux-dashboards-26)
   // null = carregou; string (talvez vazia) = falhou, com o detalhe do servidor
   const [insightsError, setInsightsError] = useState<string | null>(null);
   const [prayersError, setPrayersError] = useState(false);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const lastLoadRef = useRef(0);
+  // Trocar rápido de comunidade: só a última carga escreve na tela
+  const latestLoad = useLatestRequest();
 
   const load = useCallback(async (targetCommunityId: string) => {
+    const isLatest = latestLoad();
     setLoading(true);
     const params = targetCommunityId ? { communityId: targetCommunityId } : undefined;
     try {
@@ -332,6 +338,7 @@ const CoordinatorDashboard: React.FC = () => {
               .catch(() => ({ data: [], failed: true }))
           : Promise.resolve({ data: [], failed: false }),
       ]);
+      if (!isLatest()) return;
       setOverview(overviewRes.data);
       setInsights(insightsRes.data);
       setInsightsError(insightsRes.error);
@@ -354,14 +361,15 @@ const CoordinatorDashboard: React.FC = () => {
             : pending.filter((p) => scope.includes(communityOf(p))),
       );
     } catch (error) {
+      if (!isLatest()) return;
       notify.error(getErrorMessage(error, 'Erro ao carregar o painel'));
       setOverview(null);
       setInsights(null);
       setInsightsError(null);
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
-  }, [canModeratePrayers]);
+  }, [canModeratePrayers, latestLoad]);
 
   // Seletor de comunidade: busca paginada no servidor (contrato 4) — o escopo
   // amplo (SYSTEM_ADMIN: o país inteiro) não baixa mais a lista toda
@@ -441,12 +449,18 @@ const CoordinatorDashboard: React.FC = () => {
   );
   const lockedCards = Object.keys(PLAN_FEATURE_LABEL).filter((feature) => planLocked.has(feature));
 
-  const moderatePrayer = async (id: string, approve: boolean) => {
+  const moderatePrayer = async (id: string, approve: boolean, reason = '') => {
     setPrayerBusy(id);
     try {
-      await api.patch(`/prayer-requests/${id}/${approve ? 'approve' : 'reject'}`, {});
+      // O motivo da recusa vai no aviso ao autor; sem motivo, o corpo continua vazio
+      const trimmedReason = reason.trim();
+      await api.patch(
+        `/prayer-requests/${id}/${approve ? 'approve' : 'reject'}`,
+        !approve && trimmedReason ? { reason: trimmedReason } : {},
+      );
       notify.success(approve ? 'Pedido publicado no mural' : 'Pedido recusado');
       setPrayers((current) => current.filter((p) => p.id !== id));
+      setRejecting((current) => (current?.id === id ? null : current));
       setOverview((current) =>
         current
           ? {
@@ -1126,15 +1140,43 @@ const CoordinatorDashboard: React.FC = () => {
                         {prayer.community?.name ? ` · ${prayer.community.name}` : ''} · {new Date(prayer.createdAt).toLocaleDateString('pt-BR')}
                       </span>
                       <p>{prayer.description}</p>
+                      {rejecting?.id === prayer.id && (
+                        <div className="dash-prayer__reject">
+                          <label htmlFor={`prayer-reason-${prayer.id}`}>Motivo da recusa (opcional — o autor verá)</label>
+                          <textarea
+                            id={`prayer-reason-${prayer.id}`}
+                            rows={2}
+                            maxLength={300}
+                            autoFocus
+                            value={rejecting.reason}
+                            onChange={(e) => setRejecting({ id: prayer.id, reason: e.target.value })}
+                          />
+                          <div className="dash-prayer__reject-actions">
+                            <button type="button" className="btn-small" disabled={prayerBusy === prayer.id} onClick={() => setRejecting(null)}>
+                              Voltar
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-small danger"
+                              disabled={prayerBusy === prayer.id}
+                              onClick={() => void moderatePrayer(prayer.id, false, rejecting.reason)}
+                            >
+                              {prayerBusy === prayer.id ? 'Recusando…' : 'Confirmar recusa'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="dash-prayer__actions">
-                      <button className="btn-small success" disabled={prayerBusy === prayer.id} onClick={() => void moderatePrayer(prayer.id, true)}>
-                        Publicar
-                      </button>
-                      <button className="btn-small danger" disabled={prayerBusy === prayer.id} onClick={() => void moderatePrayer(prayer.id, false)}>
-                        Recusar
-                      </button>
-                    </div>
+                    {rejecting?.id !== prayer.id && (
+                      <div className="dash-prayer__actions">
+                        <button type="button" className="btn-small success" disabled={prayerBusy === prayer.id} onClick={() => void moderatePrayer(prayer.id, true)}>
+                          Publicar
+                        </button>
+                        <button type="button" className="btn-small danger" disabled={prayerBusy === prayer.id} onClick={() => setRejecting({ id: prayer.id, reason: '' })}>
+                          Recusar
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

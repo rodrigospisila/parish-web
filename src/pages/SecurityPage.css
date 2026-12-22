@@ -13,9 +13,16 @@
   min-width: 0;
 }
 
-.security-card .table-container {
+/* Sombra na borda que ainda tem conteúdo quando a tabela rola para o lado */
+.security-page .security-card .table-container {
   max-width: 100%;
   overflow-x: auto;
+  background: var(--parish-scroll-hint-bg);
+}
+
+/* A largura mínima de 900px que outras folhas dão a .data-table não vale aqui */
+.security-page .security-devices-table {
+  min-width: 0;
 }
 
 /* Rótulo do navegador (user agent) é longo: quebra em vez de esticar a coluna */
@@ -160,6 +167,27 @@
   padding-bottom: 0.65rem;
 }
 
+.security-form .security-form-intro {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* Ação destrutiva do mesmo tamanho do botão principal ao lado */
+.security-page .btn-primary.security-btn-danger {
+  background: var(--parish-btn-danger-bg);
+}
+
+.security-page .btn-primary.security-btn-danger:hover {
+  background: var(--parish-btn-danger-hover);
+}
+
+/* Desabilitado legível (sem opacidade) */
+.module-page.security-page .btn-small:disabled {
+  background: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  opacity: 1;
+}
+
 .security-code-input {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: 0.2em;
@@ -172,8 +200,8 @@
   margin-left: 0.5rem;
 }
 
-.security-row-revoked td {
-  color: #999;
+.security-page .data-table .security-row-revoked td {
+  color: var(--parish-text-muted);
 }
 
 /* Atividade */
@@ -211,16 +239,11 @@
   color: #2c3e50;
 }
 
-.security-activity code {
-  background: #f4f6f8;
-  padding: 0.1rem 0.4rem;
-  border-radius: 6px;
-  font-size: 0.78rem;
+.security-activity-details {
+  flex-basis: 100%;
   color: #48607a;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 
 /* Modal de códigos de recuperação */
@@ -263,5 +286,62 @@
 
   .security-codes {
     grid-template-columns: 1fr;
+  }
+
+  /* Dispositivos em cartões: IP, datas e "Esquecer" ficam à vista sem rolar */
+  .security-page .security-card .table-container {
+    background: #fff;
+  }
+
+  .security-page .security-devices-table thead {
+    display: none;
+  }
+
+  .security-page .security-devices-table,
+  .security-page .security-devices-table tbody,
+  .security-page .security-devices-table tr {
+    display: block;
+    width: 100%;
+  }
+
+  .security-page .security-devices-table tr {
+    padding: 0.75rem 0;
+    border-bottom: 1px solid #eef2f7;
+  }
+
+  .security-page .security-card .security-devices-table td {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.25rem 0;
+    border: 0;
+    text-align: right;
+  }
+
+  .security-page .security-card .security-devices-table td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--parish-text-muted);
+    text-align: left;
+    flex-shrink: 0;
+  }
+
+  .security-page .security-card .security-devices-table td:first-child {
+    display: block;
+    text-align: left;
+  }
+
+  .security-page .security-card .security-devices-table td:first-child::before,
+  .security-page .security-card .security-devices-table td.actions-cell::before {
+    content: none;
+  }
+
+  .security-page .security-card .security-devices-table td.actions-cell {
+    justify-content: flex-start;
+    padding-top: 0.5rem;
+  }
+
+  .security-page .security-card .security-devices-table tr:hover td {
+    background: transparent;
   }
 }

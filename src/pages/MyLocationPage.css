@@ -309,15 +309,22 @@
   font-size: 1rem;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 768px) {
   .module-page.myloc-page {
-    padding: 1rem 0.75rem 1.5rem;
+    padding: var(--parish-page-padding-mobile) var(--parish-page-padding-mobile) 1.5rem;
+  }
+
+  /* Título à esquerda, como nas demais telas */
+  .module-page.myloc-page .page-header {
+    align-items: stretch;
   }
 
   .module-page.myloc-page .page-header h1 {
-    font-size: 1.5rem;
+    font-size: var(--parish-page-title-size-mobile);
   }
+}
 
+@media (max-width: 600px) {
   .myloc-editor {
     padding: 0.85rem;
   }

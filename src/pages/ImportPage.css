@@ -102,6 +102,12 @@
   max-width: 520px;
 }
 
+.import-page fieldset.import-field {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
 .import-field select,
 .import-mapping select {
   padding: 0.55rem 0.65rem;
@@ -147,11 +153,6 @@
 .import-page .import-actions .btn-small {
   padding: 0.6rem 1rem;
   font-size: 0.9rem;
-}
-
-.import-page .btn-primary:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 
 .import-alert {

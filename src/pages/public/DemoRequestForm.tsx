@@ -216,7 +216,10 @@ const DemoRequestForm: React.FC<Props> = ({ prefill, prefillKey }) => {
         <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         <span>
           Autorizo o Parish a entrar em contato comigo por e-mail, telefone ou WhatsApp sobre este pedido. Veja a{' '}
-          <Link to="/privacidade">Política de Privacidade</Link>.
+          <Link to="/privacidade" target="_blank" rel="noopener noreferrer">
+            Política de Privacidade
+          </Link>
+          .
         </span>
       </label>
 

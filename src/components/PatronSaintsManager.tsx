@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useId } from 'react';
 import api, { getErrorMessage } from '../services/api';
 import { notify, confirm } from '../services/notification.service';
 import SaintAvatar from './SaintAvatar';
+import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton, useLatestRequest, LoadingState } from './ui';
 import '../pages/modules/ModulePages.css';
 
 /**
@@ -54,28 +55,56 @@ const LEVEL_PARAM: Record<PatronLevel, string> = {
   community: 'communityId',
 };
 
+/** Teto de ids por consulta em GET /saints/patronages?level=&ids= (API) */
+const PATRONAGE_IDS_PER_REQUEST = 200;
+
+type PatronageRow = PatronSaint & { dioceseId?: string | null; parishId?: string | null; communityId?: string | null };
+
 /**
- * Carrega TODOS os padroados de um nível numa única requisição e agrupa por
- * entidade — para as páginas de Dioceses/Paróquias/Comunidades exibirem o
- * padroeiro nos cards sem uma chamada por card.
+ * Padroados de um nível agrupados por entidade — para as páginas exibirem o
+ * padroeiro nos cards sem uma chamada por card. Com `ids` (os itens exibidos),
+ * pede só os vínculos dessas entidades; sem `ids`, o nível inteiro (a API
+ * limita a 2.000 vínculos).
  */
-export function usePatronSaints(level: PatronLevel) {
+export function usePatronSaints(level: PatronLevel, ids?: readonly string[]) {
   const [patronsByEntity, setPatronsByEntity] = useState<Record<string, PatronSaint[]>>({});
+  // Chave estável: a mesma lista (em qualquer ordem) não refaz a busca a cada render
+  const idsKey = ids ? Array.from(new Set(ids.filter(Boolean))).sort().join(',') : null;
+  const latest = useLatestRequest();
 
   const refresh = useCallback(async () => {
+    const isLatest = latest();
     try {
-      const res = await api.get('/saints/patronages', { params: { level } });
+      let rows: PatronageRow[] = [];
+      if (idsKey === null) {
+        const res = await api.get('/saints/patronages', { params: { level } });
+        rows = Array.isArray(res.data) ? res.data : [];
+      } else if (idsKey) {
+        const all = idsKey.split(',');
+        const chunks: string[][] = [];
+        for (let i = 0; i < all.length; i += PATRONAGE_IDS_PER_REQUEST) {
+          chunks.push(all.slice(i, i + PATRONAGE_IDS_PER_REQUEST));
+        }
+        const responses = await Promise.all(
+          chunks.map((chunk) => api.get('/saints/patronages', { params: { level, ids: chunk.join(',') } })),
+        );
+        rows = responses.flatMap((res) => (Array.isArray(res.data) ? res.data : []));
+      }
+      if (!isLatest()) return;
       const map: Record<string, PatronSaint[]> = {};
-      for (const p of res.data as Array<PatronSaint & { dioceseId?: string | null; parishId?: string | null; communityId?: string | null }>) {
+      const seen = new Set<string>();
+      for (const p of rows) {
         const key = p.dioceseId ?? p.parishId ?? p.communityId;
-        if (!key) continue;
+        // Servidor antigo ignora `ids` e devolve o nível inteiro em cada consulta
+        if (!key || seen.has(p.id)) continue;
+        seen.add(p.id);
         (map[key] ??= []).push(p);
       }
       setPatronsByEntity(map);
     } catch {
-      setPatronsByEntity({});
+      if (isLatest()) setPatronsByEntity({});
     }
-  }, [level]);
+  }, [level, idsKey, latest]);
 
   useEffect(() => {
     refresh();
@@ -119,7 +148,11 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
   const [changed, setChanged] = useState(false);
   const [form, setForm] = useState({ saintId: '', isPrimary: true });
   const [search, setSearch] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const vincular = useSubmitLock();
+  const uid = useId();
+  const close = () => onClose(changed);
+  // Santo escolhido e ainda não vinculado: o fundo não fecha e o Esc pergunta
+  const dialog = useDialog({ open: true, onClose: close, isDirty: Boolean(form.saintId) });
 
   const fetchPatronages = useCallback(async () => {
     try {
@@ -139,23 +172,22 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
 
   const handleLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.saintId) return;
-    setSubmitting(true);
-    try {
-      await api.post(`/saints/${form.saintId}/patronages`, {
-        [LEVEL_PARAM[level]]: entityId,
-        isPrimary: form.isPrimary,
-      });
-      notify.success('Padroeiro vinculado!');
-      setForm({ saintId: '', isPrimary: false });
-      setSearch('');
-      setChanged(true);
-      fetchPatronages();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao vincular padroeiro'));
-    } finally {
-      setSubmitting(false);
-    }
+    await vincular.run(async () => {
+      if (!form.saintId) return;
+      try {
+        await api.post(`/saints/${form.saintId}/patronages`, {
+          [LEVEL_PARAM[level]]: entityId,
+          isPrimary: form.isPrimary,
+        });
+        notify.success('Padroeiro vinculado!');
+        setForm({ saintId: '', isPrimary: false });
+        setSearch('');
+        setChanged(true);
+        fetchPatronages();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Erro ao vincular padroeiro'));
+      }
+    });
   };
 
   const handleUnlink = async (patronage: PatronSaint) => {
@@ -178,16 +210,17 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
       : null;
 
   return (
-    <div className="module-modal-overlay" onClick={() => onClose(changed)}>
-      <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-        <h2>🕊️ Padroeiros — {entityName}</h2>
+    <div className="module-modal-overlay" {...dialog.overlayProps}>
+      <div className="module-modal" {...dialog.dialogProps}>
+        <ModalCloseButton onClick={close} />
+        <h2 {...dialog.titleProps}>🕊️ Padroeiros — {entityName}</h2>
 
         {loading ? (
-          <div className="loading">Carregando...</div>
+          <LoadingState compact label="Carregando padroeiros…" />
         ) : (
           <>
             {patronages.length === 0 && (
-              <p style={{ color: '#888', marginBottom: '1rem' }}>Nenhum santo vinculado ainda.</p>
+              <p style={{ color: 'var(--parish-text-muted)', marginBottom: '1rem' }}>Nenhum santo vinculado ainda.</p>
             )}
             {patronages.map((patronage) => (
               <div
@@ -197,12 +230,19 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
                 <SaintAvatar saint={patronage.saint} small />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <strong>{patronage.saint.name}</strong>
-                  <div style={{ fontSize: '0.82rem', color: '#777' }}>
+                  <div style={{ fontSize: '0.82rem', color: 'var(--parish-text-muted)' }}>
                     {patronage.isPrimary ? 'Padroeiro principal' : 'Co-padroeiro'}
                     {feast(patronage.saint) ? ` · festa ${feast(patronage.saint)}` : ''}
                   </div>
                 </div>
-                <button className="btn-small danger" onClick={() => handleUnlink(patronage)}>Remover</button>
+                <button
+                  type="button"
+                  className="btn-small danger"
+                  onClick={() => handleUnlink(patronage)}
+                  aria-label={`Remover ${patronage.saint.name}`}
+                >
+                  Remover
+                </button>
               </div>
             ))}
           </>
@@ -210,8 +250,9 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
 
         <form onSubmit={handleLink} style={{ marginTop: '1.25rem' }}>
           <div className="form-group">
-            <label>Vincular santo do catálogo</label>
+            <label htmlFor={`${uid}-busca`}>Vincular santo do catálogo</label>
             <input
+              id={`${uid}-busca`}
               type="text"
               className="saint-picker-search"
               placeholder="Buscar santo... (ex.: rita, aparecida)"
@@ -237,6 +278,7 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
                       key={s.id}
                       type="button"
                       className={`saint-picker-item ${selected ? 'selected' : ''}`}
+                      aria-pressed={selected}
                       onClick={() => setForm({ ...form, saintId: selected ? '' : s.id })}
                     >
                       <SaintAvatar saint={s} small />
@@ -259,11 +301,11 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
             />
             Padroeiro principal (desmarque para co-padroeiro)
           </label>
-          <div className="modal-actions">
-            <button type="button" className="btn-cancel" onClick={() => onClose(changed)}>Fechar</button>
-            <button type="submit" className="btn-submit" disabled={submitting || !form.saintId}>
-              {submitting ? 'Vinculando...' : 'Vincular'}
-            </button>
+          <div className="modal-actions ui-modal-footer">
+            <button type="button" className="btn-cancel" onClick={close}>Fechar</button>
+            <SubmitButton className="btn-submit" busy={vincular.busy} busyLabel="Vinculando…" disabled={!form.saintId}>
+              Vincular
+            </SubmitButton>
           </div>
         </form>
       </div>

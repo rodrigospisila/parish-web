@@ -1,7 +1,20 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import TitleIcon from '../../components/TitleIcon';
 import api, { getErrorMessage } from '../../services/api';
 import { notify } from '../../services/notification.service';
+import MemberPickerSelect from '../../components/team/MemberPickerSelect';
+import { DateInput } from '../../components/DateInput';
+import { useAuth } from '../../contexts/AuthContext';
+import { ROLE_LEVELS } from '../../utils/userManagement';
+import { civilDateInputValue } from '../../utils/dateFormat';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  ErrorState,
+} from '../../components/ui';
 import './ModulePages.css';
 
 interface Track {
@@ -17,6 +30,7 @@ interface Course {
   description?: string | null;
   validityMonths?: number | null;
   requiredForRole?: string | null;
+  trackId?: string | null;
   track?: { name: string } | null;
   _count: { enrollments: number };
 }
@@ -38,45 +52,83 @@ interface PendingRow {
   expiresAt?: string | null;
 }
 
-interface Member {
-  id: string;
-  fullName: string;
-}
+const EMPTY_TRACK_FORM = { name: '', description: '' };
+const EMPTY_COURSE_FORM = { name: '', description: '', trackId: '', validityMonths: '', requiredForRole: '' };
 
 const FormationPage: React.FC = () => {
-  const [tab, setTab] = useState<'courses' | 'pending'>('courses');
+  const { user } = useAuth();
+  const roleLevel = ROLE_LEVELS[user?.role ?? ''] ?? 99;
+  // Trilha e curso pertencem a uma paróquia: diocese e plataforma sem paróquia não cadastram
+  const hasParish = !!user?.parishId;
+  const canManageTracks = hasParish && roleLevel <= ROLE_LEVELS.PARISH_ADMIN;
+  const canManageCourses = hasParish && roleLevel <= ROLE_LEVELS.COMMUNITY_COORDINATOR;
+  const needsParishLogin = !hasParish && roleLevel <= ROLE_LEVELS.COMMUNITY_COORDINATOR;
+
+  const [tab, setTab] = useState<'courses' | 'tracks' | 'pending'>('courses');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [tracks, setTracks] = useState<Track[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [pending, setPending] = useState<PendingRow[]>([]);
-  const [members, setMembers] = useState<Member[]>([]);
 
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
 
   const [showTrackModal, setShowTrackModal] = useState(false);
-  const [trackForm, setTrackForm] = useState({ name: '', description: '' });
+  const [trackForm, setTrackForm] = useState(EMPTY_TRACK_FORM);
+  const [editingTrack, setEditingTrack] = useState<Track | null>(null);
+  const [trackInitial, setTrackInitial] = useState(JSON.stringify(EMPTY_TRACK_FORM));
 
   const [showCourseModal, setShowCourseModal] = useState(false);
-  const [courseForm, setCourseForm] = useState({ name: '', description: '', trackId: '', validityMonths: '', requiredForRole: '' });
+  const [courseForm, setCourseForm] = useState(EMPTY_COURSE_FORM);
+  const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+  const [courseInitial, setCourseInitial] = useState(JSON.stringify(EMPTY_COURSE_FORM));
+
+  // Concluir com a data em que a formação terminou (padrão: hoje)
+  const [completeTarget, setCompleteTarget] = useState<{ enrollmentId: string; memberName: string } | null>(null);
+  const [completeDate, setCompleteDate] = useState('');
 
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [enrollMemberId, setEnrollMemberId] = useState('');
 
+  const trackLock = useSubmitLock();
+  const courseLock = useSubmitLock();
+  const enrollLock = useSubmitLock();
+  const completeLock = useSubmitLock();
+  const trackDialog = useDialog({
+    open: showTrackModal,
+    onClose: () => setShowTrackModal(false),
+    isDirty: JSON.stringify(trackForm) !== trackInitial,
+  });
+  const courseDialog = useDialog({
+    open: showCourseModal,
+    onClose: () => setShowCourseModal(false),
+    isDirty: JSON.stringify(courseForm) !== courseInitial,
+  });
+  const completeDialog = useDialog({
+    open: !!completeTarget,
+    onClose: () => setCompleteTarget(null),
+  });
+  const enrollDialog = useDialog({
+    open: showEnrollModal,
+    onClose: () => setShowEnrollModal(false),
+    isDirty: !!enrollMemberId,
+  });
+
   const fetchData = useCallback(async () => {
     try {
-      const [tracksRes, coursesRes, pendingRes, membersRes] = await Promise.all([
+      const [tracksRes, coursesRes, pendingRes] = await Promise.all([
         api.get('/formation/tracks'),
         api.get('/formation/courses'),
         api.get('/formation/pending'),
-        api.get('/members'),
       ]);
       setTracks(tracksRes.data);
       setCourses(coursesRes.data);
       setPending(pendingRes.data);
-      setMembers(membersRes.data);
+      setLoadError('');
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar formação'));
+      // Sem os dados, a tela mostra o erro com "Tentar de novo" em vez de "nenhum curso"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar a formação.'));
     } finally {
       setLoading(false);
     }
@@ -86,13 +138,23 @@ const FormationPage: React.FC = () => {
     fetchData();
   }, [fetchData]);
 
+  // O painel do curso abre depois da grade: rola até ele e leva o foco ao título
+  const coursePanelRef = useRef<HTMLDivElement>(null);
+  const coursePanelTitleRef = useRef<HTMLHeadingElement>(null);
+  const selectedCourseId = selectedCourse?.id;
+  useEffect(() => {
+    if (!selectedCourseId) return;
+    coursePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    coursePanelTitleRef.current?.focus({ preventScroll: true });
+  }, [selectedCourseId]);
+
   const openCourse = async (course: Course) => {
     setSelectedCourse(course);
     try {
       const res = await api.get(`/formation/courses/${course.id}/enrollments`);
       setEnrollments(res.data);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar inscrições'));
+      notify.error(getErrorMessage(error, 'Não foi possível carregar as inscrições.'));
       setEnrollments([]);
     }
   };
@@ -102,76 +164,217 @@ const FormationPage: React.FC = () => {
     fetchData();
   };
 
-  const handleCreateTrack = async (e: React.FormEvent) => {
+  const openTrackModal = (track: Track | null) => {
+    const initial = track ? { name: track.name, description: track.description ?? '' } : EMPTY_TRACK_FORM;
+    setEditingTrack(track);
+    setTrackForm(initial);
+    setTrackInitial(JSON.stringify(initial));
+    setShowTrackModal(true);
+  };
+
+  const handleSaveTrack = async (e: React.FormEvent) => {
     e.preventDefault();
+    await trackLock.run(async () => {
+      try {
+        if (editingTrack) {
+          await api.patch(`/formation/tracks/${editingTrack.id}`, {
+            name: trackForm.name.trim(),
+            description: trackForm.description.trim() || null,
+          });
+        } else {
+          await api.post('/formation/tracks', {
+            name: trackForm.name.trim(),
+            description: trackForm.description.trim() || undefined,
+          });
+        }
+        notify.success(editingTrack ? 'Trilha atualizada.' : 'Trilha criada!');
+        setShowTrackModal(false);
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a trilha.'));
+      }
+    });
+  };
+
+  const handleDeleteTrack = async (track: Track) => {
+    const ok = await confirmAction({
+      title: `Excluir a trilha ${track.name}?`,
+      text: 'Os cursos desta trilha continuam cadastrados, só que sem trilha.',
+      confirmLabel: 'Excluir trilha',
+      danger: true,
+    });
+    if (!ok) return;
     try {
-      await api.post('/formation/tracks', {
-        name: trackForm.name,
-        description: trackForm.description || undefined,
-      });
-      notify.success('Trilha criada!');
-      setShowTrackModal(false);
-      setTrackForm({ name: '', description: '' });
+      await api.delete(`/formation/tracks/${track.id}`);
+      notify.success('Trilha excluída.');
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao criar trilha'));
+      notify.error(getErrorMessage(error, 'Não foi possível excluir a trilha.'));
     }
   };
 
-  const handleCreateCourse = async (e: React.FormEvent) => {
+  const openCourseModal = (course: Course | null) => {
+    const initial = course
+      ? {
+          name: course.name,
+          description: course.description ?? '',
+          trackId: course.trackId ?? '',
+          validityMonths: course.validityMonths ? String(course.validityMonths) : '',
+          requiredForRole: course.requiredForRole ?? '',
+        }
+      : EMPTY_COURSE_FORM;
+    setEditingCourse(course);
+    setCourseForm(initial);
+    setCourseInitial(JSON.stringify(initial));
+    setShowCourseModal(true);
+  };
+
+  const handleSaveCourse = async (e: React.FormEvent) => {
     e.preventDefault();
+    await courseLock.run(async () => {
+      try {
+        if (editingCourse) {
+          // Na edição, campo vazio limpa o valor
+          await api.patch(`/formation/courses/${editingCourse.id}`, {
+            name: courseForm.name.trim(),
+            description: courseForm.description.trim() || null,
+            trackId: courseForm.trackId || null,
+            validityMonths: courseForm.validityMonths ? Number(courseForm.validityMonths) : null,
+            requiredForRole: courseForm.requiredForRole.trim() || null,
+          });
+        } else {
+          await api.post('/formation/courses', {
+            name: courseForm.name.trim(),
+            description: courseForm.description.trim() || undefined,
+            trackId: courseForm.trackId || undefined,
+            validityMonths: courseForm.validityMonths ? Number(courseForm.validityMonths) : undefined,
+            requiredForRole: courseForm.requiredForRole.trim() || undefined,
+          });
+        }
+        notify.success(editingCourse ? 'Curso atualizado.' : 'Curso criado!');
+        setShowCourseModal(false);
+        if (editingCourse && selectedCourse?.id === editingCourse.id) {
+          setSelectedCourse({ ...selectedCourse, name: courseForm.name.trim() });
+        }
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar o curso.'));
+      }
+    });
+  };
+
+  const handleDeleteCourse = async (course: Course) => {
+    const ok = await confirmAction({
+      title: `Excluir o curso ${course.name}?`,
+      text: 'Só dá para excluir curso sem inscrições. O curso sai da lista de formação.',
+      confirmLabel: 'Excluir curso',
+      danger: true,
+    });
+    if (!ok) return;
     try {
-      await api.post('/formation/courses', {
-        name: courseForm.name,
-        description: courseForm.description || undefined,
-        trackId: courseForm.trackId || undefined,
-        validityMonths: courseForm.validityMonths ? Number(courseForm.validityMonths) : undefined,
-        requiredForRole: courseForm.requiredForRole || undefined,
-      });
-      notify.success('Curso criado!');
-      setShowCourseModal(false);
-      setCourseForm({ name: '', description: '', trackId: '', validityMonths: '', requiredForRole: '' });
+      await api.delete(`/formation/courses/${course.id}`);
+      notify.success('Curso excluído.');
+      if (selectedCourse?.id === course.id) setSelectedCourse(null);
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao criar curso'));
+      notify.error(getErrorMessage(error, 'Não foi possível excluir o curso.'));
     }
   };
 
   const handleEnroll = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCourse) return;
+    if (!enrollMemberId) {
+      notify.warning('Escolha o membro que será inscrito.');
+      return;
+    }
+    await enrollLock.run(async () => {
+      try {
+        await api.post(`/formation/courses/${selectedCourse.id}/enroll`, { memberId: enrollMemberId });
+        notify.success('Participante inscrito!');
+        setShowEnrollModal(false);
+        setEnrollMemberId('');
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível inscrever o participante.'));
+      }
+    });
+  };
+
+  const openComplete = (enrollmentId: string, memberName: string) => {
+    setCompleteTarget({ enrollmentId, memberName });
+    setCompleteDate(civilDateInputValue(new Date()));
+  };
+
+  const handleComplete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!completeTarget) return;
+    if (!completeDate) {
+      notify.warning('Informe a data de conclusão.');
+      return;
+    }
+    await completeLock.run(async () => {
+      try {
+        await api.patch(`/formation/enrollments/${completeTarget.enrollmentId}/complete`, { date: completeDate });
+        notify.success('Formação concluída!');
+        setCompleteTarget(null);
+        refreshDetail();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível concluir a formação.'));
+      }
+    });
+  };
+
+  const handleRemoveEnrollment = async (enrollment: Enrollment) => {
+    const ok = await confirmAction({
+      title: `Retirar ${enrollment.member.fullName} deste curso?`,
+      text: 'A inscrição é apagada. Se a pessoa voltar, faça uma nova inscrição.',
+      confirmLabel: 'Retirar inscrição',
+      danger: true,
+    });
+    if (!ok) return;
     try {
-      await api.post(`/formation/courses/${selectedCourse.id}/enroll`, { memberId: enrollMemberId });
-      notify.success('Participante inscrito!');
-      setShowEnrollModal(false);
-      setEnrollMemberId('');
+      await api.delete(`/formation/enrollments/${enrollment.id}`);
+      notify.success('Inscrição retirada.');
       refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao inscrever'));
+      notify.error(getErrorMessage(error, 'Não foi possível retirar a inscrição.'));
     }
   };
 
-  const handleComplete = async (enrollmentId: string) => {
+  const handleReopenEnrollment = async (enrollment: Enrollment) => {
+    const ok = await confirmAction({
+      title: `Desfazer a conclusão de ${enrollment.member.fullName}?`,
+      text: 'A formação volta para "Em formação" e a data de conclusão é apagada.',
+      confirmLabel: 'Desfazer conclusão',
+    });
+    if (!ok) return;
     try {
-      await api.patch(`/formation/enrollments/${enrollmentId}/complete`, {});
-      notify.success('Formação concluída!');
+      await api.patch(`/formation/enrollments/${enrollment.id}/reopen`, {});
+      notify.success('Conclusão desfeita.');
       refreshDetail();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao concluir'));
+      notify.error(getErrorMessage(error, 'Não foi possível desfazer a conclusão.'));
     }
   };
 
   const downloadCertificate = async (enrollmentId: string, memberName: string) => {
     try {
-      const res = await api.get(`/formation/enrollments/${enrollmentId}/certificate.pdf`, { responseType: 'blob' });
+      // PDF gerado na hora: o prazo padrão de 30 s pode não bastar
+      const res = await api.get(`/formation/enrollments/${enrollmentId}/certificate.pdf`, {
+        responseType: 'blob',
+        timeout: 120_000,
+      });
       const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       const link = document.createElement('a');
       link.href = url;
       link.download = `certificado_${memberName.replace(/\s+/g, '_').toLowerCase()}.pdf`;
       link.click();
       URL.revokeObjectURL(url);
+      // Emitir o certificado trava "Desfazer conclusão": atualiza a tabela
+      if (selectedCourse) void openCourse(selectedCourse);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao gerar certificado'));
+      notify.error(getErrorMessage(error, 'Não foi possível gerar o certificado.'));
     }
   };
 
@@ -183,26 +386,50 @@ const FormationPage: React.FC = () => {
     <div className="module-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="biblia" /> Formação de Agentes</h1>
-        <div className="header-actions">
-          <button className="btn-secondary" onClick={() => setShowTrackModal(true)}>+ Trilha</button>
-          <button className="btn-primary" onClick={() => setShowCourseModal(true)}>+ Curso</button>
-        </div>
+        {(canManageTracks || canManageCourses) && (
+          <div className="header-actions">
+            {canManageTracks && (
+              <button className="btn-secondary" onClick={() => openTrackModal(null)}>+ Trilha</button>
+            )}
+            {canManageCourses && (
+              <button className="btn-primary" onClick={() => openCourseModal(null)}>+ Curso</button>
+            )}
+          </div>
+        )}
       </div>
 
+      {needsParishLogin && (
+        <p className="module-hint">Trilhas e cursos pertencem a uma paróquia: entre como a paróquia para cadastrar.</p>
+      )}
+
+      {loadError && (
+        <ErrorState
+          title="Não foi possível carregar a formação"
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchData();
+          }}
+        />
+      )}
+
       <div className="module-tabs">
-        <button className={`tab-btn ${tab === 'courses' ? 'active' : ''}`} onClick={() => setTab('courses')}>
+        <button className={`tab-btn ${tab === 'courses' ? 'active' : ''}`} aria-pressed={tab === 'courses'} onClick={() => setTab('courses')}>
           Cursos ({courses.length})
         </button>
-        <button className={`tab-btn ${tab === 'pending' ? 'active' : ''}`} onClick={() => setTab('pending')}>
+        <button className={`tab-btn ${tab === 'tracks' ? 'active' : ''}`} aria-pressed={tab === 'tracks'} onClick={() => setTab('tracks')}>
+          Trilhas ({tracks.length})
+        </button>
+        <button className={`tab-btn ${tab === 'pending' ? 'active' : ''}`} aria-pressed={tab === 'pending'} onClick={() => setTab('pending')}>
           Pendências e vencidas ({pending.length})
         </button>
       </div>
 
-      {tab === 'courses' && (
+      {!loadError && tab === 'courses' && (
         <>
           <div className="module-grid">
             {courses.map((course) => (
-              <div key={course.id} className="module-card">
+              <div key={course.id} className={`module-card${selectedCourse?.id === course.id ? ' is-selected' : ''}`}>
                 <h3>{course.name}</h3>
                 {course.track && <p><strong>Trilha:</strong> {course.track.name}</p>}
                 {course.requiredForRole && <p><strong>Exigido para:</strong> {course.requiredForRole}</p>}
@@ -213,6 +440,12 @@ const FormationPage: React.FC = () => {
                 <p><span className="status-badge blue">{course._count.enrollments} inscritos</span></p>
                 <div className="card-footer">
                   <button className="btn-small" onClick={() => openCourse(course)}>Abrir curso</button>
+                  {canManageCourses && (
+                    <>
+                      <button className="btn-small" onClick={() => openCourseModal(course)}>Editar</button>
+                      <button className="btn-small danger" onClick={() => void handleDeleteCourse(course)}>Excluir</button>
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -220,8 +453,8 @@ const FormationPage: React.FC = () => {
           {courses.length === 0 && <div className="empty-state">Nenhum curso de formação cadastrado.</div>}
 
           {selectedCourse && (
-            <div className="detail-panel">
-              <h2>Curso: {selectedCourse.name}</h2>
+            <div ref={coursePanelRef} className="detail-panel">
+              <h2 ref={coursePanelTitleRef} tabIndex={-1}>Curso: {selectedCourse.name}</h2>
               <div className="detail-section">
                 <div className="inline-form">
                   <button className="btn-small success" onClick={() => setShowEnrollModal(true)}>+ Inscrever participante</button>
@@ -254,12 +487,26 @@ const FormationPage: React.FC = () => {
                           <td>{enrollment.expiresAt ? formatDate(enrollment.expiresAt) : 'não expira'}</td>
                           <td className="actions-cell">
                             {enrollment.status !== 'COMPLETED' && (
-                              <button className="btn-small success" onClick={() => handleComplete(enrollment.id)}>Concluir</button>
+                              <>
+                                <button className="btn-small success" onClick={() => openComplete(enrollment.id, enrollment.member.fullName)}>
+                                  Concluir
+                                </button>
+                                <button className="btn-small danger" onClick={() => void handleRemoveEnrollment(enrollment)}>
+                                  Retirar inscrição
+                                </button>
+                              </>
                             )}
                             {enrollment.status === 'COMPLETED' && (
-                              <button className="btn-small" onClick={() => downloadCertificate(enrollment.id, enrollment.member.fullName)}>
-                                📄 Certificado
-                              </button>
+                              <>
+                                <button className="btn-small" onClick={() => downloadCertificate(enrollment.id, enrollment.member.fullName)}>
+                                  📄 Certificado
+                                </button>
+                                {!enrollment.certificateIssuedAt && (
+                                  <button className="btn-small" onClick={() => void handleReopenEnrollment(enrollment)}>
+                                    Desfazer conclusão
+                                  </button>
+                                )}
+                              </>
                             )}
                           </td>
                         </tr>
@@ -274,7 +521,38 @@ const FormationPage: React.FC = () => {
         </>
       )}
 
-      {tab === 'pending' && (
+      {!loadError && tab === 'tracks' && (
+        <div className="table-container">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Trilha</th>
+                <th>Descrição</th>
+                <th>Cursos</th>
+                {canManageTracks && <th>Ações</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {tracks.map((track) => (
+                <tr key={track.id}>
+                  <td><strong>{track.name}</strong></td>
+                  <td>{track.description || '—'}</td>
+                  <td>{track._count?.courses ?? 0}</td>
+                  {canManageTracks && (
+                    <td className="actions-cell">
+                      <button className="btn-small" onClick={() => openTrackModal(track)}>Editar</button>
+                      <button className="btn-small danger" onClick={() => void handleDeleteTrack(track)}>Excluir</button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {tracks.length === 0 && <div className="empty-state">Nenhuma trilha de formação cadastrada.</div>}
+        </div>
+      )}
+
+      {!loadError && tab === 'pending' && (
         <div className="table-container">
           <table className="data-table">
             <thead>
@@ -299,7 +577,9 @@ const FormationPage: React.FC = () => {
                   <td>{formatDate(row.expiresAt)}</td>
                   <td className="actions-cell">
                     {row.situation === 'pendente' && (
-                      <button className="btn-small success" onClick={() => handleComplete(row.enrollmentId)}>Concluir</button>
+                      <button className="btn-small success" onClick={() => openComplete(row.enrollmentId, row.member.fullName)}>
+                        Concluir
+                      </button>
                     )}
                   </td>
                 </tr>
@@ -311,21 +591,22 @@ const FormationPage: React.FC = () => {
       )}
 
       {showTrackModal && (
-        <div className="module-modal-overlay" onClick={() => setShowTrackModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Nova Trilha de Formação</h2>
-            <form onSubmit={handleCreateTrack}>
+        <div className="module-modal-overlay" {...trackDialog.overlayProps}>
+          <div className="module-modal" {...trackDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowTrackModal(false)} />
+            <h2 {...trackDialog.titleProps}>{editingTrack ? 'Editar trilha' : 'Nova Trilha de Formação'}</h2>
+            <form onSubmit={handleSaveTrack}>
               <div className="form-group">
-                <label>Nome *</label>
-                <input type="text" required value={trackForm.name} onChange={(e) => setTrackForm({ ...trackForm, name: e.target.value })} />
+                <label htmlFor="trilha-nome">Nome *</label>
+                <input id="trilha-nome" type="text" required value={trackForm.name} onChange={(e) => setTrackForm({ ...trackForm, name: e.target.value })} />
               </div>
               <div className="form-group">
-                <label>Descrição</label>
-                <textarea rows={3} value={trackForm.description} onChange={(e) => setTrackForm({ ...trackForm, description: e.target.value })} />
+                <label htmlFor="trilha-descricao">Descrição</label>
+                <textarea id="trilha-descricao" rows={3} value={trackForm.description} onChange={(e) => setTrackForm({ ...trackForm, description: e.target.value })} />
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowTrackModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Criar</button>
+                <SubmitButton className="btn-submit" busy={trackLock.busy}>{editingTrack ? 'Salvar' : 'Criar'}</SubmitButton>
               </div>
             </form>
           </div>
@@ -333,35 +614,39 @@ const FormationPage: React.FC = () => {
       )}
 
       {showCourseModal && (
-        <div className="module-modal-overlay" onClick={() => setShowCourseModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Novo Curso</h2>
-            <form onSubmit={handleCreateCourse}>
+        <div className="module-modal-overlay" {...courseDialog.overlayProps}>
+          <div className="module-modal" {...courseDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowCourseModal(false)} />
+            <h2 {...courseDialog.titleProps}>{editingCourse ? 'Editar curso' : 'Novo Curso'}</h2>
+            <form onSubmit={handleSaveCourse}>
               <div className="form-group">
-                <label>Nome *</label>
-                <input type="text" required value={courseForm.name} onChange={(e) => setCourseForm({ ...courseForm, name: e.target.value })} />
+                <label htmlFor="curso-nome">Nome *</label>
+                <input id="curso-nome" type="text" required value={courseForm.name} onChange={(e) => setCourseForm({ ...courseForm, name: e.target.value })} />
               </div>
               <div className="form-group">
-                <label>Trilha (opcional)</label>
-                <select value={courseForm.trackId} onChange={(e) => setCourseForm({ ...courseForm, trackId: e.target.value })}>
+                <label htmlFor="curso-trilha">Trilha (opcional)</label>
+                <select id="curso-trilha" value={courseForm.trackId} onChange={(e) => setCourseForm({ ...courseForm, trackId: e.target.value })}>
                   <option value="">Sem trilha</option>
                   {tracks.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
               <div className="form-row">
                 <div className="form-group">
-                  <label>Validade (meses)</label>
+                  <label htmlFor="curso-validade">Validade (meses)</label>
                   <input
+                    id="curso-validade"
                     type="number"
                     min={1}
+                    max={240}
                     placeholder="vazio = não expira"
                     value={courseForm.validityMonths}
                     onChange={(e) => setCourseForm({ ...courseForm, validityMonths: e.target.value })}
                   />
                 </div>
                 <div className="form-group">
-                  <label>Exigido para a função</label>
+                  <label htmlFor="curso-funcao">Exigido para a função</label>
                   <input
+                    id="curso-funcao"
                     type="text"
                     placeholder="Ex.: Ministro"
                     value={courseForm.requiredForRole}
@@ -370,12 +655,37 @@ const FormationPage: React.FC = () => {
                 </div>
               </div>
               <div className="form-group">
-                <label>Descrição</label>
-                <textarea rows={3} value={courseForm.description} onChange={(e) => setCourseForm({ ...courseForm, description: e.target.value })} />
+                <label htmlFor="curso-descricao">Descrição</label>
+                <textarea id="curso-descricao" rows={3} value={courseForm.description} onChange={(e) => setCourseForm({ ...courseForm, description: e.target.value })} />
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowCourseModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Criar</button>
+                <SubmitButton className="btn-submit" busy={courseLock.busy}>{editingCourse ? 'Salvar' : 'Criar'}</SubmitButton>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {completeTarget && (
+        <div className="module-modal-overlay" {...completeDialog.overlayProps}>
+          <div className="module-modal" {...completeDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setCompleteTarget(null)} />
+            <h2 {...completeDialog.titleProps}>Concluir formação — {completeTarget.memberName}</h2>
+            <form onSubmit={handleComplete}>
+              <div className="form-group">
+                <label htmlFor="formacao-conclusao">Data de conclusão *</label>
+                <DateInput
+                  id="formacao-conclusao"
+                  required
+                  max={civilDateInputValue(new Date())}
+                  value={completeDate}
+                  onChange={setCompleteDate}
+                />
+              </div>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => setCompleteTarget(null)}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={completeLock.busy}>Concluir</SubmitButton>
               </div>
             </form>
           </div>
@@ -383,20 +693,25 @@ const FormationPage: React.FC = () => {
       )}
 
       {showEnrollModal && selectedCourse && (
-        <div className="module-modal-overlay" onClick={() => setShowEnrollModal(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Inscrever em {selectedCourse.name}</h2>
+        <div className="module-modal-overlay" {...enrollDialog.overlayProps}>
+          <div className="module-modal" {...enrollDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowEnrollModal(false)} />
+            <h2 {...enrollDialog.titleProps}>Inscrever em {selectedCourse.name}</h2>
             <form onSubmit={handleEnroll}>
               <div className="form-group">
-                <label>Membro *</label>
-                <select required value={enrollMemberId} onChange={(e) => setEnrollMemberId(e.target.value)}>
-                  <option value="">Selecione</option>
-                  {members.map((m) => <option key={m.id} value={m.id}>{m.fullName}</option>)}
-                </select>
+                <label htmlFor="inscricao-membro">Membro *</label>
+                <MemberPickerSelect
+                  id="inscricao-membro"
+                  serverSearch
+                  localOptions={[]}
+                  value={enrollMemberId}
+                  onChange={setEnrollMemberId}
+                  placeholder="Escolha o membro"
+                />
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowEnrollModal(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit">Inscrever</button>
+                <SubmitButton className="btn-submit" busy={enrollLock.busy}>Inscrever</SubmitButton>
               </div>
             </form>
           </div>

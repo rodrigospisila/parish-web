@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import TitleIcon from '../../components/TitleIcon';
-import { usePlanEntitlements } from '../../hooks/usePlanEntitlements';
+import { refreshPlanEntitlements, usePlanEntitlements } from '../../hooks/usePlanEntitlements';
 import { planFeaturePath } from '../../services/planErrors';
 import { FEATURE_CATALOG, FREE_PLAN_FAITHFUL_ITEMS, FREE_PLAN_ITEMS } from './featureCatalog';
 import PlanCta from './PlanCta';
@@ -13,6 +13,10 @@ import './plan.css';
  */
 const PlanFeaturesPage: React.FC = () => {
   const { entitlements, isLocked, isSoftLocked, anyLocked, ready } = usePlanEntitlements();
+  // Com recurso bloqueado, confere de novo o plano (pode ter sido liberado em outro lugar)
+  useEffect(() => {
+    if (anyLocked) refreshPlanEntitlements();
+  }, [anyLocked]);
   // Fora do modo "on" nada é bloqueado: tudo liberado NESTE PERÍODO (não é "ter o plano completo")
   const openPeriod = !!entitlements && entitlements.enforcement !== 'on';
   const onTrial = !openPeriod && !anyLocked && entitlements?.plan?.status === 'TRIAL';

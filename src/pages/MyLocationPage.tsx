@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import TitleIcon from '../components/TitleIcon';
 import MapPicker from '../components/MapPicker';
+import { geocodeAddress, geocodePrecision, isAddressTooShort } from '../components/MapPickerGeocode';
 import api, { getErrorMessage } from '../services/api';
 import { notify, confirm } from '../services/notification.service';
 import './modules/ModulePages.css';
@@ -16,7 +17,9 @@ import './MyLocationPage.css';
  * - PATCH /communities/:id/location { latitude, longitude, confirmPin?, geoSource?, address?, city?, state?, zipCode? }
  *         A tela sempre reenvia o pino; ele só conta como CONFERIDO quando a coordenada muda ou com
  *         `confirmPin: true` (a pessoa moveu/tocou o pino ou marcou "O pino está no lugar certo").
- * - GET   /geocoding/search?q= → endereço → coordenadas (mesmo da tela de Comunidades)
+ * - GET   /geocoding/search?street=&city=&state= (ou ?q=) → endereço → coordenadas (mesmo da tela
+ *         de Comunidades). O pino vindo do endereço é estimativa: não vale como conferência até a
+ *         pessoa tocar/arrastar o pino ou marcar "O pino está no lugar certo".
  */
 
 interface MyCommunity {
@@ -110,9 +113,11 @@ const MyLocationPage: React.FC = () => {
   const [search, setSearch] = useState('');
 
   const [pin, setPin] = useState<Pin | null>(null);
-  // Origem do pino atual: 'gps' só enquanto ninguém mexer nele depois do GPS
-  const [pinSource, setPinSource] = useState<'manual' | 'gps'>('manual');
+  // Origem do pino atual: 'gps'/'endereco' só enquanto ninguém mexer nele depois disso
+  const [pinSource, setPinSource] = useState<'manual' | 'gps' | 'endereco'>('manual');
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  // Precisão da busca pelo endereço (place_rank), para dizer "achamos só a rua/cidade"
+  const [addressRank, setAddressRank] = useState<number | null>(null);
   // "O pino está no lugar certo": conferência explícita sem mover o pino
   const [pinConfirmed, setPinConfirmed] = useState(false);
   const [form, setForm] = useState(emptyForm);
@@ -210,6 +215,8 @@ const MyLocationPage: React.FC = () => {
   const pinChanged = !!pin && (!originalPin || moved >= 1);
   // GPS impreciso (> 100 m): não vale como conferência até a pessoa tocar/arrastar o pino
   const gpsWeak = pinSource === 'gps' && gpsAccuracy != null && gpsAccuracy > GPS_WEAK_ACCURACY_METERS;
+  // Pino estimado pelo endereço: idem, até tocar/arrastar ou marcar "O pino está no lugar certo"
+  const addressEstimate = pinSource === 'endereco' && !pinConfirmed;
 
   const changedAddress = useMemo(() => {
     if (!selected) return {} as Partial<typeof emptyForm>;
@@ -271,24 +278,27 @@ const MyLocationPage: React.FC = () => {
     );
   };
 
-  // Endereço → coordenadas (Nominatim via backend), como na tela de Comunidades
+  // Endereço → coordenadas (Nominatim via backend), como na tela de Comunidades.
+  // O pino fica como estimativa ('endereco'): não vale como conferência sozinho.
   const geocodeFromAddress = async () => {
-    const query = [form.address, form.city, form.state, form.zipCode]
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .join(', ');
-    if (query.length < 3) {
+    if (isAddressTooShort(form)) {
       notify.warning('Preencha o endereço (rua, cidade, estado) para localizar no mapa.');
       return;
     }
     setGeocoding(true);
     try {
-      const { data } = await api.get('/geocoding/search', { params: { q: query } });
-      const best = Array.isArray(data) ? data[0] : null;
-      if (best && Number.isFinite(Number(best.latitude)) && Number.isFinite(Number(best.longitude))) {
-        movePin(Number(best.latitude), Number(best.longitude));
-        notify.success('Endereço encontrado! Arraste o pino até a porta da igreja, se precisar.');
-      } else {
+      const hit = await geocodeAddress(form);
+      if (hit && !saving) {
+        setPin({ lat: hit.latitude, lng: hit.longitude });
+        setPinSource('endereco');
+        setGpsAccuracy(null);
+        setAddressRank(hit.rank);
+        setPinConfirmed(false);
+        setSaveError('');
+        const precision = geocodePrecision(hit.rank);
+        if (precision.exact) notify.success(precision.message);
+        else notify.warning(precision.message);
+      } else if (!hit) {
         notify.warning('Endereço não localizado. Coloque o pino tocando no mapa.');
       }
     } catch (error) {
@@ -307,6 +317,12 @@ const MyLocationPage: React.FC = () => {
     if (gpsWeak) {
       setSaveError(
         'A posição do GPS veio com pouca precisão. Toque no mapa ou arraste o pino até a igreja antes de salvar.',
+      );
+      return;
+    }
+    if (addressEstimate) {
+      setSaveError(
+        'O pino foi posto pelo endereço e pode não estar em cima da igreja. Toque no mapa ou arraste o pino até a igreja — ou, se ele já estiver certo, marque "O pino está no lugar certo".',
       );
       return;
     }
@@ -331,7 +347,8 @@ const MyLocationPage: React.FC = () => {
       const { data } = await api.patch<Partial<MyCommunity>>(`/communities/${selected.id}/location`, {
         latitude: sentPin.lat,
         longitude: sentPin.lng,
-        ...(confirmPin ? { confirmPin: true, geoSource: pinSource } : {}),
+        // Pino do endereço só chega aqui conferido pela pessoa: vale como manual
+        ...(confirmPin ? { confirmPin: true, geoSource: pinSource === 'gps' ? 'gps' : 'manual' } : {}),
         ...changedAddress,
       });
       // Sem conferência, o estado do pino fica como estava
@@ -449,7 +466,14 @@ const MyLocationPage: React.FC = () => {
 
       {!loadError && !needsParish && communities.length === 0 && (
         <div className="empty-state">
-          Você ainda não gerencia nenhuma comunidade. Peça ao administrador da paróquia para vincular o seu acesso.
+          {user?.role === 'PARISH_ADMIN' ? (
+            <>
+              A paróquia ainda não tem comunidade cadastrada.{' '}
+              <Link to="/admin/communities">Cadastrar a primeira comunidade (a igreja matriz)</Link>
+            </>
+          ) : (
+            'Você ainda não gerencia nenhuma comunidade. Peça ao administrador da paróquia para vincular o seu acesso.'
+          )}
         </div>
       )}
 
@@ -567,6 +591,14 @@ const MyLocationPage: React.FC = () => {
             </div>
           )}
 
+          {addressEstimate && (
+            <div className="myloc-error" role="status">
+              ⚠ {geocodePrecision(addressRank).message} O pino veio do endereço e ainda{' '}
+              <strong>não vale como conferência</strong>: toque no mapa, arraste o pino ou, se ele já estiver em cima
+              da igreja, marque "O pino está no lugar certo" logo abaixo.
+            </div>
+          )}
+
           <div className="myloc-status" role="status" aria-live="polite">
             {!pin ? (
               <span className="myloc-status-warn">Nenhum pino no mapa. Toque no ponto onde fica a igreja.</span>
@@ -651,8 +683,8 @@ const MyLocationPage: React.FC = () => {
             </div>
           </fieldset>
 
-          {/* Conferir sem mover: só quando o pino existe, não foi mexido e ainda não está conferido */}
-          {originalPin && !pinChanged && status !== 'verified' && (
+          {/* Conferir sem mover: pino existente, não mexido e ainda não conferido — ou pino vindo do endereço */}
+          {((originalPin && !pinChanged && status !== 'verified') || pinSource === 'endereco') && (
             <label className="myloc-confirm" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '0 0 1rem' }}>
               <input
                 type="checkbox"
@@ -677,19 +709,23 @@ const MyLocationPage: React.FC = () => {
             <span className="myloc-save-note">
               {gpsWeak
                 ? 'Toque no mapa ou arraste o pino até a igreja para poder salvar.'
-                : pinChanged || pinConfirmed
-                  ? 'Ao salvar, o pino fica marcado como conferido.'
-                  : addressChanged
-                    ? 'Só o endereço será salvo (o pino não muda).'
-                    : status === 'verified'
-                      ? 'Nada para salvar.'
-                      : 'O pino está certo? Marque "O pino está no lugar certo" ou ajuste-o no mapa.'}
+                : addressEstimate
+                  ? 'Confira o pino que veio do endereço (toque, arraste ou marque "O pino está no lugar certo") para poder salvar.'
+                  : pinChanged || pinConfirmed
+                    ? 'Ao salvar, o pino fica marcado como conferido.'
+                    : addressChanged
+                      ? 'Só o endereço será salvo (o pino não muda).'
+                      : status === 'verified'
+                        ? 'Nada para salvar.'
+                        : 'O pino está certo? Marque "O pino está no lugar certo" ou ajuste-o no mapa.'}
             </span>
             <button
               type="button"
               className="myloc-btn primary myloc-save"
               onClick={() => void save()}
-              disabled={saving || !pin || gpsWeak || (!pinChanged && !pinConfirmed && !addressChanged)}
+              disabled={
+                saving || !pin || gpsWeak || addressEstimate || (!pinChanged && !pinConfirmed && !addressChanged)
+              }
             >
               {saving ? 'Salvando…' : 'Salvar localização'}
             </button>

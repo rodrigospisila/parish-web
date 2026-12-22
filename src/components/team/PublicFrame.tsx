@@ -47,31 +47,18 @@ export function sessionAccountLabel(account: ReturnType<typeof sessionAccount>):
   return account.name || contact || 'a conta conectada neste navegador';
 }
 
-/**
- * POST com a sessão (se houver); token vencido (401) não bloqueia o pedido
- * público: repete sem o Bearer.
- */
-export async function postWithOptionalSession<T>(url: string, body: unknown): Promise<T> {
-  const headers = sessionAuthHeader();
-  try {
-    const { data } = await publicApi.post<T>(url, body, { headers });
-    return data;
-  } catch (error) {
-    if (headers.Authorization && axios.isAxiosError(error) && error.response?.status === 401) {
-      const { data } = await publicApi.post<T>(url, body);
-      return data;
-    }
-    throw error;
-  }
-}
-
 /** Mensagem de erro de uma chamada pública (sem código interno). */
 export function publicMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
     if (!error.response) return 'Sem conexão com o servidor. Confira a internet e tente de novo.';
     const status = error.response.status;
-    if (status === 429) return 'Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente de novo.';
     const message = error.response.data?.message;
+    // O servidor usa 429 também para limites definitivos ("as tentativas de código acabaram"): o texto dele diz o que fazer
+    if (status === 429) {
+      return typeof message === 'string' && message.trim()
+        ? message
+        : 'Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente de novo.';
+    }
     if (Array.isArray(message)) return message.join('; ');
     if (typeof message === 'string' && message.trim() && status < 500) return message;
   }
@@ -104,9 +91,19 @@ const PublicFrame: React.FC<Props> = ({ kicker, title, subtitle, children }) => 
       </header>
       <main className="donate-main">{children}</main>
       <footer className="donate-footer">
-        <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" />
+        <Link to="/" aria-label="Parish — início" style={{ display: 'inline-block' }}>
+          <img src="/brand/parish-logo-horizontal-cor.svg" alt="" />
+        </Link>
+        {/* Termos e Privacidade em nova aba: o convite e a reivindicação são formulários e não podem perder o que foi preenchido */}
         <div>
-          Gestão paroquial · <Link to="/termos">Termos de uso</Link> · <Link to="/privacidade">Privacidade</Link>
+          Gestão paroquial ·{' '}
+          <Link to="/termos" target="_blank" rel="noopener noreferrer">
+            Termos de uso
+          </Link>{' '}
+          ·{' '}
+          <Link to="/privacidade" target="_blank" rel="noopener noreferrer">
+            Privacidade
+          </Link>
         </div>
       </footer>
     </div>

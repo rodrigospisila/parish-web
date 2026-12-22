@@ -32,7 +32,11 @@ export function supportWhatsappUrl(text?: string): string | null {
   return `https://wa.me/${SUPPORT_WHATSAPP}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
 }
 
-/** mailto do suporte com assunto opcional. */
-export function supportMailto(subject?: string): string {
-  return `mailto:${SUPPORT_EMAIL}${subject ? `?subject=${encodeURIComponent(subject)}` : ''}`;
+/** mailto do suporte com assunto e texto opcionais (o texto já chega escrito no e-mail da pessoa). */
+export function supportMailto(subject?: string, body?: string): string {
+  const params = [
+    subject ? `subject=${encodeURIComponent(subject)}` : '',
+    body ? `body=${encodeURIComponent(body)}` : '',
+  ].filter(Boolean);
+  return `mailto:${SUPPORT_EMAIL}${params.length ? `?${params.join('&')}` : ''}`;
 }

@@ -33,6 +33,8 @@ export interface BillingCommunity {
     billingCycle?: BillingCycle | null;
     graceEndsAt?: string | null;
     paidAccess?: boolean;
+    /** Fim do acesso pago, carência incluída (null = sem prazo ou já sem acesso). Servidor antigo: ausente */
+    accessEndsAt?: string | null;
     /** Piloto: acesso total sem prazo — não entra na cobrança */
     pilot?: boolean;
   } | null;
@@ -82,6 +84,8 @@ export interface BillingMe {
   payments: PlatformPayment[];
   /** Teste por pedido (contrato 5): disponível / já usado. Servidor antigo = null (sem botão) */
   trial: PlanTrialInfo | null;
+  /** Comunidades arquivadas ou inativas que ainda estão na assinatura (fora de `communities`) */
+  outsideCommunitiesInBilling: { id: string; name: string; priceCents: number | null }[];
 }
 
 /** Saneia a resposta (campos ausentes não quebram a tela). */
@@ -98,6 +102,11 @@ export function parseBillingMe(data: unknown): BillingMe | null {
     tiers: Array.isArray(d.tiers) ? d.tiers.filter((t: any) => t && typeof t.key === 'string') : [],
     payments: Array.isArray(d.payments) ? d.payments.filter((p: any) => p && typeof p.id === 'string') : [],
     trial: parsePlanTrial(d.trial),
+    outsideCommunitiesInBilling: Array.isArray(d.outsideCommunitiesInBilling)
+      ? d.outsideCommunitiesInBilling
+          .filter((c: any) => c && typeof c.id === 'string' && typeof c.name === 'string')
+          .map((c: any) => ({ id: c.id, name: c.name, priceCents: typeof c.priceCents === 'number' ? c.priceCents : null }))
+      : [],
   };
 }
 
@@ -108,8 +117,10 @@ export interface PlanSummary {
   free: number;
   /** Em teste do plano completo */
   trial: number;
-  /** Com plano contratado (em dia ou com pagamento em atraso) */
+  /** Com plano contratado (em dia ou com pagamento em atraso, ainda na carência) */
   paid: number;
+  /** Plano contratado que venceu e passou da carência: recursos do plano suspensos */
+  expired: number;
   /** Piloto: acesso total sem cobrança */
   pilot: number;
   /** Fim do teste mais próximo */
@@ -117,7 +128,7 @@ export interface PlanSummary {
 }
 
 export function summarizePlans(communities: BillingCommunity[]): PlanSummary {
-  const out: PlanSummary = { total: communities.length, free: 0, trial: 0, paid: 0, pilot: 0, trialEndsAt: null };
+  const out: PlanSummary = { total: communities.length, free: 0, trial: 0, paid: 0, expired: 0, pilot: 0, trialEndsAt: null };
   for (const c of communities) {
     const status = c.plan?.status ?? 'FREE';
     if (isPilot(c)) out.pilot += 1;
@@ -125,17 +136,39 @@ export function summarizePlans(communities: BillingCommunity[]): PlanSummary {
       out.trial += 1;
       const end = c.plan?.trialEndsAt ?? null;
       if (end && (!out.trialEndsAt || end < out.trialEndsAt)) out.trialEndsAt = end;
-    } else if (status === 'ACTIVE' || status === 'PAST_DUE') out.paid += 1;
-    else out.free += 1;
+    } else if (status === 'ACTIVE' || status === 'PAST_DUE') {
+      if (isPaidExpired(c)) out.expired += 1;
+      else out.paid += 1;
+    } else out.free += 1;
   }
   return out;
+}
+
+/**
+ * Plano contratado sem acesso: o backend não muda o status quando o período vence
+ * (o acesso é calculado pela data + carência), então quem diz é `paidAccess`.
+ */
+export function isPaidExpired(c: BillingCommunity): boolean {
+  const p = c.plan;
+  return !!p && (p.status === 'ACTIVE' || p.status === 'PAST_DUE') && p.paidAccess === false && !isPilot(c);
+}
+
+/** Fim do acesso pago (carência incluída); servidor antigo: fim da carência do período. */
+export function accessEnd(c: BillingCommunity): string | null {
+  const p = c.plan;
+  if (!p) return null;
+  return p.accessEndsAt !== undefined ? p.accessEndsAt : (p.graceEndsAt ?? null);
 }
 
 /** Piloto (ACTIVE sem prazo): acesso total, não entra em cobrança (o backend manda `pilot`). */
 export function isPilot(c: BillingCommunity): boolean {
   const p = c.plan;
   if (!p) return false;
-  if (typeof p.pilot === 'boolean') return p.pilot;
+  if (p.pilot === true) return true;
+  // Acesso pago sem plano nenhum só acontece na paróquia do piloto (comunidade criada
+  // depois da carga do piloto); servidor antigo mandava `pilot: false` nesse caso
+  if (p.paidAccess === true && (p.status ?? 'FREE') === 'FREE') return true;
+  if (typeof p.pilot === 'boolean') return false;
   return p.status === 'ACTIVE' && !p.currentPeriodEnd;
 }
 

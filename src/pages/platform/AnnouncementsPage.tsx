@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import TitleIcon from '../../components/TitleIcon';
+import { ModalCloseButton, useDialog } from '../../components/ui';
 import api from '../../services/api';
 import { notify } from '../../services/notification.service';
 import { dataHoraBR, mensagemDeErro } from './platformShared';
@@ -82,9 +83,18 @@ const AnnouncementsPage: React.FC = () => {
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
   const [form, setForm] = useState<FormState | null>(null);
+  const [formAlterado, setFormAlterado] = useState(false);
   const [erroForm, setErroForm] = useState('');
   const [salvando, setSalvando] = useState(false);
   const [excluindo, setExcluindo] = useState<string | null>(null);
+
+  const abrirForm = (inicial: FormState) => {
+    setErroForm('');
+    setFormAlterado(false);
+    setForm(inicial);
+  };
+  const fecharForm = () => setForm(null);
+  const dialog = useDialog({ open: !!form, onClose: fecharForm, isDirty: formAlterado, closeOnOverlay: !salvando });
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -104,7 +114,10 @@ const AnnouncementsPage: React.FC = () => {
     void carregar();
   }, [carregar]);
 
-  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => (f ? { ...f, [k]: v } : f));
+  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => {
+    setFormAlterado(true);
+    setForm((f) => (f ? { ...f, [k]: v } : f));
+  };
 
   const salvar = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -163,7 +176,7 @@ const AnnouncementsPage: React.FC = () => {
           <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando}>
             {carregando ? 'Atualizando…' : 'Atualizar'}
           </button>
-          <button type="button" className="pf-btn pf-btn-primario" onClick={() => { setErroForm(''); setForm(novoForm()); }}>
+          <button type="button" className="pf-btn pf-btn-primario" onClick={() => abrirForm(novoForm())}>
             Novo aviso
           </button>
         </div>
@@ -240,9 +253,8 @@ const AnnouncementsPage: React.FC = () => {
                         <button
                           type="button"
                           className="pf-btn pf-btn-mini"
-                          onClick={() => {
-                            setErroForm('');
-                            setForm({
+                          onClick={() =>
+                            abrirForm({
                               id: a.id,
                               title: a.title,
                               body: a.body,
@@ -250,8 +262,8 @@ const AnnouncementsPage: React.FC = () => {
                               audience: a.audience,
                               startsAt: paraCampo(a.startsAt),
                               endsAt: paraCampo(a.endsAt),
-                            });
-                          }}
+                            })
+                          }
                         >
                           Editar
                         </button>
@@ -274,59 +286,62 @@ const AnnouncementsPage: React.FC = () => {
       </div>
 
       {form && (
-        <div className="module-modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && !salvando && setForm(null)}>
-          <form className="module-modal" onSubmit={salvar} role="dialog" aria-modal="true" aria-labelledby="pf-aviso-titulo">
-            <h2 id="pf-aviso-titulo">{form.id ? 'Editar aviso' : 'Novo aviso'}</h2>
-            <div className="form-group">
-              <label htmlFor="pf-aviso-title">Título</label>
-              <input id="pf-aviso-title" value={form.title} maxLength={120} onChange={(e) => set('title', e.target.value)} />
-            </div>
-            <div className="form-group">
-              <label htmlFor="pf-aviso-body">Texto</label>
-              <textarea id="pf-aviso-body" rows={4} maxLength={1000} value={form.body} onChange={(e) => set('body', e.target.value)} />
-            </div>
-            <div className="form-row">
+        <div className="module-modal-overlay" {...dialog.overlayProps}>
+          <div className="module-modal" {...dialog.dialogProps}>
+            <ModalCloseButton onClick={fecharForm} />
+            <h2 {...dialog.titleProps}>{form.id ? 'Editar aviso' : 'Novo aviso'}</h2>
+            <form onSubmit={salvar}>
               <div className="form-group">
-                <label htmlFor="pf-aviso-kind">Tipo</label>
-                <select id="pf-aviso-kind" value={form.kind} onChange={(e) => set('kind', e.target.value as Kind)}>
-                  {(Object.keys(KIND_LABEL) as Kind[]).map((k) => (
-                    <option key={k} value={k}>
-                      {KIND_LABEL[k]}
-                    </option>
-                  ))}
-                </select>
+                <label htmlFor="pf-aviso-title">Título</label>
+                <input id="pf-aviso-title" value={form.title} maxLength={120} onChange={(e) => set('title', e.target.value)} />
               </div>
               <div className="form-group">
-                <label htmlFor="pf-aviso-aud">Para quem</label>
-                <select id="pf-aviso-aud" value={form.audience} onChange={(e) => set('audience', e.target.value as Audience)}>
-                  {(Object.keys(AUDIENCE_LABEL) as Audience[]).map((k) => (
-                    <option key={k} value={k}>
-                      {AUDIENCE_LABEL[k]}
-                    </option>
-                  ))}
-                </select>
+                <label htmlFor="pf-aviso-body">Texto</label>
+                <textarea id="pf-aviso-body" rows={4} maxLength={1000} value={form.body} onChange={(e) => set('body', e.target.value)} />
               </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label htmlFor="pf-aviso-ini">Início</label>
-                <input id="pf-aviso-ini" type="datetime-local" value={form.startsAt} onChange={(e) => set('startsAt', e.target.value)} />
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="pf-aviso-kind">Tipo</label>
+                  <select id="pf-aviso-kind" value={form.kind} onChange={(e) => set('kind', e.target.value as Kind)}>
+                    {(Object.keys(KIND_LABEL) as Kind[]).map((k) => (
+                      <option key={k} value={k}>
+                        {KIND_LABEL[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label htmlFor="pf-aviso-aud">Para quem</label>
+                  <select id="pf-aviso-aud" value={form.audience} onChange={(e) => set('audience', e.target.value as Audience)}>
+                    {(Object.keys(AUDIENCE_LABEL) as Audience[]).map((k) => (
+                      <option key={k} value={k}>
+                        {AUDIENCE_LABEL[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div className="form-group">
-                <label htmlFor="pf-aviso-fim">Fim (opcional)</label>
-                <input id="pf-aviso-fim" type="datetime-local" value={form.endsAt} onChange={(e) => set('endsAt', e.target.value)} />
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="pf-aviso-ini">Início</label>
+                  <input id="pf-aviso-ini" type="datetime-local" value={form.startsAt} onChange={(e) => set('startsAt', e.target.value)} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="pf-aviso-fim">Fim (opcional)</label>
+                  <input id="pf-aviso-fim" type="datetime-local" value={form.endsAt} onChange={(e) => set('endsAt', e.target.value)} />
+                </div>
               </div>
-            </div>
-            {erroForm && <p className="pf-erro">{erroForm}</p>}
-            <div className="modal-actions">
-              <button type="button" className="btn-cancel" onClick={() => setForm(null)} disabled={salvando}>
-                Cancelar
-              </button>
-              <button type="submit" className="btn-submit" disabled={salvando}>
-                {salvando ? 'Salvando…' : 'Salvar aviso'}
-              </button>
-            </div>
-          </form>
+              {erroForm && <p className="pf-erro" role="alert">{erroForm}</p>}
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={fecharForm} disabled={salvando}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-submit" disabled={salvando}>
+                  {salvando ? 'Salvando…' : 'Salvar aviso'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

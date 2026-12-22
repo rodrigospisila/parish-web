@@ -3,6 +3,18 @@ import TitleIcon from '../../components/TitleIcon';
 import api, { getErrorMessage } from '../../services/api';
 import { notify, confirm } from '../../services/notification.service';
 import { useAuth } from '../../contexts/AuthContext';
+import MemberPickerSelect from '../../components/team/MemberPickerSelect';
+import SearchSelect from '../../components/SearchSelect';
+import { isPagedResponse, useDebouncedValue } from '../../utils/useDebouncedValue';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  ErrorState,
+  CommunitySearchSelect,
+} from '../../components/ui';
 import './ModulePages.css';
 
 interface ClergyMessage {
@@ -32,11 +44,6 @@ interface PastoralOption {
   globalPastoral?: { name: string } | null;
 }
 
-interface MemberOption {
-  id: string;
-  fullName: string;
-}
-
 const AUDIENCE_META: Record<ClergyMessage['audience'], { label: string; color: string }> = {
   DIOCESE: { label: 'Diocese inteira', color: 'blue' },
   PARISH: { label: 'Paróquia inteira', color: 'blue' },
@@ -44,6 +51,9 @@ const AUDIENCE_META: Record<ClergyMessage['audience'], { label: string; color: s
   PASTORAL: { label: 'Pastoral', color: 'yellow' },
   MEMBER: { label: 'Pessoal', color: 'gray' },
 };
+
+/** Só link https vira botão/embed (mensagens antigas podem ter outro esquema, ex.: javascript:). */
+const isHttpsUrl = (url?: string | null): url is string => !!url && /^https:\/\//i.test(url.trim());
 
 /** Extrai o id de vídeo do YouTube para embed; null para outros provedores. */
 function youtubeEmbedUrl(url?: string | null): string | null {
@@ -60,16 +70,29 @@ const ClergyMessagesPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [feed, setFeed] = useState<ClergyMessage[]>([]);
   const [mine, setMine] = useState<ClergyMessage[]>([]);
+  const [loadError, setLoadError] = useState('');
 
-  const [communities, setCommunities] = useState<Option[]>([]);
   const [parishes, setParishes] = useState<Option[]>([]);
+  const [parishTotal, setParishTotal] = useState(0);
+  const [parishSearch, setParishSearch] = useState('');
+  const parishTerm = useDebouncedValue(parishSearch.trim(), 350);
+  // Nome da paróquia escolhida (a busca pode trocar a lista depois da escolha)
+  const [parishName, setParishName] = useState('');
   const [pastorals, setPastorals] = useState<PastoralOption[]>([]);
-  const [members, setMembers] = useState<MemberOption[]>([]);
+  // Nome da comunidade escolhida, para a confirmação do envio
+  const [communityName, setCommunityName] = useState('');
 
   const isDiocesanOrHigher = user?.role === 'DIOCESAN_ADMIN' || user?.role === 'SYSTEM_ADMIN';
+  // "Diocese inteira" exige a diocese de quem envia: a plataforma não tem
+  const canSendToDiocese = user?.role === 'DIOCESAN_ADMIN';
+
+  // Corrigir mensagem publicada: título, assinatura, texto e vídeo (o alcance não muda)
+  const [editing, setEditing] = useState<ClergyMessage | null>(null);
+  const [editForm, setEditForm] = useState({ title: '', senderTitle: '', body: '', videoUrl: '' });
+  const salvarEdicao = useSubmitLock();
 
   const [showComposer, setShowComposer] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const publicar = useSubmitLock();
   const [form, setForm] = useState({
     title: '',
     body: '',
@@ -81,6 +104,21 @@ const ClergyMessagesPage: React.FC = () => {
     communityPastoralId: '',
     memberId: '',
   });
+  const composerDialog = useDialog({
+    open: showComposer,
+    onClose: () => setShowComposer(false),
+    isDirty: !!(form.title.trim() || form.body.trim() || form.videoUrl.trim()),
+  });
+  const editDialog = useDialog({
+    open: !!editing,
+    onClose: () => setEditing(null),
+    isDirty:
+      !!editing &&
+      (editForm.title !== editing.title ||
+        editForm.senderTitle !== (editing.senderTitle ?? '') ||
+        editForm.body !== (editing.body ?? '') ||
+        editForm.videoUrl !== (editing.videoUrl ?? '')),
+  });
 
   const fetchData = useCallback(async () => {
     try {
@@ -89,8 +127,10 @@ const ClergyMessagesPage: React.FC = () => {
       const [feedRes, mineRes] = await Promise.all(requests);
       setFeed(feedRes.data);
       if (mineRes) setMine(mineRes.data);
+      setLoadError('');
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar mensagens'));
+      // Sem a lista, a tela mostra o erro com "Tentar de novo" em vez de "nenhuma mensagem"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar as mensagens.'));
     } finally {
       setLoading(false);
     }
@@ -100,14 +140,29 @@ const ClergyMessagesPage: React.FC = () => {
     fetchData();
   }, [fetchData]);
 
+  // Paróquias só quando a pessoa escolhe "Paróquia inteira": busca paginada no servidor
+  // (para a plataforma, a lista sem página seria o país inteiro)
+  const needsParishes = canSend && isDiocesanOrHigher && form.audience === 'PARISH';
   useEffect(() => {
-    if (!canSend) return;
-    api.get('/communities').then((res) => setCommunities(res.data)).catch(() => setCommunities([]));
-    api.get('/members').then((res) => setMembers(res.data)).catch(() => setMembers([]));
-    if (isDiocesanOrHigher) {
-      api.get('/parishes').then((res) => setParishes(res.data)).catch(() => setParishes([]));
-    }
-  }, [canSend, isDiocesanOrHigher]);
+    if (!needsParishes) return;
+    let cancelled = false;
+    api
+      .get('/parishes', { params: { page: 1, pageSize: 30, search: parishTerm || undefined } })
+      .then(({ data }) => {
+        if (cancelled) return;
+        const rows: Option[] = isPagedResponse<Option>(data) ? data.items : Array.isArray(data) ? data : [];
+        setParishes(rows);
+        setParishTotal(isPagedResponse<Option>(data) ? data.total : rows.length);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setParishes([]);
+        setParishTotal(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsParishes, parishTerm]);
 
   useEffect(() => {
     if (!form.communityId) {
@@ -120,30 +175,117 @@ const ClergyMessagesPage: React.FC = () => {
       .catch(() => setPastorals([]));
   }, [form.communityId]);
 
+  /** Para quem a mensagem vai, em palavras, e se gera aviso no celular */
+  const describeAudience = (): { target: string; push: boolean } => {
+    if (form.audience === 'DIOCESE') return { target: 'a diocese inteira', push: false };
+    if (form.audience === 'PARISH') {
+      return { target: parishName ? `a paróquia inteira: ${parishName}` : 'a paróquia inteira', push: false };
+    }
+    if (form.audience === 'COMMUNITY') {
+      return { target: `a comunidade inteira: ${communityName || 'comunidade escolhida'}`, push: true };
+    }
+    if (form.audience === 'PASTORAL') {
+      const pastoral = pastorals.find((p) => p.id === form.communityPastoralId)?.globalPastoral?.name;
+      return { target: `a pastoral: ${pastoral ?? 'pastoral escolhida'}`, push: true };
+    }
+    return { target: 'o membro escolhido', push: true };
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
-    try {
-      await api.post('/clergy-messages', {
-        title: form.title,
-        body: form.body || undefined,
-        videoUrl: form.videoUrl || undefined,
-        senderTitle: form.senderTitle || undefined,
-        audience: form.audience,
-        parishId: form.audience === 'PARISH' ? form.parishId || undefined : undefined,
-        communityId: form.audience === 'COMMUNITY' ? form.communityId || undefined : undefined,
-        communityPastoralId: form.audience === 'PASTORAL' ? form.communityPastoralId : undefined,
-        memberId: form.audience === 'MEMBER' ? form.memberId : undefined,
-      });
-      notify.success('Mensagem publicada!');
-      setShowComposer(false);
-      setForm({ title: '', body: '', videoUrl: '', senderTitle: form.senderTitle, audience: 'COMMUNITY', parishId: '', communityId: '', communityPastoralId: '', memberId: '' });
-      fetchData();
-    } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao publicar mensagem'));
-    } finally {
-      setSubmitting(false);
+    const videoUrl = form.videoUrl.trim();
+    if (!form.body.trim() && !videoUrl) {
+      notify.warning('Escreva a mensagem ou informe o link de um vídeo.');
+      return;
     }
+    if (videoUrl && !isHttpsUrl(videoUrl)) {
+      notify.warning('Link do vídeo inválido — use um endereço que comece com https://');
+      return;
+    }
+    if (form.audience === 'PARISH' && isDiocesanOrHigher && !form.parishId) {
+      notify.warning('Escolha a paróquia.');
+      return;
+    }
+    if ((form.audience === 'COMMUNITY' || form.audience === 'PASTORAL') && !form.communityId) {
+      notify.warning('Escolha a comunidade.');
+      return;
+    }
+    if (form.audience === 'MEMBER' && !form.memberId) {
+      notify.warning('Escolha o membro que vai receber a mensagem.');
+      return;
+    }
+    const { target, push } = describeAudience();
+    const ok = await confirmAction({
+      title: `Enviar para ${target}?`,
+      text: push
+        ? 'Quem recebe ganha um aviso no celular. O alcance não pode ser mudado depois.'
+        : 'A mensagem aparece no feed de todos. O alcance não pode ser mudado depois.',
+      confirmLabel: 'Publicar',
+      cancelLabel: 'Revisar',
+    });
+    if (!ok) return;
+    await publicar.run(async () => {
+      try {
+        await api.post('/clergy-messages', {
+          title: form.title,
+          body: form.body || undefined,
+          videoUrl: videoUrl || undefined,
+          senderTitle: form.senderTitle || undefined,
+          audience: form.audience,
+          parishId: form.audience === 'PARISH' ? form.parishId || undefined : undefined,
+          communityId: form.audience === 'COMMUNITY' ? form.communityId || undefined : undefined,
+          communityPastoralId: form.audience === 'PASTORAL' ? form.communityPastoralId : undefined,
+          memberId: form.audience === 'MEMBER' ? form.memberId : undefined,
+        });
+        notify.success('Mensagem publicada!');
+        setShowComposer(false);
+        setForm({ title: '', body: '', videoUrl: '', senderTitle: form.senderTitle, audience: 'COMMUNITY', parishId: '', communityId: '', communityPastoralId: '', memberId: '' });
+        setCommunityName('');
+        setParishName('');
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível publicar a mensagem.'));
+      }
+    });
+  };
+
+  const openEdit = (message: ClergyMessage) => {
+    setEditing(message);
+    setEditForm({
+      title: message.title,
+      senderTitle: message.senderTitle ?? '',
+      body: message.body ?? '',
+      videoUrl: message.videoUrl ?? '',
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    const videoUrl = editForm.videoUrl.trim();
+    if (!editForm.body.trim() && !videoUrl) {
+      notify.warning('Escreva a mensagem ou informe o link de um vídeo.');
+      return;
+    }
+    if (videoUrl && !isHttpsUrl(videoUrl)) {
+      notify.warning('Link do vídeo inválido — use um endereço que comece com https://');
+      return;
+    }
+    await salvarEdicao.run(async () => {
+      try {
+        await api.patch(`/clergy-messages/${editing.id}`, {
+          title: editForm.title.trim(),
+          senderTitle: editForm.senderTitle.trim() || null,
+          body: editForm.body.trim() || null,
+          videoUrl: videoUrl || null,
+        });
+        notify.success('Mensagem corrigida.');
+        setEditing(null);
+        fetchData();
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a mensagem.'));
+      }
+    });
   };
 
   const handleDelete = async (message: ClergyMessage) => {
@@ -154,7 +296,7 @@ const ClergyMessagesPage: React.FC = () => {
       notify.success('Mensagem removida.');
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao remover mensagem'));
+      notify.error(getErrorMessage(error, 'Não foi possível remover a mensagem.'));
     }
   };
 
@@ -175,8 +317,8 @@ const ClergyMessagesPage: React.FC = () => {
     return (
       <div key={message.id} className="module-card" style={{ maxWidth: 720 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          <span className="status-badge blue">📜 {message.senderLabel || 'Palavra Pastoral'}</span>
-          <span className={`status-badge ${meta.color}`}>{meta.label}: {targetLabel(message)}</span>
+          <span className="status-badge blue">📜 {message.senderLabel || 'Palavra pastoral'}</span>
+          <span className={`status-badge ${meta.color} status-badge--wrap`}>{meta.label}: {targetLabel(message)}</span>
         </div>
         <h3 style={{ margin: '0.5rem 0 0.15rem 0' }}>{message.title}</h3>
         <p style={{ color: '#888', fontSize: '0.85rem' }}>
@@ -194,14 +336,15 @@ const ClergyMessagesPage: React.FC = () => {
             />
           </div>
         ) : (
-          message.videoUrl && (
-            <a className="btn-small" style={{ textDecoration: 'none', alignSelf: 'flex-start' }} href={message.videoUrl} target="_blank" rel="noreferrer">
+          isHttpsUrl(message.videoUrl) && (
+            <a className="btn-small" style={{ textDecoration: 'none', alignSelf: 'flex-start' }} href={message.videoUrl.trim()} target="_blank" rel="noreferrer">
               ▶️ Assistir vídeo
             </a>
           )
         )}
         {manageable && (
           <div className="card-footer">
+            <button className="btn-small" onClick={() => openEdit(message)}>Editar</button>
             <button className="btn-small danger" onClick={() => handleDelete(message)}>Excluir</button>
           </div>
         )}
@@ -214,7 +357,7 @@ const ClergyMessagesPage: React.FC = () => {
   return (
     <div className="module-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="sacerdote" /> Palavra Pastoral</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="sacerdote" /> Palavra pastoral</h1>
         <div className="header-actions">
           {canSend && (
             <button className="btn-primary" onClick={() => setShowComposer(true)}>+ Nova Mensagem</button>
@@ -224,36 +367,49 @@ const ClergyMessagesPage: React.FC = () => {
 
       {canSend && (
         <div className="module-tabs">
-          <button className={`tab-btn ${tab === 'feed' ? 'active' : ''}`} onClick={() => setTab('feed')}>
+          <button className={`tab-btn ${tab === 'feed' ? 'active' : ''}`} aria-pressed={tab === 'feed'} onClick={() => setTab('feed')}>
             Feed ({feed.length})
           </button>
-          <button className={`tab-btn ${tab === 'mine' ? 'active' : ''}`} onClick={() => setTab('mine')}>
+          <button className={`tab-btn ${tab === 'mine' ? 'active' : ''}`} aria-pressed={tab === 'mine'} onClick={() => setTab('mine')}>
             Minhas mensagens ({mine.length})
           </button>
         </div>
       )}
 
+      {loadError && (
+        <ErrorState
+          title="Não foi possível carregar as mensagens"
+          message={loadError}
+          onRetry={() => {
+            setLoading(true);
+            void fetchData();
+          }}
+        />
+      )}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         {(tab === 'feed' ? feed : mine).map((message) => renderMessageCard(message, tab === 'mine'))}
       </div>
-      {(tab === 'feed' ? feed : mine).length === 0 && (
+      {!loadError && (tab === 'feed' ? feed : mine).length === 0 && (
         <div className="empty-state">
           {tab === 'feed' ? 'Nenhuma mensagem para você ainda.' : 'Você ainda não publicou mensagens.'}
         </div>
       )}
 
       {showComposer && (
-        <div className="module-modal-overlay" onClick={() => setShowComposer(false)}>
-          <div className="module-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Nova mensagem</h2>
+        <div className="module-modal-overlay" {...composerDialog.overlayProps}>
+          <div className="module-modal" {...composerDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowComposer(false)} />
+            <h2 {...composerDialog.titleProps}>Nova mensagem</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label>Título *</label>
-                <input type="text" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+                <label htmlFor="mensagem-titulo">Título *</label>
+                <input id="mensagem-titulo" type="text" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
               </div>
               <div className="form-group">
-                <label>Assinatura pastoral</label>
+                <label htmlFor="mensagem-assinatura">Assinatura pastoral</label>
                 <input
+                  id="mensagem-assinatura"
                   type="text"
                   placeholder='Ex.: "Pe. João — Pároco", "Dom Carlos", "Diác. José"'
                   value={form.senderTitle}
@@ -261,57 +417,71 @@ const ClergyMessagesPage: React.FC = () => {
                 />
               </div>
               <div className="form-group">
-                <label>Mensagem</label>
-                <textarea rows={5} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
+                <label htmlFor="mensagem-texto">Mensagem (ou um link de vídeo abaixo)</label>
+                <textarea id="mensagem-texto" rows={5} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
               </div>
               <div className="form-group">
-                <label>Link de vídeo (YouTube etc.)</label>
-                <input type="url" placeholder="https://youtube.com/..." value={form.videoUrl} onChange={(e) => setForm({ ...form, videoUrl: e.target.value })} />
+                <label htmlFor="mensagem-video">Link de vídeo (YouTube etc.)</label>
+                <input id="mensagem-video" type="url" placeholder="https://youtube.com/..." value={form.videoUrl} onChange={(e) => setForm({ ...form, videoUrl: e.target.value })} />
               </div>
 
               <div className="form-group">
-                <label>Enviar para *</label>
-                <select value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })}>
+                <label htmlFor="mensagem-publico">Enviar para *</label>
+                <select id="mensagem-publico" value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })}>
                   <option value="COMMUNITY">Comunidade inteira</option>
                   <option value="PASTORAL">Uma pastoral</option>
                   <option value="MEMBER">Um membro</option>
                   {(user?.role === 'PARISH_ADMIN' || user?.role === 'DIOCESAN_ADMIN' || user?.role === 'SYSTEM_ADMIN') && (
                     <option value="PARISH">Paróquia inteira</option>
                   )}
-                  {(user?.role === 'DIOCESAN_ADMIN' || user?.role === 'SYSTEM_ADMIN') && (
-                    <option value="DIOCESE">Diocese inteira</option>
-                  )}
+                  {canSendToDiocese && <option value="DIOCESE">Diocese inteira</option>}
                 </select>
               </div>
 
               {form.audience === 'PARISH' && isDiocesanOrHigher && (
                 <div className="form-group">
-                  <label>Paróquia *</label>
-                  <select required value={form.parishId} onChange={(e) => setForm({ ...form, parishId: e.target.value })}>
-                    <option value="">Selecione</option>
-                    {parishes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select>
+                  <label htmlFor="mensagem-paroquia">Paróquia *</label>
+                  <SearchSelect
+                    id="mensagem-paroquia"
+                    options={[
+                      ...(form.parishId && parishName && !parishes.some((p) => p.id === form.parishId)
+                        ? [{ value: form.parishId, label: parishName }]
+                        : []),
+                      ...parishes.map((p) => ({ value: p.id, label: p.name })),
+                    ]}
+                    value={form.parishId}
+                    onChange={(parishId) => {
+                      setForm({ ...form, parishId });
+                      setParishName(parishId ? parishes.find((p) => p.id === parishId)?.name ?? parishName : '');
+                    }}
+                    placeholder="Selecione a paróquia"
+                    searchPlaceholder="Buscar paróquia pelo nome ou cidade..."
+                    onSearchChange={setParishSearch}
+                    footer={parishTotal > parishes.length ? `${parishes.length} de ${parishTotal} — digite para refinar` : undefined}
+                  />
                 </div>
               )}
 
               {(form.audience === 'COMMUNITY' || form.audience === 'PASTORAL') && (
                 <div className="form-group">
-                  <label>Comunidade *</label>
-                  <select
-                    required
+                  <label htmlFor="mensagem-comunidade">Comunidade *</label>
+                  <CommunitySearchSelect
+                    id="mensagem-comunidade"
                     value={form.communityId}
-                    onChange={(e) => setForm({ ...form, communityId: e.target.value, communityPastoralId: '' })}
-                  >
-                    <option value="">Selecione</option>
-                    {communities.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
+                    onChange={(communityId, community) => {
+                      setForm({ ...form, communityId, communityPastoralId: '' });
+                      setCommunityName(community?.name ?? '');
+                    }}
+                    placeholder="Selecione a comunidade"
+                    searchPlaceholder="Buscar comunidade..."
+                  />
                 </div>
               )}
 
               {form.audience === 'PASTORAL' && (
                 <div className="form-group">
-                  <label>Pastoral *</label>
-                  <select required value={form.communityPastoralId} onChange={(e) => setForm({ ...form, communityPastoralId: e.target.value })}>
+                  <label htmlFor="mensagem-pastoral">Pastoral *</label>
+                  <select id="mensagem-pastoral" required value={form.communityPastoralId} onChange={(e) => setForm({ ...form, communityPastoralId: e.target.value })}>
                     <option value="">Selecione</option>
                     {pastorals.map((p) => <option key={p.id} value={p.id}>{p.globalPastoral?.name ?? 'Pastoral'}</option>)}
                   </select>
@@ -320,11 +490,15 @@ const ClergyMessagesPage: React.FC = () => {
 
               {form.audience === 'MEMBER' && (
                 <div className="form-group">
-                  <label>Membro *</label>
-                  <select required value={form.memberId} onChange={(e) => setForm({ ...form, memberId: e.target.value })}>
-                    <option value="">Selecione</option>
-                    {members.map((m) => <option key={m.id} value={m.id}>{m.fullName}</option>)}
-                  </select>
+                  <label htmlFor="mensagem-membro">Membro *</label>
+                  <MemberPickerSelect
+                    id="mensagem-membro"
+                    serverSearch
+                    localOptions={[]}
+                    value={form.memberId}
+                    onChange={(memberId) => setForm({ ...form, memberId })}
+                    placeholder="Escolha o membro"
+                  />
                 </div>
               )}
 
@@ -332,11 +506,70 @@ const ClergyMessagesPage: React.FC = () => {
                 Membro, pastoral e comunidade recebem notificação push. Paróquia/diocese inteira aparecem no feed.
               </p>
 
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={() => setShowComposer(false)}>Cancelar</button>
-                <button type="submit" className="btn-submit" disabled={submitting}>
-                  {submitting ? 'Publicando...' : 'Publicar'}
-                </button>
+                <SubmitButton className="btn-submit" busy={publicar.busy} busyLabel="Publicando…">
+                  Publicar
+                </SubmitButton>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <div className="module-modal-overlay" {...editDialog.overlayProps}>
+          <div className="module-modal" {...editDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setEditing(null)} />
+            <h2 {...editDialog.titleProps}>Corrigir mensagem</h2>
+            <p style={{ color: '#666', marginTop: '-0.75rem', marginBottom: '1rem', fontSize: '0.9rem' }}>
+              O alcance continua o mesmo ({AUDIENCE_META[editing.audience].label}: {targetLabel(editing)}) e não sai
+              novo aviso no celular.
+            </p>
+            <form onSubmit={handleSaveEdit}>
+              <div className="form-group">
+                <label htmlFor="mensagem-editar-titulo">Título *</label>
+                <input
+                  id="mensagem-editar-titulo"
+                  type="text"
+                  required
+                  value={editForm.title}
+                  onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="mensagem-editar-assinatura">Assinatura pastoral</label>
+                <input
+                  id="mensagem-editar-assinatura"
+                  type="text"
+                  value={editForm.senderTitle}
+                  onChange={(e) => setEditForm({ ...editForm, senderTitle: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="mensagem-editar-texto">Mensagem (ou um link de vídeo abaixo)</label>
+                <textarea
+                  id="mensagem-editar-texto"
+                  rows={5}
+                  value={editForm.body}
+                  onChange={(e) => setEditForm({ ...editForm, body: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="mensagem-editar-video">Link de vídeo (YouTube etc.)</label>
+                <input
+                  id="mensagem-editar-video"
+                  type="url"
+                  placeholder="https://youtube.com/..."
+                  value={editForm.videoUrl}
+                  onChange={(e) => setEditForm({ ...editForm, videoUrl: e.target.value })}
+                />
+              </div>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={() => setEditing(null)}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={salvarEdicao.busy} busyLabel="Salvando…">
+                  Salvar
+                </SubmitButton>
               </div>
             </form>
           </div>

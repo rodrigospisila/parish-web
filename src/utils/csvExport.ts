@@ -91,16 +91,6 @@ export const MEMBER_TYPE_CSV: Record<string, string> = {
   CANDIDATE: 'Candidato/formando',
 };
 
-export const USER_ROLE_CSV: Record<string, string> = {
-  SYSTEM_ADMIN: 'Administrador do Sistema',
-  DIOCESAN_ADMIN: 'Administrador Diocesano',
-  PARISH_ADMIN: 'Administrador Paroquial',
-  COMMUNITY_COORDINATOR: 'Coordenador de Comunidade',
-  PASTORAL_COORDINATOR: 'Coordenador de Pastoral',
-  VOLUNTEER: 'Voluntário',
-  FAITHFUL: 'Fiel',
-};
-
 export const GENDER_CSV: Record<string, string> = {
   MALE: 'Masculino',
   FEMALE: 'Feminino',

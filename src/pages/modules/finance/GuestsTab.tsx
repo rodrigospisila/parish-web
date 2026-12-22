@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../../../services/api';
 import { notify } from '../../../services/notification.service';
-import { DateInput } from '../../../components/DateInput';
-import { formatBRL, friendlyError, providerStatusLabel } from './financeShared';
+import { DateInput, MonthInput } from '../../../components/DateInput';
+import { useDialog, ModalCloseButton, confirmAction, ErrorState, LoadingState } from '../../../components/ui';
+import { useDebouncedValue } from '../../../utils/useDebouncedValue';
+import { askReason, formatBRL, friendlyError, plural, providerStatusLabel } from './financeShared';
 
 /**
  * Aba "Visitantes" do Financeiro (D4.6): ofertas feitas pela página pública /doar/:parishId
@@ -40,6 +42,8 @@ export interface GuestGift {
   declaredAt: string | null;
   confirmedAt: string | null;
   createdAt: string;
+  /** Encerrada pelo prazo mas ainda pode ter sido paga (Pix estático ou divergência): só "Confirmar" (ausente em servidor antigo) */
+  confirmableAfterExpiry?: boolean;
 }
 
 interface GuestsTabProps {
@@ -76,6 +80,8 @@ const isMismatch = (gift: GuestGift) => gift.method === 'GATEWAY' && gift.provid
 // A tesouraria confirma à mão o Pix estático, a divergência de valor ou a cobrança que nem
 // chegou a existir no provedor (sem situação registrada)
 const needsManualCheck = (gift: GuestGift) => isOpen(gift) && (gift.method !== 'GATEWAY' || isMismatch(gift) || !gift.providerStatus);
+// Encerrada pelo prazo sem conferência: se o Pix aparecer no extrato, ainda se confirma (sem "Não localizado")
+const isConfirmableExpired = (gift: GuestGift) => gift.status === 'CANCELLED' && gift.confirmableAfterExpiry === true;
 const canSync = (gift: GuestGift) => gift.method === 'GATEWAY' && isOpen(gift) && !!gift.providerStatus && !isMismatch(gift);
 
 const TZ = 'America/Sao_Paulo';
@@ -88,13 +94,21 @@ const formatDateTime = (value: string | null | undefined): string => {
   return parsed.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ });
 };
 
+/** GET /tithe/guests devolve no máximo 300 ofertas */
+const MAX_GUESTS_LISTED = 300;
+
 const hintStyle: React.CSSProperties = { fontSize: '0.82rem', color: '#666', margin: '0.35rem 0 0' };
 const smallStyle: React.CSSProperties = { fontSize: '0.78rem', color: '#666' };
 
 const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
   const [status, setStatus] = useState<GuestFilter>('DECLARED');
+  // Filtros (a API devolve no máximo 300): mês em que a oferta foi feita e nome, e-mail ou identificador do Pix
+  const [month, setMonth] = useState('');
+  const [search, setSearch] = useState('');
+  const query = useDebouncedValue(search.trim(), 400);
   const [gifts, setGifts] = useState<GuestGift[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   // Confirmação num modal (data em que caiu + valor pago) — nada de window.prompt para o valor
   const [confirmTarget, setConfirmTarget] = useState<GuestGift | null>(null);
@@ -113,17 +127,20 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
       return;
     }
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await api.get<GuestGift[]>('/tithe/guests', { params: { parishId, status } });
+      const res = await api.get<GuestGift[]>('/tithe/guests', {
+        params: { parishId, status, month: month || undefined, q: query.length >= 2 ? query : undefined },
+      });
       if (requestId !== requestRef.current) return;
       setGifts(Array.isArray(res.data) ? res.data : []);
     } catch (error) {
       if (requestId !== requestRef.current) return;
-      notify.error(friendlyError(error, 'Erro ao carregar as ofertas de visitantes'));
+      setLoadError(friendlyError(error, 'Não foi possível carregar as ofertas de visitantes'));
     } finally {
       if (requestId === requestRef.current) setLoading(false);
     }
-  }, [parishId, status]);
+  }, [parishId, status, month, query]);
 
   useEffect(() => {
     void fetchGuests();
@@ -134,15 +151,9 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
     setConfirmTarget(null);
   }, [parishId]);
 
-  // Escape fecha o modal de confirmação
-  useEffect(() => {
-    if (!confirmTarget) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setConfirmTarget(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmTarget]);
+  // Esc, × e clique no fundo fecham o modal de confirmação
+  const closeConfirm = () => setConfirmTarget(null);
+  const confirmDialog = useDialog({ open: !!confirmTarget, onClose: closeConfirm });
 
   const copyLink = async () => {
     if (!publicLink) return;
@@ -157,7 +168,8 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
   };
 
   const openConfirm = (gift: GuestGift) => {
-    setConfirmForm({ date: todayIso(), amountPaid: String(gift.amount) });
+    // Divergência: o provedor informou outro valor — o que caiu é digitado, nunca o gerado
+    setConfirmForm({ date: todayIso(), amountPaid: isMismatch(gift) ? '' : String(gift.amount) });
     setConfirmTarget(gift);
   };
 
@@ -194,7 +206,7 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
       setConfirmTarget(null);
       await fetchGuests();
     } catch (error) {
-      notify.error(friendlyError(error, 'Erro ao confirmar a oferta'));
+      notify.error(friendlyError(error, 'Não foi possível confirmar a oferta. Tente de novo.'));
     } finally {
       setBusyId(null);
     }
@@ -205,17 +217,24 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
     // Divergência: o provedor consta pago — encerrar sem lançar precisa de aviso explícito
     if (
       mismatch &&
-      !window.confirm(
-        `Atenção: o provedor consta este pagamento como PAGO${gift.note ? ` (${gift.note})` : ''}. ` +
-          'Encerrar sem lançar no Financeiro? O valor recebido não será contabilizado nesta oferta.',
-      )
+      !(await confirmAction({
+        title: 'Encerrar sem lançar no Financeiro?',
+        text:
+          `Atenção: no provedor, este pagamento consta como PAGO${gift.note ? ` (${gift.note})` : ''}. ` +
+          'O valor recebido não será contabilizado nesta oferta.',
+        confirmLabel: 'Encerrar sem lançar',
+        danger: true,
+      }))
     ) {
       return;
     }
-    const typed = window.prompt(
-      'Motivo (fica registrado na oferta):',
-      mismatch ? 'Divergência de valor com o provedor — encerrada sem lançamento' : `${methodName(gift)} não localizado no extrato`,
-    );
+    const typed = await askReason({
+      title: mismatch ? 'Motivo do encerramento' : `${methodName(gift)} não localizado`,
+      text: 'O motivo fica registrado na oferta.',
+      label: 'Motivo',
+      initial: mismatch ? 'Divergência de valor com o provedor — encerrada sem lançamento' : `${methodName(gift)} não localizado no extrato`,
+      confirmLabel: mismatch ? 'Encerrar' : 'Marcar como não localizado',
+    });
     if (typed === null) return;
     setBusyId(gift.id);
     try {
@@ -223,7 +242,7 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
       notify.success(mismatch ? 'Oferta encerrada sem lançamento no Financeiro' : `${methodName(gift)} marcado como não localizado`);
       await fetchGuests();
     } catch (error) {
-      notify.error(friendlyError(error, 'Erro ao processar'));
+      notify.error(friendlyError(error, 'Não foi possível registrar. Tente de novo.'));
     } finally {
       setBusyId(null);
     }
@@ -250,7 +269,7 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
       }
       await fetchGuests();
     } catch (error) {
-      notify.error(friendlyError(error, 'Erro ao consultar o provedor'));
+      notify.error(friendlyError(error, 'Não foi possível consultar o provedor. Tente de novo.'));
     } finally {
       setBusyId(null);
     }
@@ -267,10 +286,16 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
         notify.warning('Não foi possível enviar o recibo — confira o e-mail do visitante e o serviço de e-mail do servidor');
       }
     } catch (error) {
-      notify.error(friendlyError(error, 'Erro ao reenviar o recibo'));
+      notify.error(friendlyError(error, 'Não foi possível reenviar o recibo. Tente de novo.'));
     } finally {
       setBusyId(null);
     }
+  };
+
+  const filtered = !!(month || query);
+  const clearFilters = () => {
+    setMonth('');
+    setSearch('');
   };
 
   const receiptCell = (gift: GuestGift) => {
@@ -318,20 +343,48 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
+            <MonthInput className="filter-input" aria-label="Mês da oferta" placeholder="Mês (mm/aaaa)" value={month} onChange={setMonth} />
+            <input
+              type="search"
+              className="filter-input"
+              aria-label="Buscar por nome, e-mail ou identificador do Pix"
+              placeholder="Nome, e-mail ou identificador do Pix"
+              maxLength={80}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {filtered && (
+              <button type="button" className="btn-small" onClick={clearFilters}>Limpar filtros</button>
+            )}
             <button type="button" className="btn-small" onClick={() => void fetchGuests()} disabled={loading}>↻ Atualizar</button>
           </div>
 
-          {loading && gifts.length === 0 && <div className="loading">Carregando...</div>}
-          {!loading && gifts.length === 0 && (
-            <p style={{ color: '#666' }}>
-              {status === 'DECLARED' ? 'Nenhuma oferta de visitante aguardando conferência.' : 'Nada por aqui.'}
+          {!loading && !loadError && gifts.length > 0 && (
+            <p style={{ fontSize: '0.85rem', color: 'var(--parish-text-muted)', margin: '0 0 0.6rem' }} role="status">
+              {gifts.length >= MAX_GUESTS_LISTED
+                ? `Mostrando as ${MAX_GUESTS_LISTED} ofertas mais recentes — filtre por mês ou nome para ver as demais.`
+                : `${gifts.length} ${plural(gifts.length, 'oferta', 'ofertas')}`}
             </p>
           )}
-          {gifts.length > 0 && (
+          {loading && gifts.length === 0 && <LoadingState compact label="Carregando as ofertas…" />}
+          {!loading && loadError && (
+            <ErrorState title="Não foi possível carregar as ofertas" message={loadError} onRetry={() => void fetchGuests()} />
+          )}
+          {!loading && !loadError && gifts.length === 0 && (
+            <p style={{ color: '#666' }}>
+              {filtered
+                ? 'Nenhuma oferta com esses filtros.'
+                : status === 'DECLARED'
+                  ? 'Nenhuma oferta de visitante aguardando conferência.'
+                  : 'Nada por aqui.'}
+            </p>
+          )}
+          {!loadError && gifts.length > 0 && (
             <div className="table-container">
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th>Ações</th>
                     <th>Quando</th>
                     <th>Nome</th>
                     <th>E-mail</th>
@@ -342,7 +395,6 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                     <th>Mensagem / intenção</th>
                     <th>Situação</th>
                     <th>Recibo</th>
-                    <th>Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -351,6 +403,55 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                     const busy = busyId === gift.id;
                     return (
                       <tr key={gift.id} style={isMismatch(gift) ? { background: '#fffbeb' } : undefined}>
+                        <td className="actions-cell">
+                          {needsManualCheck(gift) && (
+                            <>
+                              <button type="button" className="btn-small success" disabled={busyId !== null} onClick={() => openConfirm(gift)}>Confirmar</button>
+                              <button
+                                type="button"
+                                className="btn-small"
+                                disabled={busyId !== null}
+                                title={isMismatch(gift) ? 'No provedor consta pago com outro valor; encerra sem lançar no Financeiro' : undefined}
+                                onClick={() => void reject(gift)}
+                              >
+                                {isMismatch(gift) ? 'Encerrar sem lançar' : 'Não localizado'}
+                              </button>
+                            </>
+                          )}
+                          {isConfirmableExpired(gift) && (
+                            <button
+                              type="button"
+                              className="btn-small success"
+                              disabled={busyId !== null}
+                              title="Encerrada pelo prazo: confirme só se o pagamento aparece no extrato"
+                              onClick={() => openConfirm(gift)}
+                            >
+                              Confirmar
+                            </button>
+                          )}
+                          {canSync(gift) && (
+                            <button
+                              type="button"
+                              className="btn-small"
+                              disabled={busyId !== null}
+                              title="A confirmação é automática; consulte se estiver demorando"
+                              onClick={() => void sync(gift)}
+                            >
+                              {busy ? 'Consultando...' : 'Consultar provedor'}
+                            </button>
+                          )}
+                          {gift.status === 'CONFIRMED' && (
+                            <button
+                              type="button"
+                              className="btn-small"
+                              disabled={busyId !== null || !gift.email}
+                              title={gift.email ? `Reenvia o recibo para ${gift.email}` : 'Visitante sem e-mail'}
+                              onClick={() => void resendReceipt(gift)}
+                            >
+                              {busy ? 'Enviando...' : '✉ Reenviar recibo'}
+                            </button>
+                          )}
+                        </td>
                         <td>
                           {formatDateTime(gift.declaredAt ?? gift.createdAt)}
                           {!gift.declaredAt && gift.status === 'CREATED' && <div style={smallStyle}>gerada, ainda não informada</div>}
@@ -384,49 +485,14 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                         <td>
                           <span className={`status-badge ${badge.color}`}>{badge.label}</span>
                           {gift.note && gift.status === 'CANCELLED' ? <div style={{ fontSize: '0.75rem', color: '#888' }}>{gift.note}</div> : null}
-                          {isMismatch(gift) && gift.note ? (
+                          {isConfirmableExpired(gift) && (
+                            <div style={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600 }}>Se o pagamento caiu no extrato, ainda dá para confirmar</div>
+                          )}
+                          {isMismatch(gift) && gift.note && gift.status !== 'CANCELLED' ? (
                             <div style={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600 }}>⚠ Provedor informou: {gift.note}</div>
                           ) : null}
                         </td>
                         <td>{receiptCell(gift)}</td>
-                        <td className="actions-cell">
-                          {needsManualCheck(gift) && (
-                            <>
-                              <button type="button" className="btn-small success" disabled={busyId !== null} onClick={() => openConfirm(gift)}>Confirmar</button>
-                              <button
-                                type="button"
-                                className="btn-small"
-                                disabled={busyId !== null}
-                                title={isMismatch(gift) ? 'O provedor consta pago com outro valor; encerra sem lançar no Financeiro' : undefined}
-                                onClick={() => void reject(gift)}
-                              >
-                                {isMismatch(gift) ? 'Encerrar sem lançar' : 'Não localizado'}
-                              </button>
-                            </>
-                          )}
-                          {canSync(gift) && (
-                            <button
-                              type="button"
-                              className="btn-small"
-                              disabled={busyId !== null}
-                              title="O provedor confirma sozinho; consulte se o webhook atrasou"
-                              onClick={() => void sync(gift)}
-                            >
-                              {busy ? 'Consultando...' : 'Consultar provedor'}
-                            </button>
-                          )}
-                          {gift.status === 'CONFIRMED' && (
-                            <button
-                              type="button"
-                              className="btn-small"
-                              disabled={busyId !== null || !gift.email}
-                              title={gift.email ? `Reenvia o recibo para ${gift.email}` : 'Visitante sem e-mail'}
-                              onClick={() => void resendReceipt(gift)}
-                            >
-                              {busy ? 'Enviando...' : '✉ Reenviar recibo'}
-                            </button>
-                          )}
-                        </td>
                       </tr>
                     );
                   })}
@@ -438,15 +504,21 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
       )}
 
       {confirmTarget && (
-        <div className="module-modal-overlay" onClick={() => setConfirmTarget(null)}>
-          <div className="module-modal" role="dialog" aria-modal="true" aria-labelledby="guest-confirm-title" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
-            <h2 id="guest-confirm-title">Confirmar oferta de visitante</h2>
+        <div className="module-modal-overlay" {...confirmDialog.overlayProps}>
+          <div className="module-modal" {...confirmDialog.dialogProps} style={{ maxWidth: 520 }}>
+            <ModalCloseButton onClick={closeConfirm} />
+            <h2 {...confirmDialog.titleProps}>Confirmar oferta de visitante</h2>
             <p style={{ fontSize: '0.85rem', color: '#666' }}>
               {confirmTarget.name} · {methodName(confirmTarget)} · {formatBRL(confirmTarget.amount)}
               {confirmTarget.txid ? ` · id ${confirmTarget.txid}` : ''}
               {confirmTarget.campaign ? ` · campanha ${confirmTarget.campaign.name}` : ''}
             </p>
-            {isMismatch(confirmTarget) && confirmTarget.note ? (
+            {isConfirmableExpired(confirmTarget) ? (
+              <p style={{ fontSize: '0.85rem', color: '#b45309', fontWeight: 600 }}>
+                ⚠ Esta oferta foi encerrada pelo prazo. Confirme só se o pagamento aparece no extrato
+                {isMismatch(confirmTarget) ? ', e informe o valor que realmente caiu (o provedor informou um valor diferente)' : ''}.
+              </p>
+            ) : isMismatch(confirmTarget) && confirmTarget.note ? (
               <p style={{ fontSize: '0.85rem', color: '#b45309', fontWeight: 600 }}>
                 ⚠ Provedor informou: {confirmTarget.note} — confira o valor que caiu antes de lançar.
               </p>
@@ -467,8 +539,8 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                   ? `O recibo vai por e-mail para ${confirmTarget.email} assim que confirmar.`
                   : 'Visitante sem e-mail: não há recibo para enviar.'}
               </p>
-              <div className="modal-actions">
-                <button type="button" className="btn-cancel" onClick={() => setConfirmTarget(null)}>Cancelar</button>
+              <div className="modal-actions ui-modal-footer">
+                <button type="button" className="btn-cancel" onClick={closeConfirm}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={busyId !== null}>{busyId ? 'Confirmando...' : 'Confirmar e lançar'}</button>
               </div>
             </form>

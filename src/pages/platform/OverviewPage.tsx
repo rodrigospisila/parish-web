@@ -19,7 +19,18 @@ interface Overview {
   parishesManaged: number;
   claimsPending: number;
   leadsNew: number;
-  plans: { trial: number; active: number; pastDue: number; suspended: number };
+  plans: {
+    trial: number;
+    active: number;
+    pastDue: number;
+    suspended: number;
+    /** ACTIVE com preço > 0 (backend novo; null = API antiga) */
+    activePaying: number | null;
+    /** ACTIVE com preço 0: piloto e cortesia (backend novo) */
+    activeCourtesy: number | null;
+    /** PAST_DUE + ACTIVE com período vencido — o mesmo "Em atraso" de Planos (backend novo) */
+    periodOverdue: number | null;
+  };
   mrrCents: number;
   trialsEndingIn7d: number;
   usage7d: Array<{ name: string; count: number }>;
@@ -40,6 +51,9 @@ function parseOverview(data: any): Overview | null {
       active: n(data.plans?.active),
       pastDue: n(data.plans?.pastDue),
       suspended: n(data.plans?.suspended),
+      activePaying: typeof data.plans?.activePaying === 'number' ? data.plans.activePaying : null,
+      activeCourtesy: typeof data.plans?.activeCourtesy === 'number' ? data.plans.activeCourtesy : null,
+      periodOverdue: typeof data.plans?.periodOverdue === 'number' ? data.plans.periodOverdue : null,
     },
     mrrCents: n(data.mrrCents),
     trialsEndingIn7d: n(data.trialsEndingIn7d),
@@ -49,16 +63,31 @@ function parseOverview(data: any): Overview | null {
   };
 }
 
-/** "O que os bloqueios fariam" (30 dias): número ou objeto de contagens → total. */
-function totalBloqueios(v: unknown): number | null {
-  if (typeof v === 'number') return v;
-  if (v && typeof v === 'object') {
-    const obj = v as Record<string, unknown>;
-    if (typeof obj.total === 'number') return obj.total;
-    const nums = Object.values(obj).filter((x): x is number => typeof x === 'number');
-    return nums.length ? nums.reduce((a, b) => a + b, 0) : null;
+interface Bloqueios {
+  /** Bloqueios de plano (recurso pago e limite da faixa) que barraram de fato */
+  planoOn: number;
+  /** Bloqueios de plano só registrados (modo de registro: ninguém foi barrado) */
+  planoLog: number;
+  /** Aceite dos termos pendente (registro à parte, não é plano) */
+  termos: number;
+}
+
+/**
+ * Bloqueios dos últimos 30 dias separados por tipo e modo (byKind): plano
+ * barrado de fato, plano só registrado e aceite dos termos — nunca somados.
+ */
+function lerBloqueios(v: unknown): Bloqueios | null {
+  const porTipo = v && typeof v === 'object' ? (v as { byKind?: unknown }).byKind : null;
+  if (!Array.isArray(porTipo)) return null;
+  const b: Bloqueios = { planoOn: 0, planoLog: 0, termos: 0 };
+  for (const r of porTipo) {
+    const kind = typeof r?.kind === 'string' ? r.kind : '';
+    if (kind.startsWith('PLAN_')) {
+      if (r.mode === 'on') b.planoOn += n(r.count);
+      else b.planoLog += n(r.count);
+    } else if (kind === 'TERMS') b.termos += n(r.count);
   }
-  return null;
+  return b;
 }
 
 const JOB_TONE: Record<string, string> = { OK: 'green', RUNNING: 'blue', SKIPPED: 'gray', ERROR: 'red' };
@@ -90,7 +119,7 @@ const OverviewPage: React.FC = () => {
     void carregar();
   }, [carregar]);
 
-  const bloqueios = dados ? totalBloqueios(dados.enforcement30d) : null;
+  const bloqueios = dados ? lerBloqueios(dados.enforcement30d) : null;
   const usoTop = [...(dados?.usage7d ?? [])].sort((a, b) => b.count - a.count).slice(0, 10);
   const jobsComErro = (dados?.jobs ?? []).filter((j) => j.lastStatus === 'ERROR').length;
 
@@ -138,28 +167,35 @@ const OverviewPage: React.FC = () => {
               label="Testes acabando em 7 dias"
               value={num(dados.trialsEndingIn7d)}
               hint="comunidades para conversar"
-              onClick={() => navigate('/admin/platform/plans?status=TRIAL')}
+              onClick={() => navigate('/admin/platform/plans?endingInDays=7')}
             />
             <StatTile
               label="Planos em atraso"
-              value={num(dados.plans.pastDue)}
-              hint="cobrança vencida"
-              onClick={() => navigate('/admin/platform/plans?status=PAST_DUE')}
+              value={num(dados.plans.periodOverdue ?? dados.plans.pastDue)}
+              hint="período pago vencido"
+              onClick={() => navigate('/admin/platform/plans?overdue=1')}
             />
           </section>
 
           <h2 className="pf-secao-titulo pf-ov-titulo">Clientes e receita</h2>
           <section className="pf-kpis pf-kpis-5" aria-label="Planos e receita">
             <StatTile label="Receita recorrente (MRR)" value={brl(dados.mrrCents)} hint="planos pagos, por mês" onClick={() => navigate('/admin/platform/plans?status=ACTIVE')} />
-            <StatTile label="Comunidades pagantes" value={num(dados.plans.active)} onClick={() => navigate('/admin/platform/plans?status=ACTIVE')} />
+            <StatTile
+              label="Comunidades pagantes"
+              value={num(dados.plans.activePaying ?? dados.plans.active)}
+              hint={dados.plans.activeCourtesy ? `+ ${num(dados.plans.activeCourtesy)} em cortesia/piloto (sem cobrança)` : undefined}
+              onClick={() => navigate('/admin/platform/plans?status=ACTIVE')}
+            />
             <StatTile label="Em teste" value={num(dados.plans.trial)} onClick={() => navigate('/admin/platform/plans?status=TRIAL')} />
             <StatTile label="Suspensas" value={num(dados.plans.suspended)} onClick={() => navigate('/admin/platform/plans?status=SUSPENDED')} />
             <StatTile label="Paróquias com gestão" value={num(dados.parishesManaged)} hint="reivindicadas e aprovadas" onClick={() => navigate('/admin/parishes')} />
           </section>
           {bloqueios !== null && (
             <p className="pf-meta">
-              Bloqueios de plano registrados nos últimos 30 dias (modo de registro, nada foi bloqueado):{' '}
-              <Link to="/admin/platform/plans">{num(bloqueios)}</Link>
+              Bloqueios de plano nos últimos 30 dias (pessoas por dia):{' '}
+              <Link to="/admin/platform/plans">{num(bloqueios.planoOn)} barrados de fato</Link>
+              {bloqueios.planoLog > 0 && ` · ${num(bloqueios.planoLog)} só registrados (nada foi bloqueado)`}
+              {bloqueios.termos > 0 && `. Aceite dos termos pendente: ${num(bloqueios.termos)}`}
             </p>
           )}
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { Link } from 'react-router-dom';
 import TitleIcon from '../components/TitleIcon';
 import SearchSelect from '../components/SearchSelect';
@@ -61,7 +62,7 @@ const KIND_INFO: Record<ImportKind, { title: string; description: string }> = {
 /** Padrão do servidor para o duplicado provável FORTE (member-import.service.planRow). */
 const DEFAULT_STRONG_ACTION: Record<ImportKind, ImportAction> = { MEMBERS: 'SKIP', TITHERS: 'UPDATE' };
 
-/** Opções para o duplicado forte (CPF, nome + nascimento ou celular + mesmo nome). */
+/** Opções para o duplicado forte (CPF, nome + nascimento, celular + mesmo nome ou e-mail + mesmo nome). */
 const STRONG_OPTIONS: Record<ImportKind, Array<{ value: ImportAction; label: string }>> = {
   MEMBERS: [
     { value: 'SKIP', label: 'Não importar essas linhas — o cadastro que já existe fica como está (recomendado)' },
@@ -254,13 +255,18 @@ const ImportPage: React.FC = () => {
     setBusy(true);
     setStepError('');
     try {
-      const { data } = await api.post('/members/import', {
-        kind,
-        communityId,
-        rows: rows.map((row) => row.data),
-        dryRun: true,
-        onDuplicate,
-      });
+      // Planilha grande: a conferência no servidor pode passar do prazo padrão de 30 s
+      const { data } = await api.post(
+        '/members/import',
+        {
+          kind,
+          communityId,
+          rows: rows.map((row) => row.data),
+          dryRun: true,
+          onDuplicate,
+        },
+        { timeout: 120_000 },
+      );
       setPreview(readImportResponse(data, rows.length));
     } catch (error) {
       setStepError(getErrorMessage(error, 'Não foi possível conferir a planilha no servidor'));
@@ -353,25 +359,54 @@ const ImportPage: React.FC = () => {
     if (toImportCount === 0 || busy) return;
     setBusy(true);
     setStepError('');
-    // Decisão explícita por linha (chave 1 = primeira linha de `rows`), igual à prévia
+    // Decisão explícita (chave 1 = primeira linha de `rows`) só para as linhas
+    // com duplicado na prévia ou que não entram. As demais ficam com a regra do
+    // servidor: num reenvio, quem já foi gravado vira duplicado e é pulado
     const rowActions: Record<string, ImportAction> = {};
     toSend.forEach((row, position) => {
-      const action = actionByIndex.get(sent.indexOf(row));
-      if (action) rowActions[String(position + 1)] = action;
+      const index = sent.indexOf(row);
+      const action = actionByIndex.get(index);
+      if (action && (previewByIndex.get(index)?.duplicate || action === 'SKIP')) {
+        rowActions[String(position + 1)] = action;
+      }
     });
     try {
-      const { data } = await api.post('/members/import', {
-        kind,
-        communityId,
-        rows: toSend.map((row) => row.data),
-        onDuplicate: strongAction,
-        rowActions,
-      });
+      const { data } = await api.post(
+        '/members/import',
+        {
+          kind,
+          communityId,
+          rows: toSend.map((row) => row.data),
+          onDuplicate: strongAction,
+          rowActions,
+        },
+        // A gravação é em blocos e pode levar minutos numa planilha grande
+        { timeout: 120_000 },
+      );
       setReport(readImportResponse(data, toSend.length));
       setReportRows(toSend);
       setStep(5);
     } catch (error) {
-      setStepError(getErrorMessage(error, 'A importação falhou. Nada foi confirmado — confira a conexão e tente de novo.'));
+      // Sem resposta (conexão caiu, tempo esgotado) ou erro do servidor: parte
+      // dos blocos pode já estar gravada. O mesmo envio não fica pronto para
+      // repetir — a prévia é refeita e as linhas gravadas aparecem como duplicadas
+      if (isAxiosError(error) && (!error.response || error.response.status >= 500)) {
+        const safeAction = DEFAULT_STRONG_ACTION[kind];
+        setStrongAction(safeAction);
+        await runPreview(sent, safeAction);
+        setStepError((previewError) =>
+          [
+            'Não recebemos a confirmação da importação, e parte dela pode ter sido gravada.',
+            'Conferimos a planilha de novo: quem já entrou aparece como duplicado e não entra outra vez.',
+            'Linhas só com o nome (sem CPF, nascimento ou celular) não têm como ser reconhecidas — confira em Membros antes de importar de novo.',
+            previewError,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
+      } else {
+        setStepError(getErrorMessage(error, 'A importação falhou. Nada foi gravado — corrija o que foi indicado e tente de novo.'));
+      }
     } finally {
       setBusy(false);
     }
@@ -491,16 +526,20 @@ const ImportPage: React.FC = () => {
             </fieldset>
 
             <div className="import-field">
-              <span className="import-label" id="import-community-label">
-                Comunidade de destino *
-              </span>
               {fixedCommunityId ? (
-                <p style={{ margin: 0 }}>
-                  <strong>{selectedCommunityName || 'Sua comunidade'}</strong>
-                </p>
+                <>
+                  <span className="import-label">Comunidade de destino *</span>
+                  <p style={{ margin: 0 }}>
+                    <strong>{selectedCommunityName || 'Sua comunidade'}</strong>
+                  </p>
+                </>
               ) : (
-                <div aria-labelledby="import-community-label">
+                <>
+                  <label className="import-label" htmlFor="import-comunidade">
+                    Comunidade de destino *
+                  </label>
                   <SearchSelect
+                    id="import-comunidade"
                     options={communityOptions}
                     value={communityId}
                     onChange={setCommunityId}
@@ -508,16 +547,22 @@ const ImportPage: React.FC = () => {
                     searchPlaceholder="Buscar comunidade..."
                     onSearchChange={wideScope ? setCommunitySearch : undefined}
                   />
-                </div>
+                </>
               )}
               <span className="import-muted">Todas as pessoas da planilha entram nesta comunidade.</span>
             </div>
 
             <div className="import-actions">
+              {!communityId && (
+                <span className="import-muted" id="import-step1-hint">
+                  Escolha a comunidade de destino para continuar.
+                </span>
+              )}
               <button
                 type="button"
                 className="btn-primary"
                 disabled={!communityId}
+                aria-describedby={!communityId ? 'import-step1-hint' : undefined}
                 onClick={() => {
                   setStepError('');
                   setStep(2);
@@ -618,10 +663,16 @@ const ImportPage: React.FC = () => {
               <button type="button" className="btn-small" onClick={() => setStep(1)}>
                 Voltar
               </button>
+              {!reading && (!sheet || dataRowCount === 0) && (
+                <span className="import-muted" id="import-step2-hint">
+                  {sheet ? 'A planilha não tem linhas com dados.' : 'Envie a planilha para continuar.'}
+                </span>
+              )}
               <button
                 type="button"
                 className="btn-primary"
                 disabled={!sheet || dataRowCount === 0}
+                aria-describedby={!reading && (!sheet || dataRowCount === 0) ? 'import-step2-hint' : undefined}
                 onClick={() => {
                   setStepError('');
                   setStep(3);
@@ -748,8 +799,8 @@ const ImportPage: React.FC = () => {
             {preview && strongDuplicates > 0 && (
               <fieldset className="import-field" disabled={busy}>
                 <legend className="import-label">
-                  {strongDuplicates} linha(s) parecem ser alguém que já está cadastrado (mesmo CPF, nome e nascimento, ou
-                  celular e nome). O que fazer com elas?
+                  {strongDuplicates} linha(s) parecem ser alguém que já está cadastrado (mesmo CPF, nome e nascimento,
+                  celular e nome, ou e-mail e nome). O que fazer com elas?
                 </legend>
                 {STRONG_OPTIONS[kind].map((option) => (
                   <label key={option.value} className="import-check">

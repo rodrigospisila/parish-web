@@ -1,11 +1,22 @@
 ﻿import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import api from '../../services/api';
+import api, { getErrorMessage } from '../../services/api';
 import axios from 'axios';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import RoomSelect from '../../components/RoomSelect';
-import { DateInput, TimeInput, DateTimeInput } from '../../components/DateInput';
-import { notify, confirm as confirmDialog } from '../../services/notification.service';
+import { DateInput, DateTimeInput } from '../../components/DateInput';
+import { notify, confirm } from '../../services/notification.service';
+import SearchSelect from '../../components/SearchSelect';
+import { useAuth } from '../../contexts/AuthContext';
+import { ROLE_LEVELS } from '../../utils/userManagement';
+import {
+  useDialog,
+  ModalCloseButton,
+  useSubmitLock,
+  SubmitButton,
+  confirmAction,
+  ErrorState,
+} from '../../components/ui';
 import './PastoralsPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
@@ -92,8 +103,6 @@ interface CommunityPastoral {
   description?: string;
   mission?: string;
   notes?: string;
-  meetingDay?: string;
-  meetingTime?: string;
   status: string;
   createdAt: string;
   globalPastoral: GlobalPastoral;
@@ -131,6 +140,16 @@ const MEMBER_ROLE_OPTIONS = ['Coordenador', 'Vice-Coordenador', 'Secretário', '
 
 const formatRoleLabel = (role: string) => ROLE_LABELS[role] || role;
 
+/** Só estas funções dão gestão da pastoral (mesma lista do backend); o vice não. */
+const isCoordinatorRole = (role?: string | null) => role === 'Coordenador' || role === 'COORDINATOR';
+
+const COORDINATOR_HINT = 'Quem é coordenador passa a gerir esta pastoral no painel e no aplicativo.';
+const VICE_HINT = 'Vice-coordenador não tem acesso de gestão.';
+
+/** Reuniões e atividades: as dos últimos 90 dias e todas as próximas (não a história inteira). */
+const EVENTS_WINDOW_DAYS = 90;
+const eventsWindowStart = () => new Date(Date.now() - EVENTS_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+
 const getRoleClassName = (role: string) => {
   switch (role) {
     case 'Coordenador':
@@ -162,11 +181,21 @@ const compareTextValues = (left?: string | null, right?: string | null) =>
 const CommunityPastoralDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // Editar/desativar a pastoral e excluir grupo: a API só aceita da coordenação da comunidade para cima
+  const canManagePastoralData = (ROLE_LEVELS[user?.role ?? ''] ?? 99) <= ROLE_LEVELS.COMMUNITY_COORDINATOR;
+  const backPath = canManagePastoralData ? '/admin/pastorals/community' : '/admin/pastorals/my';
   const [pastoral, setPastoral] = useState<CommunityPastoral | null>(null);
+  // Falha da carga principal: 'forbidden' (403), 'notFound' (404) ou a mensagem do erro
+  const [loadError, setLoadError] = useState<{ kind: 'forbidden' | 'notFound' | 'other'; message: string } | null>(null);
+  const [allMembersError, setAllMembersError] = useState(false);
+  const [groupsError, setGroupsError] = useState(false);
+  const [meetingsError, setMeetingsError] = useState(false);
+  const [activitiesError, setActivitiesError] = useState(false);
   const [members, setMembers] = useState<PastoralMember[]>([]);
   const [allMembers, setAllMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<PastoralGroup[]>([]);
-  // Modal de integrantes do sub-grupo
+  // Modal de integrantes do grupo
   const [groupMembersId, setGroupMembersId] = useState<string | null>(null);
   const [groupMemberToAdd, setGroupMemberToAdd] = useState('');
   const [groupMemberRole, setGroupMemberRole] = useState('Membro');
@@ -190,37 +219,46 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     member: { id: string; fullName: string; phone?: string | null; email?: string | null };
   }
   const [joinRequests, setJoinRequests] = useState<JoinRequestRow[]>([]);
+  const [joinRequestsError, setJoinRequestsError] = useState(false);
   const [joinBusy, setJoinBusy] = useState<string | null>(null);
   const loadJoinRequests = useCallback(async () => {
     if (!id) return;
     try {
       const res = await api.get(`/pastorals/community/${id}/join-requests`);
       setJoinRequests(res.data ?? []);
+      setJoinRequestsError(false);
     } catch {
       setJoinRequests([]);
+      setJoinRequestsError(true);
     }
   }, [id]);
   useEffect(() => {
     void loadJoinRequests();
   }, [loadJoinRequests]);
-  const reviewJoinRequest = async (requestId: string, approve: boolean) => {
+  const reviewJoinRequest = async (request: JoinRequestRow, approve: boolean) => {
     let reason: string | undefined;
     if (!approve) {
-      const typed = window.prompt('Motivo da recusa (opcional, o fiel recebe o aviso):');
-      if (typed === null) return; // cancelou o prompt = não recusa
-      reason = typed.trim() || undefined;
+      const motivo = await confirm.withTextarea(
+        `Recusar o pedido de ${request.member.fullName}?`,
+        'Motivo da recusa (opcional — a pessoa recebe o aviso)',
+        '',
+        'Recusar pedido',
+        { optional: true },
+      );
+      if (motivo === null) return;
+      reason = motivo.trim() || undefined;
     }
-    setJoinBusy(requestId);
+    setJoinBusy(request.id);
     try {
-      await api.patch(`/pastorals/join-requests/${requestId}/${approve ? 'approve' : 'reject'}`, reason ? { reason } : {});
+      await api.patch(`/pastorals/join-requests/${request.id}/${approve ? 'approve' : 'reject'}`, reason ? { reason } : {});
       notify.success(approve ? 'Pedido aprovado — o membro já faz parte da equipe' : 'Pedido recusado');
       await loadJoinRequests();
       if (approve) {
         await fetchPastoralDetails();
         await fetchAllMembers();
       }
-    } catch (error: any) {
-      notify.error(error?.response?.data?.message ?? 'Erro ao responder o pedido');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível responder o pedido'));
     } finally {
       setJoinBusy(null);
     }
@@ -228,8 +266,6 @@ const CommunityPastoralDetailsPage: React.FC = () => {
   const [editFormData, setEditFormData] = useState({
     description: '',
     mission: '',
-    meetingDay: '',
-    meetingTime: '',
     notes: '',
   });
   const [groupFormData, setGroupFormData] = useState({
@@ -297,19 +333,32 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       const response = await axios.get(`${API_URL}/pastorals/community/${id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      setPastoral(response.data);
 
       const membersResponse = await axios.get(`${API_URL}/pastorals/members`, {
         params: { communityPastoralId: id },
         headers: { Authorization: `Bearer ${token}` },
       });
+      setPastoral(response.data);
       setMembers(membersResponse.data);
+      setLoadError(null);
     } catch (error) {
-      console.error('Erro ao carregar pastoral:', error);
-      notify.error('Erro ao carregar detalhes da pastoral');
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      const kind = status === 403 ? 'forbidden' : status === 404 ? 'notFound' : 'other';
+      const message = getErrorMessage(error, 'Não foi possível carregar a pastoral');
+      setLoadError({ kind, message });
+      // Recarga depois de uma ação: a tela continua com os dados que já tinha
+      if (kind === 'other' && pastoral) notify.error(message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const retryLoad = () => {
+    setLoading(true);
+    void fetchPastoralDetails();
+    void fetchAllMembers();
+    void fetchGroups();
+    void loadJoinRequests();
   };
 
   const fetchAllMembers = async () => {
@@ -326,8 +375,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
           phone: member.phone || '',
         })),
       );
-    } catch (error) {
-      console.error('Erro ao carregar membros:', error);
+      setAllMembersError(false);
+    } catch {
+      setAllMembersError(true);
     }
   };
 
@@ -339,8 +389,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
       });
       setGroups(response.data);
-    } catch (error) {
-      console.error('Erro ao carregar sub-grupos:', error);
+      setGroupsError(false);
+    } catch {
+      setGroupsError(true);
     }
   };
 
@@ -364,8 +415,8 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       setGroupMemberToAdd('');
       setGroupMemberRole('Membro');
       fetchGroups();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao adicionar integrante');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível adicionar o integrante'));
     }
   };
 
@@ -383,15 +434,18 @@ const CommunityPastoralDetailsPage: React.FC = () => {
           : 'Papel atualizado.',
       );
       fetchGroups();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao atualizar papel');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível atualizar o papel'));
     }
   };
 
-  const handleRemoveGroupMember = async (groupMember: PastoralGroupMember) => {
-    const confirmed = await confirmDialog.delete(
-      `${groupMember.member.fullName} do grupo`,
-    );
+  const handleRemoveGroupMember = async (groupMember: PastoralGroupMember, groupName: string) => {
+    const confirmed = await confirmAction({
+      title: `Tirar ${groupMember.member.fullName} do grupo ${groupName}?`,
+      text: 'A pessoa continua na pastoral; só deixa de fazer parte deste grupo.',
+      confirmLabel: 'Tirar do grupo',
+      danger: true,
+    });
     if (!confirmed) return;
     try {
       const token = localStorage.getItem('token');
@@ -400,14 +454,14 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       });
       notify.success('Integrante removido do grupo.');
       fetchGroups();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao remover integrante');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível remover o integrante'));
     }
   };
 
   const handleAddGroup = async () => {
     if (!groupFormData.name.trim()) {
-      notify.warning('Nome do sub-grupo é obrigatório');
+      notify.warning('Informe o nome do grupo');
       return;
     }
 
@@ -423,13 +477,12 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      notify.success('Sub-grupo criado com sucesso!');
+      notify.success('Grupo criado!');
       setShowAddGroupModal(false);
       setGroupFormData({ name: '', description: '' });
       fetchGroups();
-    } catch (error: any) {
-      console.error('Erro ao criar sub-grupo:', error);
-      notify.error(error.response?.data?.message || 'Erro ao criar sub-grupo');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível criar o grupo'));
     }
   };
 
@@ -444,7 +497,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
   const handleUpdateGroup = async () => {
     if (!editingGroup || !groupFormData.name.trim()) {
-      notify.warning('Nome do sub-grupo é obrigatório');
+      notify.warning('Informe o nome do grupo');
       return;
     }
 
@@ -456,19 +509,23 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      notify.success('Sub-grupo atualizado com sucesso!');
+      notify.success('Grupo atualizado!');
       setShowEditGroupModal(false);
       setEditingGroup(null);
       setGroupFormData({ name: '', description: '' });
       fetchGroups();
-    } catch (error: any) {
-      console.error('Erro ao atualizar sub-grupo:', error);
-      notify.error(error.response?.data?.message || 'Erro ao atualizar sub-grupo');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível atualizar o grupo'));
     }
   };
 
   const handleRemoveGroup = async (groupId: string, groupName: string) => {
-    const confirmed = await confirmDialog.delete(`o sub-grupo "${groupName}"`);
+    const confirmed = await confirmAction({
+      title: `Excluir o grupo "${groupName}"?`,
+      text: 'Os integrantes continuam na pastoral, mas o grupo deixa de existir e não pode mais ser escalado. Esta ação não pode ser desfeita.',
+      confirmLabel: 'Excluir grupo',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
@@ -477,11 +534,41 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
       });
 
-      notify.success('Sub-grupo removido com sucesso!');
+      notify.success('Grupo excluído.');
       fetchGroups();
-    } catch (error: any) {
-      console.error('Erro ao remover sub-grupo:', error);
-      notify.error(error.response?.data?.message || 'Erro ao remover sub-grupo');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir o grupo'));
+    }
+  };
+
+  /** Eventos desta pastoral na comunidade (o filtro pela pastoral é feito aqui). */
+  const fetchPastoralEvents = async (type: 'PASTORAL_MEETING' | 'PASTORAL_ACTIVITY', communityId: string) => {
+    const token = localStorage.getItem('token');
+    const response = await axios.get(`${API_URL}/events`, {
+      params: { type, communityId, from: eventsWindowStart() },
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return (response.data as any[]).filter((event) =>
+      event.eventPastorals?.some((eventPastoral: any) => eventPastoral.communityPastoralId === id),
+    );
+  };
+
+  /**
+   * Segundo passo da reunião/atividade: liga o evento à pastoral. Se falhar,
+   * apaga o evento recém-criado — senão ele ficaria solto, fora desta tela, e a
+   * nova tentativa criaria outro.
+   */
+  const linkEventToPastoral = async (eventId: string) => {
+    const headers = { Authorization: `Bearer ${localStorage.getItem('token')}` };
+    try {
+      await axios.post(
+        `${API_URL}/events/${eventId}/pastorals`,
+        { communityPastoralId: id, role: 'Organizadora', isLeader: true },
+        { headers },
+      );
+    } catch (error) {
+      await axios.delete(`${API_URL}/events/${eventId}`, { headers }).catch(() => undefined);
+      throw error;
     }
   };
 
@@ -491,24 +578,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     }
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${API_URL}/events`, {
-        params: {
-          type: 'PASTORAL_MEETING',
-          communityId,
-        },
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      const pastoralMeetings = response.data.filter((event: any) =>
-        event.eventPastorals?.some(
-          (eventPastoral: any) => eventPastoral.communityPastoralId === id,
-        ),
-      );
-
-      setMeetings(pastoralMeetings);
-    } catch (error) {
-      console.error('Erro ao carregar reuniões:', error);
+      setMeetings(await fetchPastoralEvents('PASTORAL_MEETING', communityId));
+      setMeetingsError(false);
+    } catch {
+      setMeetingsError(true);
     }
   };
 
@@ -535,23 +608,14 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      await axios.post(
-        `${API_URL}/events/${eventResponse.data.id}/pastorals`,
-        {
-          communityPastoralId: id,
-          role: 'Organizadora',
-          isLeader: true,
-        },
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
+      await linkEventToPastoral(eventResponse.data.id);
 
       notify.success('Reunião criada com sucesso!');
       setShowAddMeetingModal(false);
       setMeetingFormData({ title: '', description: '', date: '', location: '' });
       fetchMeetings(pastoral.community.id);
-    } catch (error: any) {
-      console.error('Erro ao criar reunião:', error);
-      notify.error(error.response?.data?.message || 'Erro ao criar reunião');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível criar a reunião'));
     }
   };
 
@@ -561,24 +625,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     }
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${API_URL}/events`, {
-        params: {
-          type: 'PASTORAL_ACTIVITY',
-          communityId,
-        },
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      const pastoralActivities = response.data.filter((event: any) =>
-        event.eventPastorals?.some(
-          (eventPastoral: any) => eventPastoral.communityPastoralId === id,
-        ),
-      );
-
-      setActivities(pastoralActivities);
-    } catch (error) {
-      console.error('Erro ao carregar atividades:', error);
+      setActivities(await fetchPastoralEvents('PASTORAL_ACTIVITY', communityId));
+      setActivitiesError(false);
+    } catch {
+      setActivitiesError(true);
     }
   };
 
@@ -606,15 +656,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      await axios.post(
-        `${API_URL}/events/${eventResponse.data.id}/pastorals`,
-        {
-          communityPastoralId: id,
-          role: 'Organizadora',
-          isLeader: true,
-        },
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
+      await linkEventToPastoral(eventResponse.data.id);
 
       notify.success('Atividade criada com sucesso!');
       setShowAddActivityModal(false);
@@ -626,9 +668,8 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         location: '',
       });
       fetchActivities(pastoral.community.id);
-    } catch (error: any) {
-      console.error('Erro ao criar atividade:', error);
-      notify.error(error.response?.data?.message || 'Erro ao criar atividade');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível criar a atividade'));
     }
   };
 
@@ -652,8 +693,6 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     setEditFormData({
       description: pastoral.description || '',
       mission: pastoral.mission || '',
-      meetingDay: pastoral.meetingDay || '',
-      meetingTime: pastoral.meetingTime || '',
       notes: pastoral.notes || '',
     });
     setShowEditPastoralModal(true);
@@ -664,18 +703,22 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
     try {
       const token = localStorage.getItem('token');
+      // Só os campos que a API aceita; vazio vira null (igual à lista de pastorais)
       await axios.patch(
         `${API_URL}/pastorals/community/${pastoral.id}`,
-        editFormData,
+        {
+          description: editFormData.description.trim() || null,
+          mission: editFormData.mission.trim() || null,
+          notes: editFormData.notes.trim() || null,
+        },
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
       await fetchPastoralDetails();
       setShowEditPastoralModal(false);
       notify.success('Pastoral atualizada com sucesso!');
-    } catch (error: any) {
-      console.error('Erro ao atualizar pastoral:', error);
-      notify.error(error.response?.data?.message || 'Erro ao atualizar pastoral');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível atualizar a pastoral'));
     }
   };
 
@@ -683,10 +726,20 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     if (!pastoral) return;
 
     const isCurrentlyActive = pastoral.status === 'ACTIVE';
-    const action = isCurrentlyActive ? 'desativar' : 'ativar';
-    const confirmed = await confirmDialog.action(
-      `${action.charAt(0).toUpperCase() + action.slice(1)} pastoral`,
-      `Deseja ${action} esta pastoral?`,
+    const name = `${pastoral.globalPastoral.name} (${pastoral.community.name})`;
+    const confirmed = await confirmAction(
+      isCurrentlyActive
+        ? {
+            title: `Desativar a pastoral ${name}?`,
+            text: 'Ela passa a aparecer como inativa. Membros, grupos e histórico ficam guardados e você pode ativá-la de novo depois.',
+            confirmLabel: 'Desativar',
+            danger: true,
+          }
+        : {
+            title: `Ativar a pastoral ${name}?`,
+            text: 'Ela volta a aparecer como ativa para a comunidade.',
+            confirmLabel: 'Ativar',
+          },
     );
     if (!confirmed) return;
 
@@ -700,10 +753,37 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
       await fetchPastoralDetails();
       notify.success(`Pastoral ${isCurrentlyActive ? 'desativada' : 'ativada'} com sucesso!`);
-    } catch (error: any) {
-      console.error('Erro ao alterar status:', error);
-      notify.error(error.response?.data?.message || 'Erro ao alterar status da pastoral');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível mudar a situação da pastoral'));
     }
+  };
+
+  /** Coordenadores vigentes (com acesso de gestão) da pastoral. */
+  const activeCoordinators = () => members.filter((member) => member.isActive !== false && isCoordinatorRole(member.role));
+
+  /**
+   * A função "Coordenador" dá ou tira acesso de gestão no backend: confirma antes,
+   * dizendo o efeito. Devolve false se a pessoa desistiu.
+   */
+  const confirmCoordinationChange = async (memberName: string, wasCoordinator: boolean, willBeCoordinator: boolean) => {
+    if (wasCoordinator === willBeCoordinator) return true;
+    if (willBeCoordinator) {
+      return confirmAction({
+        title: `${memberName} passará a coordenar esta pastoral`,
+        text: `${COORDINATOR_HINT} Confirme só se essa pessoa deve ter esse acesso.`,
+        confirmLabel: 'Tornar coordenador',
+      });
+    }
+    const onlyOne = activeCoordinators().length <= 1;
+    return confirmAction({
+      title: `${memberName} deixará de gerir esta pastoral`,
+      text: onlyOne
+        ? 'É o único coordenador: a pastoral ficará sem ninguém para geri-la no painel e no aplicativo. Se for você mesmo, defina outro coordenador antes de sair.'
+        : 'A pessoa perde o acesso de gestão desta pastoral no painel e no aplicativo.',
+      confirmLabel: 'Continuar',
+      cancelLabel: 'Voltar',
+      danger: true,
+    });
   };
 
   const handleUpdateRole = async () => {
@@ -711,6 +791,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     const resolvedRole = editRole === '__other' ? editRoleCustom.trim() : editRole;
     if (!resolvedRole) {
       notify.warning('Informe a função (ex.: Catequista, Salmista…)');
+      return;
+    }
+    const memberName = editingMember.member?.fullName || 'Este membro';
+    if (!(await confirmCoordinationChange(memberName, isCoordinatorRole(editingMember.role), isCoordinatorRole(resolvedRole)))) {
       return;
     }
 
@@ -722,13 +806,12 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      await fetchPastoralDetails();
       setShowEditRoleModal(false);
       setEditingMember(null);
       notify.success('Função atualizada com sucesso!');
-    } catch (error: any) {
-      console.error('Erro ao atualizar função:', error);
-      notify.error(error.response?.data?.message || 'Erro ao atualizar função');
+      await fetchPastoralDetails();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível atualizar a função'));
     }
   };
 
@@ -740,6 +823,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     const resolvedMemberRole = memberRole === '__other' ? memberRoleCustom.trim() : memberRole;
     if (!resolvedMemberRole) {
       notify.warning('Informe a função (ex.: Catequista, Salmista…)');
+      return;
+    }
+    const memberName = allMembers.find((member) => member.id === selectedMemberId)?.fullName || 'Este membro';
+    if (!(await confirmCoordinationChange(memberName, false, isCoordinatorRole(resolvedMemberRole)))) {
       return;
     }
 
@@ -762,30 +849,98 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       setMemberRole('Membro');
       fetchPastoralDetails();
       fetchAllMembers();
-    } catch (error: any) {
-      console.error('Erro ao adicionar membro:', error);
-      notify.error(error.response?.data?.message || 'Erro ao adicionar membro');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível adicionar o membro'));
     }
   };
 
-  const handleRemoveMember = async (memberId: string, memberName: string) => {
-    const confirmed = await confirmDialog.delete(`${memberName} da pastoral`);
+  const handleRemoveMember = async (pastoralMember: PastoralMember) => {
+    const memberName = pastoralMember.member?.fullName || 'Membro sem nome';
+    const wasCoordinator = isCoordinatorRole(pastoralMember.role);
+    const coordinationNote = wasCoordinator
+      ? activeCoordinators().length <= 1
+        ? ' É o único coordenador: a pastoral ficará sem ninguém para geri-la. Se for você mesmo, defina outro coordenador antes de sair.'
+        : ' A pessoa também deixa de gerir esta pastoral.'
+      : '';
+    const confirmed = await confirmAction({
+      title: `Remover ${memberName} da pastoral?`,
+      text: `Também sairá dos grupos desta pastoral.${coordinationNote}`,
+      confirmLabel: 'Remover',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
       const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/pastorals/members/${memberId}`, {
+      await axios.delete(`${API_URL}/pastorals/members/${pastoralMember.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
       notify.success('Membro removido com sucesso!');
       fetchPastoralDetails();
       fetchAllMembers();
-    } catch (error: any) {
-      console.error('Erro ao remover membro:', error);
-      notify.error(error.response?.data?.message || 'Erro ao remover membro');
+      // A API também tira a pessoa dos grupos desta pastoral
+      fetchGroups();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível remover o membro'));
     }
   };
+
+  // Trava de envio por formulário (clique duplo não grava duas vezes)
+  const groupMemberLock = useSubmitLock();
+  const meetingLock = useSubmitLock();
+  const activityLock = useSubmitLock();
+  const addGroupLock = useSubmitLock();
+  const editGroupLock = useSubmitLock();
+  const editPastoralLock = useSubmitLock();
+  const editRoleLock = useSubmitLock();
+  const addMemberLock = useSubmitLock();
+
+  // Modais: papel de diálogo, Esc, foco preso; com dados digitados, clicar fora não fecha
+  const groupMembersDialog = useDialog({ open: !!groupMembersId, onClose: () => setGroupMembersId(null) });
+  const meetingDialog = useDialog({
+    open: showAddMeetingModal,
+    onClose: () => setShowAddMeetingModal(false),
+    isDirty: Object.values(meetingFormData).some((value) => value.trim() !== ''),
+  });
+  const activityDialog = useDialog({
+    open: showAddActivityModal,
+    onClose: () => setShowAddActivityModal(false),
+    isDirty: Object.values(activityFormData).some((value) => value.trim() !== ''),
+  });
+  const addGroupDialog = useDialog({
+    open: showAddGroupModal,
+    onClose: () => setShowAddGroupModal(false),
+    isDirty: Object.values(groupFormData).some((value) => value.trim() !== ''),
+  });
+  const editGroupDialog = useDialog({
+    open: showEditGroupModal,
+    onClose: () => setShowEditGroupModal(false),
+    isDirty:
+      !!editingGroup &&
+      (groupFormData.name !== editingGroup.name || groupFormData.description !== (editingGroup.description || '')),
+  });
+  const editPastoralDialog = useDialog({
+    open: showEditPastoralModal,
+    onClose: () => setShowEditPastoralModal(false),
+    isDirty:
+      !!pastoral &&
+      (editFormData.description !== (pastoral.description || '') ||
+        editFormData.mission !== (pastoral.mission || '') ||
+        editFormData.notes !== (pastoral.notes || '')),
+  });
+  const editRoleDialog = useDialog({
+    open: showEditRoleModal,
+    onClose: () => setShowEditRoleModal(false),
+    isDirty:
+      !!editingMember &&
+      (editRole === '__other' ? editRoleCustom.trim() !== editingMember.role : editRole !== formatRoleLabel(editingMember.role)),
+  });
+  const addMemberDialog = useDialog({
+    open: showAddMemberModal,
+    onClose: () => setShowAddMemberModal(false),
+    isDirty: !!selectedMemberId || memberRoleCustom.trim() !== '',
+  });
 
   if (loading) {
     return (
@@ -795,10 +950,26 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     );
   }
 
-  if (!pastoral) {
+  // Sem acesso ou pastoral inexistente: sempre com o caminho de volta
+  if (!pastoral || (loadError && loadError.kind !== 'other')) {
     return (
       <div className="pastorals-page community-pastoral-page">
-        <p>Pastoral não encontrada</p>
+        <button type="button" onClick={() => navigate(backPath)} className="back-button">
+          ← Voltar para as pastorais
+        </button>
+        {loadError?.kind === 'forbidden' ? (
+          <ErrorState
+            title="Você não tem acesso a esta pastoral"
+            message="Só a coordenação desta pastoral e da comunidade pode abrir esta página. Se você acabou de deixar a coordenação, ela não aparece mais para você."
+          />
+        ) : loadError?.kind === 'notFound' || !loadError ? (
+          <ErrorState
+            title="Pastoral não encontrada"
+            message="Ela pode ter sido excluída. Volte à lista de pastorais."
+          />
+        ) : (
+          <ErrorState message={loadError.message} onRetry={retryLoad} />
+        )}
       </div>
     );
   }
@@ -863,11 +1034,6 @@ const CommunityPastoralDetailsPage: React.FC = () => {
     pastoral.description?.trim() ||
     `Equipe pastoral vinculada à comunidade ${pastoral.community.name}.`;
 
-  const meetingSchedule =
-    pastoral.meetingDay && pastoral.meetingTime
-      ? `${pastoral.meetingDay} às ${pastoral.meetingTime}`
-      : 'Agenda recorrente não definida';
-
   const leadershipLabel =
     sortedMembers
       .filter(
@@ -876,7 +1042,11 @@ const CommunityPastoralDetailsPage: React.FC = () => {
           member.role === 'COORDINATOR' ||
           member.role === 'Vice-Coordenador',
       )
-      .map((member) => member.member?.fullName || 'Membro sem nome')
+      .map((member) => {
+        const name = member.member?.fullName || 'Membro sem nome';
+        // O vice aparece junto, mas não tem acesso de gestão
+        return member.role === 'Vice-Coordenador' ? `${name} (vice)` : name;
+      })
       .join(' • ') || 'Coordenação não definida';
 
   const nextMeeting =
@@ -896,7 +1066,8 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       <div className="community-pastoral-hero">
         <div className="community-pastoral-hero-main">
           <button
-            onClick={() => navigate('/admin/pastorals/community')}
+            type="button"
+            onClick={() => navigate(backPath)}
             className="back-button"
           >
             ← Voltar
@@ -920,29 +1091,35 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         </div>
 
         <div className="community-pastoral-hero-actions">
-          <button onClick={handleOpenEditPastoral} className="edit-button">
-            Editar pastoral
-          </button>
-          <button
-            onClick={handleToggleStatus}
-            className={`toggle-status-button ${
-              pastoral.status === 'ACTIVE'
-                ? 'toggle-status-button--warning'
-                : 'toggle-status-button--success'
-            }`}
-          >
-            {pastoral.status === 'ACTIVE' ? 'Desativar pastoral' : 'Ativar pastoral'}
-          </button>
-          <button onClick={() => setShowAddMemberModal(true)} className="add-button">
+          {canManagePastoralData && (
+            <>
+              <button type="button" onClick={handleOpenEditPastoral} className="edit-button">
+                Editar pastoral
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleStatus}
+                className={`toggle-status-button ${
+                  pastoral.status === 'ACTIVE'
+                    ? 'toggle-status-button--warning'
+                    : 'toggle-status-button--success'
+                }`}
+              >
+                {pastoral.status === 'ACTIVE' ? 'Desativar pastoral' : 'Ativar pastoral'}
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => setShowAddMemberModal(true)} className="add-button">
             Adicionar membro
           </button>
+          {!canManagePastoralData && (
+            <p className="community-pastoral-modal-note" style={{ flexBasis: '100%', textAlign: 'right' }}>
+              Para alterar os dados da pastoral, fale com a coordenação da comunidade.
+            </p>
+          )}
         </div>
 
         <div className="community-pastoral-meta-grid">
-          <div className="community-pastoral-meta-card">
-            <span className="community-pastoral-meta-label">Reunião recorrente</span>
-            <strong className="community-pastoral-meta-value">{meetingSchedule}</strong>
-          </div>
           <div className="community-pastoral-meta-card">
             <span className="community-pastoral-meta-label">Coordenação</span>
             <strong className="community-pastoral-meta-value">{leadershipLabel}</strong>
@@ -968,7 +1145,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
           <strong className="community-pastoral-stat-value">{sortedMembers.length}</strong>
         </div>
         <div className="community-pastoral-stat-card community-pastoral-stat-card--violet">
-          <span className="community-pastoral-stat-label">Sub-grupos</span>
+          <span className="community-pastoral-stat-label">Grupos</span>
           <strong className="community-pastoral-stat-value">{sortedGroups.length}</strong>
         </div>
         <div className="community-pastoral-stat-card community-pastoral-stat-card--amber">
@@ -982,6 +1159,15 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       </div>
 
       <div className="community-pastoral-content-grid">
+        {joinRequestsError && joinRequests.length === 0 && (
+          <ErrorState
+            compact
+            title="Não foi possível carregar os pedidos de participação"
+            message="Os pedidos feitos pelo aplicativo não apareceram agora."
+            onRetry={() => void loadJoinRequests()}
+          />
+        )}
+
         {joinRequests.length > 0 && (
           <section className="community-pastoral-section community-pastoral-section--requests">
             <div className="community-pastoral-section-header">
@@ -1004,8 +1190,8 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       <td>{request.message || '—'}</td>
                       <td>{new Date(request.createdAt).toLocaleDateString('pt-BR')}</td>
                       <td className="actions-cell">
-                        <button className="btn-small success" disabled={joinBusy === request.id} onClick={() => void reviewJoinRequest(request.id, true)}>Aprovar</button>
-                        <button className="btn-small danger" disabled={joinBusy === request.id} onClick={() => void reviewJoinRequest(request.id, false)}>Recusar</button>
+                        <button className="btn-small success" disabled={joinBusy === request.id} onClick={() => void reviewJoinRequest(request, true)}>Aprovar</button>
+                        <button className="btn-small danger" disabled={joinBusy === request.id} onClick={() => void reviewJoinRequest(request, false)}>Recusar</button>
                       </td>
                     </tr>
                   ))}
@@ -1033,6 +1219,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   className={`community-pastoral-view-button ${
                     memberViewMode === 'cards' ? 'is-active' : ''
                   }`}
+                  aria-pressed={memberViewMode === 'cards'}
                   onClick={() => setMemberViewMode('cards')}
                 >
                   Cards
@@ -1042,6 +1229,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   className={`community-pastoral-view-button ${
                     memberViewMode === 'list' ? 'is-active' : ''
                   }`}
+                  aria-pressed={memberViewMode === 'list'}
                   onClick={() => setMemberViewMode('list')}
                 >
                   Lista
@@ -1062,6 +1250,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   onChange={(event) => setMemberSearchTerm(event.target.value)}
                   className="community-pastoral-member-search"
                   placeholder="Buscar por nome, e-mail, telefone ou função"
+                  aria-label="Buscar membro da pastoral"
                 />
               </div>
               <div className="community-pastoral-member-filter-group">
@@ -1069,6 +1258,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   value={memberRoleFilter}
                   onChange={(event) => setMemberRoleFilter(event.target.value)}
                   className="community-pastoral-member-filter"
+                  aria-label="Filtrar por função"
                 >
                   <option value="all">Todas as funções</option>
                   {memberRoleOptions.map((role) => (
@@ -1142,12 +1332,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       Editar
                     </button>
                     <button
-                      onClick={() =>
-                        handleRemoveMember(
-                          pastoralMember.id,
-                          pastoralMember.member?.fullName || 'Membro sem nome',
-                        )
-                      }
+                      onClick={() => handleRemoveMember(pastoralMember)}
                       className="remove-button"
                     >
                       Remover
@@ -1199,12 +1384,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       Editar função
                     </button>
                     <button
-                      onClick={() =>
-                        handleRemoveMember(
-                          pastoralMember.id,
-                          pastoralMember.member?.fullName || 'Membro sem nome',
-                        )
-                      }
+                      onClick={() => handleRemoveMember(pastoralMember)}
                       className="remove-button"
                     >
                       Remover
@@ -1221,7 +1401,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
             <div className="community-pastoral-section-heading">
               <span className="community-pastoral-section-kicker">Agenda interna</span>
               <h2>Reuniões</h2>
-              <p>Encontros e alinhamentos desta equipe pastoral.</p>
+              <p>Encontros desta equipe pastoral dos últimos {EVENTS_WINDOW_DAYS} dias e os próximos.</p>
             </div>
             <div className="community-pastoral-action-group">
               <button onClick={() => setShowAddMeetingModal(true)} className="add-button">
@@ -1230,7 +1410,13 @@ const CommunityPastoralDetailsPage: React.FC = () => {
             </div>
           </div>
 
-          {sortedMeetings.length === 0 ? (
+          {meetingsError ? (
+            <ErrorState
+              compact
+              title="Não foi possível carregar as reuniões"
+              onRetry={() => void fetchMeetings(pastoral.community.id)}
+            />
+          ) : sortedMeetings.length === 0 ? (
             renderEmptyState(
               'Sem reuniões cadastradas',
               'Cadastre os próximos encontros para organizar a rotina da equipe.',
@@ -1300,7 +1486,13 @@ const CommunityPastoralDetailsPage: React.FC = () => {
             </div>
           </div>
 
-          {sortedActivities.length === 0 ? (
+          {activitiesError ? (
+            <ErrorState
+              compact
+              title="Não foi possível carregar as atividades"
+              onRetry={() => void fetchActivities(pastoral.community.id)}
+            />
+          ) : sortedActivities.length === 0 ? (
             renderEmptyState(
               'Sem atividades cadastradas',
               'Crie ações pastorais para registrar o calendário e os compromissos da equipe.',
@@ -1352,20 +1544,26 @@ const CommunityPastoralDetailsPage: React.FC = () => {
           <div className="community-pastoral-section-header">
             <div className="community-pastoral-section-heading">
               <span className="community-pastoral-section-kicker">Organização interna</span>
-              <h2>Sub-grupos</h2>
+              <h2>Grupos e equipes</h2>
               <p>Equipes auxiliares, frentes ou divisões internas da pastoral.</p>
             </div>
             <div className="community-pastoral-action-group">
               <button onClick={() => setShowAddGroupModal(true)} className="add-button">
-                Adicionar sub-grupo
+                Adicionar grupo
               </button>
             </div>
           </div>
 
-          {sortedGroups.length === 0 ? (
+          {groupsError ? (
+            <ErrorState
+              compact
+              title="Não foi possível carregar os grupos"
+              onRetry={() => void fetchGroups()}
+            />
+          ) : sortedGroups.length === 0 ? (
             renderEmptyState(
-              'Sem sub-grupos cadastrados',
-              'Use sub-grupos para organizar frentes internas ou equipes de apoio.',
+              'Sem grupos cadastrados',
+              'Use grupos para organizar frentes internas ou equipes de apoio.',
             )
           ) : (
             <div className="community-pastoral-collection-list">
@@ -1425,12 +1623,14 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       <button onClick={() => handleEditGroup(group)} className="group-btn">
                         Editar
                       </button>
-                      <button
-                        onClick={() => handleRemoveGroup(group.id, group.name)}
-                        className="group-btn danger"
-                      >
-                        Remover
-                      </button>
+                      {canManagePastoralData && (
+                        <button
+                          onClick={() => handleRemoveGroup(group.id, group.name)}
+                          className="group-btn danger"
+                        >
+                          Remover
+                        </button>
+                      )}
                     </div>
                   </article>
                 );
@@ -1451,9 +1651,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
             !groupMembers.some((gm) => gm.member.id === pm.member.id),
         );
         return (
-          <div className="modal-overlay" onClick={() => setGroupMembersId(null)}>
-            <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-              <h2>Integrantes — {activeGroup.name}</h2>
+          <div className="modal-overlay" {...groupMembersDialog.overlayProps}>
+            <div className="modal-content" {...groupMembersDialog.dialogProps}>
+              <ModalCloseButton onClick={() => setGroupMembersId(null)} />
+              <h2 {...groupMembersDialog.titleProps}>Integrantes — {activeGroup.name}</h2>
               <p style={{ color: '#666', fontSize: '0.88rem', margin: '0 0 1rem' }}>
                 O papel <strong>Coordenador</strong> define o líder: ele aparece no “Escalar grupo”
                 e pode confirmar/recusar a escala pelo grupo no aplicativo.
@@ -1468,6 +1669,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       key={gm.id}
                       style={{
                         display: 'flex',
+                        flexWrap: 'wrap',
                         alignItems: 'center',
                         gap: 10,
                         border: '1px solid #e2e8f0',
@@ -1475,15 +1677,16 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                         padding: '8px 12px',
                       }}
                     >
-                      <span style={{ flex: 1, fontWeight: 600 }}>
+                      <span style={{ flex: '1 1 160px', fontWeight: 600, overflowWrap: 'anywhere' }}>
                         {gm.member.fullName}
                         {/coorden|coordin|líder/i.test(gm.role || '') ? ' ⭐' : ''}
                       </span>
                       <select
                         className="group-select"
+                        aria-label={`Função de ${gm.member.fullName} no grupo`}
                         value={groupRoleLabel(gm.role)}
                         onChange={(event) => handleChangeGroupMemberRole(gm, event.target.value)}
-                        style={{ width: 170 }}
+                        style={{ flex: '1 1 140px' }}
                       >
                         {GROUP_MEMBER_ROLES.map((role) => (
                           <option key={role} value={role}>
@@ -1494,7 +1697,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       <button
                         className="remove-button"
                         style={{ padding: '6px 12px' }}
-                        onClick={() => handleRemoveGroupMember(gm)}
+                        onClick={() => handleRemoveGroupMember(gm, activeGroup.name)}
                       >
                         Remover
                       </button>
@@ -1504,13 +1707,14 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               )}
 
               <div className="form-group">
-                <label>Adicionar integrante (membros desta pastoral)</label>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <label htmlFor="grupo-integrante">Adicionar integrante (membros desta pastoral)</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   <select
+                    id="grupo-integrante"
                     className="group-select"
                     value={groupMemberToAdd}
                     onChange={(event) => setGroupMemberToAdd(event.target.value)}
-                    style={{ flex: 1 }}
+                    style={{ flex: '2 1 200px' }}
                   >
                     <option value="">Selecione o membro</option>
                     {availableMembers.map((pm: any) => (
@@ -1521,9 +1725,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   </select>
                   <select
                     className="group-select"
+                    aria-label="Função no grupo"
                     value={groupMemberRole}
                     onChange={(event) => setGroupMemberRole(event.target.value)}
-                    style={{ width: 170 }}
+                    style={{ flex: '1 1 140px' }}
                   >
                     {GROUP_MEMBER_ROLES.map((role) => (
                       <option key={role} value={role}>
@@ -1531,9 +1736,14 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                       </option>
                     ))}
                   </select>
-                  <button className="add-button" onClick={handleAddGroupMember}>
+                  <SubmitButton
+                    type="button"
+                    className="add-button"
+                    busy={groupMemberLock.busy}
+                    onClick={() => void groupMemberLock.run(handleAddGroupMember)}
+                  >
                     Adicionar
-                  </button>
+                  </SubmitButton>
                 </div>
                 {availableMembers.length === 0 && (
                   <p style={{ color: '#888', fontSize: '0.82rem', marginTop: 6 }}>
@@ -1543,7 +1753,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 )}
               </div>
 
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button className="btn-cancel" onClick={() => setGroupMembersId(null)}>
                   Fechar
                 </button>
@@ -1554,12 +1764,14 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       })()}
 
       {showAddMeetingModal && (
-        <div className="modal-overlay" onClick={() => setShowAddMeetingModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Agendar reunião</h2>
+        <div className="modal-overlay" {...meetingDialog.overlayProps}>
+          <div className="modal-content" {...meetingDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowAddMeetingModal(false)} />
+            <h2 {...meetingDialog.titleProps}>Agendar reunião</h2>
             <div className="form-group">
-              <label>Título *</label>
+              <label htmlFor="reuniao-titulo">Título *</label>
               <input
+                id="reuniao-titulo"
                 type="text"
                 value={meetingFormData.title}
                 onChange={(event) =>
@@ -1570,8 +1782,10 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Data e hora *</label>
+              <label htmlFor="reuniao-data">Data e hora *</label>
               <DateTimeInput
+                id="reuniao-data"
+                timeLabel="Hora da reunião"
                 value={meetingFormData.date}
                 onChange={(value) =>
                   setMeetingFormData({ ...meetingFormData, date: value })
@@ -1580,8 +1794,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Local</label>
+              <label htmlFor="reuniao-local">Local</label>
               <RoomSelect
+                id="reuniao-local"
                 communityId={pastoral?.community.id}
                 value={meetingFormData.location}
                 onChange={(location) => setMeetingFormData({ ...meetingFormData, location })}
@@ -1589,8 +1804,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Descrição</label>
+              <label htmlFor="reuniao-descricao">Descrição</label>
               <textarea
+                id="reuniao-descricao"
                 value={meetingFormData.description}
                 onChange={(event) =>
                   setMeetingFormData({ ...meetingFormData, description: event.target.value })
@@ -1599,25 +1815,32 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 placeholder="Descreva a pauta da reunião..."
               />
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowAddMeetingModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleAddMeeting} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={meetingLock.busy}
+                onClick={() => void meetingLock.run(handleAddMeeting)}
+              >
                 Agendar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {showAddActivityModal && (
-        <div className="modal-overlay" onClick={() => setShowAddActivityModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Criar atividade</h2>
+        <div className="modal-overlay" {...activityDialog.overlayProps}>
+          <div className="modal-content" {...activityDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowAddActivityModal(false)} />
+            <h2 {...activityDialog.titleProps}>Criar atividade</h2>
             <div className="form-group">
-              <label>Título *</label>
+              <label htmlFor="atividade-titulo">Título *</label>
               <input
+                id="atividade-titulo"
                 type="text"
                 value={activityFormData.title}
                 onChange={(event) =>
@@ -1628,8 +1851,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Data de início *</label>
+              <label htmlFor="atividade-inicio">Data de início *</label>
               <DateInput
+                id="atividade-inicio"
                 value={activityFormData.startDate}
                 onChange={(value) =>
                   setActivityFormData({ ...activityFormData, startDate: value })
@@ -1638,8 +1862,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Data de término</label>
+              <label htmlFor="atividade-termino">Data de término</label>
               <DateInput
+                id="atividade-termino"
                 value={activityFormData.endDate}
                 onChange={(value) =>
                   setActivityFormData({ ...activityFormData, endDate: value })
@@ -1647,8 +1872,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Local</label>
+              <label htmlFor="atividade-local">Local</label>
               <RoomSelect
+                id="atividade-local"
                 communityId={pastoral?.community.id}
                 value={activityFormData.location}
                 onChange={(location) => setActivityFormData({ ...activityFormData, location })}
@@ -1656,8 +1882,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Descrição</label>
+              <label htmlFor="atividade-descricao">Descrição</label>
               <textarea
+                id="atividade-descricao"
                 value={activityFormData.description}
                 onChange={(event) =>
                   setActivityFormData({ ...activityFormData, description: event.target.value })
@@ -1666,25 +1893,32 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 placeholder="Descreva a atividade..."
               />
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowAddActivityModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleAddActivity} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={activityLock.busy}
+                onClick={() => void activityLock.run(handleAddActivity)}
+              >
                 Criar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {showAddGroupModal && (
-        <div className="modal-overlay" onClick={() => setShowAddGroupModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Adicionar sub-grupo</h2>
+        <div className="modal-overlay" {...addGroupDialog.overlayProps}>
+          <div className="modal-content" {...addGroupDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowAddGroupModal(false)} />
+            <h2 {...addGroupDialog.titleProps}>Adicionar grupo</h2>
             <div className="form-group">
-              <label>Nome *</label>
+              <label htmlFor="subgrupo-nome">Nome *</label>
               <input
+                id="subgrupo-nome"
                 type="text"
                 value={groupFormData.name}
                 onChange={(event) =>
@@ -1695,35 +1929,43 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Descrição</label>
+              <label htmlFor="subgrupo-descricao">Descrição</label>
               <textarea
+                id="subgrupo-descricao"
                 value={groupFormData.description}
                 onChange={(event) =>
                   setGroupFormData({ ...groupFormData, description: event.target.value })
                 }
                 rows={3}
-                placeholder="Descreva o sub-grupo..."
+                placeholder="Descreva o grupo..."
               />
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowAddGroupModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleAddGroup} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={addGroupLock.busy}
+                onClick={() => void addGroupLock.run(handleAddGroup)}
+              >
                 Adicionar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {showEditGroupModal && (
-        <div className="modal-overlay" onClick={() => setShowEditGroupModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Editar sub-grupo</h2>
+        <div className="modal-overlay" {...editGroupDialog.overlayProps}>
+          <div className="modal-content" {...editGroupDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowEditGroupModal(false)} />
+            <h2 {...editGroupDialog.titleProps}>Editar grupo</h2>
             <div className="form-group">
-              <label>Nome *</label>
+              <label htmlFor="subgrupo-editar-nome">Nome *</label>
               <input
+                id="subgrupo-editar-nome"
                 type="text"
                 value={groupFormData.name}
                 onChange={(event) =>
@@ -1733,8 +1975,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Descrição</label>
+              <label htmlFor="subgrupo-editar-descricao">Descrição</label>
               <textarea
+                id="subgrupo-editar-descricao"
                 value={groupFormData.description}
                 onChange={(event) =>
                   setGroupFormData({ ...groupFormData, description: event.target.value })
@@ -1742,25 +1985,32 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 rows={3}
               />
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowEditGroupModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleUpdateGroup} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={editGroupLock.busy}
+                onClick={() => void editGroupLock.run(handleUpdateGroup)}
+              >
                 Salvar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {showEditPastoralModal && (
-        <div className="modal-overlay" onClick={() => setShowEditPastoralModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Editar pastoral</h2>
+        <div className="modal-overlay" {...editPastoralDialog.overlayProps}>
+          <div className="modal-content" {...editPastoralDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowEditPastoralModal(false)} />
+            <h2 {...editPastoralDialog.titleProps}>Editar pastoral</h2>
             <div className="form-group">
-              <label>Descrição</label>
+              <label htmlFor="pastoral-descricao">Descrição</label>
               <textarea
+                id="pastoral-descricao"
                 value={editFormData.description}
                 onChange={(event) =>
                   setEditFormData({ ...editFormData, description: event.target.value })
@@ -1770,8 +2020,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Missão</label>
+              <label htmlFor="pastoral-missao">Missão</label>
               <textarea
+                id="pastoral-missao"
                 value={editFormData.mission}
                 onChange={(event) =>
                   setEditFormData({ ...editFormData, mission: event.target.value })
@@ -1781,66 +2032,56 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               />
             </div>
             <div className="form-group">
-              <label>Dia da reunião</label>
-              <input
-                type="text"
-                value={editFormData.meetingDay}
-                onChange={(event) =>
-                  setEditFormData({ ...editFormData, meetingDay: event.target.value })
-                }
-                placeholder="Ex: Toda segunda-feira"
-              />
-            </div>
-            <div className="form-group">
-              <label>Horário da reunião</label>
-              <TimeInput
-                value={editFormData.meetingTime}
-                onChange={(value) =>
-                  setEditFormData({ ...editFormData, meetingTime: value })
-                }
-              />
-            </div>
-            <div className="form-group">
-              <label>Observações</label>
+              <label htmlFor="pastoral-observacoes">Observações</label>
               <textarea
+                id="pastoral-observacoes"
                 value={editFormData.notes}
                 onChange={(event) => setEditFormData({ ...editFormData, notes: event.target.value })}
                 rows={2}
                 placeholder="Informações adicionais..."
               />
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowEditPastoralModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleUpdatePastoral} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={editPastoralLock.busy}
+                onClick={() => void editPastoralLock.run(handleUpdatePastoral)}
+              >
                 Salvar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {showEditRoleModal && (
-        <div className="modal-overlay" onClick={() => setShowEditRoleModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Editar função</h2>
+        <div className="modal-overlay" {...editRoleDialog.overlayProps}>
+          <div className="modal-content" {...editRoleDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowEditRoleModal(false)} />
+            <h2 {...editRoleDialog.titleProps}>Editar função</h2>
             <p>
               <strong>Membro:</strong> {editingMember?.member?.fullName || 'Membro sem nome'}
             </p>
             <div className="form-group">
-              <label>Função *</label>
-              <select value={editRole} onChange={(event) => setEditRole(event.target.value)}>
+              <label htmlFor="funcao-editar">Função *</label>
+              <select id="funcao-editar" value={editRole} onChange={(event) => setEditRole(event.target.value)}>
                 {MEMBER_ROLE_OPTIONS.map((role) => (
                   <option key={role} value={role}>{role}</option>
                 ))}
                 <option value="__other">Outra função…</option>
               </select>
+              {isCoordinatorRole(editRole) && <p className="community-pastoral-modal-note">{COORDINATOR_HINT}</p>}
+              {editRole === 'Vice-Coordenador' && <p className="community-pastoral-modal-note">{VICE_HINT}</p>}
             </div>
             {editRole === '__other' && (
               <div className="form-group">
-                <label>Qual função? *</label>
+                <label htmlFor="funcao-editar-outra">Qual função? *</label>
                 <input
+                  id="funcao-editar-outra"
                   type="text"
                   maxLength={40}
                   placeholder="Ex.: Salmista, Músico, Acólito…"
@@ -1849,37 +2090,49 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 />
               </div>
             )}
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowEditRoleModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleUpdateRole} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={editRoleLock.busy}
+                onClick={() => void editRoleLock.run(handleUpdateRole)}
+              >
                 Salvar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>
       )}
 
       {showAddMemberModal && (
-        <div className="modal-overlay" onClick={() => setShowAddMemberModal(false)}>
-          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
-            <h2>Adicionar membro</h2>
+        <div className="modal-overlay" {...addMemberDialog.overlayProps}>
+          <div className="modal-content" {...addMemberDialog.dialogProps}>
+            <ModalCloseButton onClick={() => setShowAddMemberModal(false)} />
+            <h2 {...addMemberDialog.titleProps}>Adicionar membro</h2>
             <div className="form-group">
-              <label>Membro *</label>
-              <select
+              <label htmlFor="integrante-membro">Membro *</label>
+              <SearchSelect
+                id="integrante-membro"
+                options={availableMembers.map((member) => ({
+                  value: member.id,
+                  label: member.fullName,
+                  sublabel: member.email || undefined,
+                }))}
                 value={selectedMemberId}
-                onChange={(event) => setSelectedMemberId(event.target.value)}
-                required
-              >
-                <option value="">Selecione um membro</option>
-                {availableMembers.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.fullName} {member.email ? `- ${member.email}` : ''}
-                  </option>
-                ))}
-              </select>
-              {availableMembers.length === 0 && (
+                onChange={setSelectedMemberId}
+                placeholder="Selecione um membro"
+                searchPlaceholder="Buscar membro pelo nome..."
+              />
+              {allMembersError ? (
+                <ErrorState
+                  compact
+                  title="Não foi possível carregar os membros da comunidade"
+                  onRetry={() => void fetchAllMembers()}
+                />
+              ) : availableMembers.length === 0 && (
                 <p className="community-pastoral-modal-note">
                   Todos os membros ativos da comunidade já estão vinculados a esta pastoral.
                 </p>
@@ -1887,8 +2140,9 @@ const CommunityPastoralDetailsPage: React.FC = () => {
             </div>
 
             <div className="form-group">
-              <label>Função *</label>
+              <label htmlFor="integrante-funcao">Função *</label>
               <select
+                id="integrante-funcao"
                 value={memberRole}
                 onChange={(event) => setMemberRole(event.target.value)}
                 required
@@ -1898,11 +2152,18 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 ))}
                 <option value="__other">Outra função…</option>
               </select>
+              {isCoordinatorRole(memberRole) && (
+                <p className="community-pastoral-modal-note">{COORDINATOR_HINT}</p>
+              )}
+              {memberRole === 'Vice-Coordenador' && (
+                <p className="community-pastoral-modal-note">{VICE_HINT}</p>
+              )}
             </div>
             {memberRole === '__other' && (
               <div className="form-group">
-                <label>Qual função? *</label>
+                <label htmlFor="integrante-funcao-outra">Qual função? *</label>
                 <input
+                  id="integrante-funcao-outra"
                   type="text"
                   maxLength={40}
                   placeholder="Ex.: Salmista, Músico, Acólito…"
@@ -1912,13 +2173,18 @@ const CommunityPastoralDetailsPage: React.FC = () => {
               </div>
             )}
 
-            <div className="modal-actions">
+            <div className="modal-actions ui-modal-footer">
               <button onClick={() => setShowAddMemberModal(false)} className="cancel-button">
                 Cancelar
               </button>
-              <button onClick={handleAddMember} className="submit-button">
+              <SubmitButton
+                type="button"
+                className="submit-button"
+                busy={addMemberLock.busy}
+                onClick={() => void addMemberLock.run(handleAddMember)}
+              >
                 Adicionar
-              </button>
+              </SubmitButton>
             </div>
           </div>
         </div>

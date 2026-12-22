@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import PublicShell from './PublicShell';
 import GiftPaymentPanel from './GiftPaymentPanel';
 import {
@@ -58,13 +58,14 @@ const GiftStatusPage: React.FC = () => {
     };
   }, [load]);
 
+  const parishName = gift?.parish?.name ?? '';
   useEffect(() => {
     const previous = document.title;
-    document.title = 'Sua oferta — Parish';
+    document.title = parishName ? `Sua oferta — ${parishName}` : 'Sua oferta — Parish';
     return () => {
       document.title = previous;
     };
-  }, []);
+  }, [parishName]);
 
   const refresh = async () => {
     if (refreshing) return;
@@ -118,9 +119,19 @@ const GiftStatusPage: React.FC = () => {
   const first = gift.name.trim().split(/\s+/)[0] || gift.name;
   const title =
     gift.status === 'CONFIRMED' ? `Deus lhe pague, ${first}!` : gift.status === 'CANCELLED' ? 'Oferta cancelada' : `Olá, ${first}!`;
+  const parish = gift.parish ?? null;
+  const destination = gift.campaign?.name ?? (parish ? 'Dízimo e ofertas' : 'Dízimo e ofertas da paróquia');
+  // Cobrança cancelada ou vencida não se paga mais: o caminho é fazer outra oferta na página da paróquia
+  const paymentExpired = gift.status === 'CREATED' && !!gift.qrExpiresAt && new Date(gift.qrExpiresAt).getTime() < Date.now();
+  const canGiveAgain = !!parish?.id && (gift.status === 'CANCELLED' || paymentExpired);
 
   return (
-    <PublicShell kicker="Acompanhamento" title="Sua oferta" subtitle={`${gift.name} · ${money(gift.amount)}`}>
+    <PublicShell
+      kicker={parish ? 'Acompanhamento da oferta' : 'Acompanhamento'}
+      title={parish?.name || 'Sua oferta'}
+      subtitle={`${gift.name} · ${money(gift.amount)}`}
+      logoUrl={parish?.logoUrl}
+    >
       <section className="donate-card">
         <div className="donate-status">
           <span className={`donate-status-badge tone-${info.tone}`}>{info.label}</span>
@@ -152,7 +163,7 @@ const GiftStatusPage: React.FC = () => {
           )}
           <div>
             <dt>Destino</dt>
-            <dd>{gift.campaign?.name ?? 'Dízimo e ofertas da paróquia'}</dd>
+            <dd>{parish ? `${destination} — ${parish.name}` : destination}</dd>
           </div>
           <div>
             <dt>Meio</dt>
@@ -196,6 +207,14 @@ const GiftStatusPage: React.FC = () => {
         {gift.status === 'CANCELLED' && gift.note && (
           <div className="donate-alert is-warning" role="status">
             Motivo: {gift.note}
+          </div>
+        )}
+
+        {canGiveAgain && parish && (
+          <div className="donate-actions" style={{ marginTop: 0 }}>
+            <Link className="donate-btn" to={`/doar/${encodeURIComponent(parish.id)}`}>
+              Fazer nova oferta
+            </Link>
           </div>
         )}
 

@@ -9,7 +9,7 @@
 
 /* Estilos globais do FullCalendar */
 .fc {
-  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: inherit;
 }
 
 /* Header do calendário */
@@ -36,7 +36,7 @@
 }
 
 .fc .fc-button:hover {
-  background-color: #2980b9;
+  background-color: var(--parish-btn-primary-hover);
 }
 
 .fc .fc-button:focus {
@@ -48,8 +48,9 @@
 }
 
 .fc .fc-button-primary:disabled {
-  background-color: #95a5a6;
-  opacity: 0.6;
+  background-color: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  opacity: 1;
 }
 
 /* Cabeçalho dos dias da semana */
@@ -97,7 +98,7 @@
 
 /* Dias de outros meses */
 .fc .fc-day-other .fc-daygrid-day-number {
-  color: #adb5bd;
+  color: var(--parish-text-muted);
 }
 
 /* Eventos */
@@ -197,9 +198,12 @@
   display: inline-block;
   align-self: flex-start;
   margin-top: 2px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+/* Na Lista há espaço: o selo ("Evento comunitário") fica numa linha só */
+.fc .fc-list-event .fc-event-type-badge {
+  white-space: nowrap;
 }
 
 /* Link "mais eventos" */
@@ -210,7 +214,7 @@
 }
 
 .fc .fc-more-link:hover {
-  color: #2980b9;
+  color: var(--parish-btn-primary-hover);
   text-decoration: underline;
 }
 
@@ -238,6 +242,11 @@
 
 .fc .fc-list-event-title {
   font-weight: 500;
+}
+
+/* Na Lista o título é o destaque (também no celular, onde a Lista é a visão padrão) */
+.fc .fc-list-event .fc-event-title-custom {
+  font-size: 0.95rem;
 }
 
 /* Visualização de semana/dia */
@@ -349,10 +358,12 @@
   margin: 1px 3px !important;
 }
 
+/* Título que não cabe ao lado do horário desce para a linha de baixo (até 2 linhas) */
 .fc-evt-compact {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 5px;
   width: 100%;
   min-width: 0;
   padding: 2px 6px 2px 4px;
@@ -375,12 +386,17 @@
 }
 
 .fc-evt-compact-title {
+  min-width: 0;
   font-size: 0.78rem;
   font-weight: 500;
+  line-height: 1.25;
   color: #2c3e50;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   overflow: hidden;
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 /* Hoje: tinta suave na célula inteira + número em destaque */
@@ -389,7 +405,7 @@
 }
 
 .fc .fc-day-today .fc-daygrid-day-number {
-  background: #0d6efd;
+  background: var(--parish-primary-strong);
   color: white;
   border-radius: 50%;
   width: 26px;
@@ -441,7 +457,7 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   padding: 8px 4px;
 }
 
@@ -537,7 +553,7 @@
 
 .calendar-side .react-calendar__month-view__weekdays {
   font-size: 0.62rem;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
 }
 
 .calendar-side .react-calendar__month-view__weekdays abbr {
@@ -562,7 +578,7 @@
 }
 
 .calendar-side .react-calendar__tile--active {
-  background: #0d6efd !important;
+  background: var(--parish-primary-strong) !important;
   color: white !important;
 }
 
@@ -588,14 +604,14 @@
 .mini-cal-hint {
   margin: 0;
   font-size: 0.75rem;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
   line-height: 1.45;
 }
 
 .calendar-drag-hint {
   margin: 0.6rem 0 0 0;
   font-size: 0.8rem;
-  color: #8a97a6;
+  color: var(--parish-text-muted);
 }
 
 /* Em telas menores o mini-calendário sai de cena */
@@ -623,11 +639,6 @@
 .fc-evt-compact.is-fixed .fc-evt-compact-time,
 .fc-evt-compact.is-fixed .fc-evt-compact-title {
   color: #475569;
-}
-
-.fc-evt-fixed-icon {
-  font-size: 0.7rem;
-  flex-shrink: 0;
 }
 
 /* Semana/dia: borda tracejada e fundo suave */
@@ -662,7 +673,7 @@
 .fc-event-content-custom.is-cancelled .fc-event-time,
 .fc-event-content-custom.is-cancelled .fc-event-title-custom {
   text-decoration: line-through;
-  color: #94a3b8;
+  color: var(--parish-text-muted);
 }
 
 .fc-evt-compact.is-cancelled {
@@ -696,4 +707,27 @@
 .fc-evt-compact.is-fixed.is-cancelled {
   border-left-color: #b02a37;
   opacity: 0.85;
+}
+
+/* Eventos cancelados e em rascunho: a situação aparece no calendário, não só no detalhe */
+.fc-event.evt-status-cancelled {
+  opacity: 0.6;
+}
+
+.fc-event.evt-status-draft {
+  border-left-style: dashed !important;
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.18),
+    rgba(255, 255, 255, 0.18) 6px,
+    transparent 6px,
+    transparent 12px
+  ) !important;
+}
+
+.fc-evt-compact.is-draft {
+  background: #fff;
+  border-left-style: dashed;
+  outline: 1px dashed color-mix(in srgb, var(--evt-color, #075AA9) 45%, white);
+  outline-offset: -1px;
 }

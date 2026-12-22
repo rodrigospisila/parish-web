@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api from '../../../services/api';
 import { notify } from '../../../services/notification.service';
+import { useDialog, ModalCloseButton, confirmAction } from '../../../components/ui';
 import { downloadBlob, formatBRL, friendlyError, httpStatus, plural } from './financeShared';
 
 /**
@@ -58,6 +59,8 @@ export interface Statement {
   approvedByName: string | null;
   publishedAt: string | null;
   updatedAt: string;
+  /** true = os lançamentos do mês mudaram depois da geração (a foto ficou velha); ausente em servidor antigo */
+  stale?: boolean;
 }
 
 export interface StatementCommunity {
@@ -143,6 +146,11 @@ const reversalsOf = (statement: Statement | null | undefined): { total: number; 
   const reversals = statement?.snapshot?.reversals;
   return reversals && reversals.total > 0 ? reversals : null;
 };
+/** Balancete do mês que ainda não terminou: os totais podem mudar até o fim do mês */
+const isCurrentMonth = (statement: Statement): boolean => statement.referenceMonth === currentMonth();
+const STALE_TEXT = 'Os lançamentos do mês mudaram depois que este balancete foi gerado. Regenere antes de aprovar ou publicar.';
+const CURRENT_MONTH_TEXT = 'O mês ainda não terminou: lançamentos que entrarem até o fim do mês não estarão neste balancete.';
+
 const reversalsLabel = (reversals: { total: number; count: number }): string =>
   `${formatBRL(reversals.total)} em ${reversals.count} ${plural(reversals.count, 'estorno', 'estornos')} (já descontados das receitas)`;
 
@@ -260,7 +268,7 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
       setStatements(Array.isArray(res.data) ? res.data : []);
     } catch (error) {
       if (requestId !== requestRef.current) return;
-      notify.error(friendlyError(error, 'Erro ao carregar os balancetes'));
+      notify.error(friendlyError(error, 'Não foi possível carregar os balancetes. Tente de novo.'));
     } finally {
       if (requestId === requestRef.current) setLoading(false);
     }
@@ -286,16 +294,6 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
     if (fallback) setScope(fallback.id);
   }, [isParishAdmin, scope, communities, userCommunityId]);
 
-  // Escape fecha o modal de aprovação
-  useEffect(() => {
-    if (!approveTarget) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !approving) setApproveTarget(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [approveTarget, approving]);
-
   // Mês mais recente primeiro; dentro do mês, paróquia inteira antes das comunidades
   const sorted = useMemo(() => {
     const order = (statement: Statement) => (statement.communityId === null ? 0 : 1);
@@ -310,7 +308,10 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
   const notesDirty = opened !== null && notes !== (opened.notes ?? '');
   const canGenerate = parishReady && !generating && (isParishAdmin || !!scope) && existing?.status !== 'PUBLISHED';
 
-  const replaceInList = (updated: Statement) => {
+  const replaceInList = (fresh: Statement) => {
+    // Aprovar/publicar/notas não devolvem `stale`: mantém o que a lista já sabia
+    const previous = statements.find((statement) => statement.id === fresh.id);
+    const updated: Statement = fresh.stale === undefined && previous?.stale !== undefined ? { ...fresh, stale: previous.stale } : fresh;
     setStatements((current) =>
       current.some((statement) => statement.id === updated.id)
         ? current.map((statement) => (statement.id === updated.id ? updated : statement))
@@ -325,10 +326,17 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
     if (scroll) window.setTimeout(() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
-  const discardNotesOk = () => !notesDirty || window.confirm('Há uma mensagem do Conselho não salva. Descartar?');
+  const discardNotesOk = async () =>
+    !notesDirty ||
+    confirmAction({
+      title: 'Descartar a mensagem do Conselho?',
+      text: 'Há uma mensagem do Conselho que ainda não foi salva.',
+      confirmLabel: 'Descartar',
+      danger: true,
+    });
 
   const openStatement = async (id: string, scroll = true) => {
-    if (!discardNotesOk()) return;
+    if (!(await discardNotesOk())) return;
     const requestId = ++openRequestRef.current;
     setOpeningId(id);
     try {
@@ -343,8 +351,8 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
     }
   };
 
-  const closePanel = () => {
-    if (!discardNotesOk()) return;
+  const closePanel = async () => {
+    if (!(await discardNotesOk())) return;
     openRequestRef.current += 1;
     setOpened(null);
     setOpeningId(null);
@@ -375,13 +383,15 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
     }
     if (
       existing &&
-      !window.confirm(
-        `Já existe um balancete de ${monthName} para ${scopeName}. Regenerar recalcula os totais com os lançamentos atuais e ZERA a aprovação (volta a rascunho). Continuar?`,
-      )
+      !(await confirmAction({
+        title: `Regenerar o balancete de ${monthName}?`,
+        text: `Já existe um balancete de ${monthName} para ${scopeName}. Regenerar recalcula os totais com os lançamentos atuais e ZERA a aprovação (volta a rascunho).`,
+        confirmLabel: 'Regenerar',
+      }))
     ) {
       return;
     }
-    if (opened?.id === existing?.id && !discardNotesOk()) return;
+    if (opened?.id === existing?.id && !(await discardNotesOk())) return;
     setGenerating(true);
     try {
       const res = await api.post('/finance/statements/generate', {
@@ -432,6 +442,8 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
     if (approving) return;
     setApproveTarget(null);
   };
+  // Esc, × e clique no fundo fecham o modal de aprovação (não durante o envio)
+  const approveDialog = useDialog({ open: !!approveTarget, onClose: closeApprove });
 
   const submitApprove = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -463,13 +475,13 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
   };
 
   const publish = async (statement: Statement) => {
-    if (
-      !window.confirm(
-        `Publicar o balancete de ${monthOf(statement)} (${scopeLabel(statement)})? Os fiéis serão avisados e passam a ver os totais no app.`,
-      )
-    ) {
-      return;
-    }
+    const warnings = [statement.stale ? STALE_TEXT : null, isCurrentMonth(statement) ? CURRENT_MONTH_TEXT : null].filter(Boolean).join(' ');
+    const ok = await confirmAction({
+      title: `Publicar o balancete de ${monthOf(statement)}?`,
+      text: `${scopeLabel(statement)}. Os fiéis serão avisados e passam a ver os totais no app.${warnings ? ` Atenção: ${warnings}` : ''}`,
+      confirmLabel: 'Publicar',
+    });
+    if (!ok) return;
     setBusyId(statement.id);
     try {
       const res = await api.post(`/finance/statements/${statement.id}/publish`, {});
@@ -483,13 +495,13 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
   };
 
   const unpublish = async (statement: Statement) => {
-    if (
-      !window.confirm(
-        `Despublicar o balancete de ${monthOf(statement)} (${scopeLabel(statement)})? Ele sai do app dos fiéis e volta para "Aprovado".`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: `Despublicar o balancete de ${monthOf(statement)}?`,
+      text: `${scopeLabel(statement)}. Ele sai do app dos fiéis e volta para "Aprovado".`,
+      confirmLabel: 'Despublicar',
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(statement.id);
     try {
       const res = await api.post(`/finance/statements/${statement.id}/unpublish`, {});
@@ -669,7 +681,14 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
                       <tr key={statement.id} style={opened?.id === statement.id ? { background: '#f0f7ff' } : undefined}>
                         <td><strong>{capitalize(monthOf(statement))}</strong></td>
                         <td>{scopeLabel(statement)}</td>
-                        <td><span className={`status-badge ${badge.color}`}>{badge.label}</span></td>
+                        <td>
+                          <span className={`status-badge ${badge.color}`}>{badge.label}</span>
+                          {statement.stale && (
+                            <div style={{ marginTop: '0.3rem' }}>
+                              <span className="ui-badge ui-badge--warning" title={STALE_TEXT}>Desatualizado — regenere</span>
+                            </div>
+                          )}
+                        </td>
                         <td style={{ color: '#0f5132' }}>
                           {formatBRL(snap?.income?.total ?? 0)}
                           {rowReversals && (
@@ -715,6 +734,12 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
               <h2 style={{ marginBottom: '0.25rem' }}>
                 Balancete de {monthOf(opened)}{' '}
                 <span className={`status-badge ${openedBadge.color}`} style={{ verticalAlign: 'middle' }}>{openedBadge.label}</span>
+                {opened.stale && (
+                  <>
+                    {' '}
+                    <span className="ui-badge ui-badge--warning" style={{ verticalAlign: 'middle' }}>Desatualizado — regenere</span>
+                  </>
+                )}
               </h2>
               <div style={{ fontSize: '0.85rem', color: '#666' }}>
                 {scopeLabel(opened)} · gerado em {formatDateTime(opened.generatedAt || snapshot?.generatedAt)}
@@ -726,9 +751,15 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
               </button>
               {renderDownloads(opened)}
               {renderAdminActions(opened)}
-              <button type="button" className="btn-small" onClick={closePanel}>Fechar</button>
+              <button type="button" className="btn-small" onClick={() => void closePanel()}>Fechar</button>
             </div>
           </div>
+
+          {(opened.stale || (isCurrentMonth(opened) && opened.status !== 'PUBLISHED')) && (
+            <p role="status" style={{ fontSize: '0.85rem', color: 'var(--parish-warning-ink)', background: 'var(--parish-warning-soft)', borderRadius: 8, padding: '0.6rem 0.8rem', margin: '1rem 0 0' }}>
+              {[opened.stale ? STALE_TEXT : null, isCurrentMonth(opened) ? CURRENT_MONTH_TEXT : null].filter(Boolean).join(' ')}
+            </p>
+          )}
 
           <div className="summary-cards" style={{ marginTop: '1rem' }}>
             <div className="summary-card"><div className="label">{openedReversals ? 'Receitas (líquidas de estornos)' : 'Receitas'}</div><div className="value positive">{formatBRL(income.total)}</div></div>
@@ -862,9 +893,10 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
       )}
 
       {approveTarget && (
-        <div className="module-modal-overlay" onClick={closeApprove}>
-          <div className="module-modal" role="dialog" aria-modal="true" aria-labelledby="statement-approve-title" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
-            <h2 id="statement-approve-title">Aprovar balancete</h2>
+        <div className="module-modal-overlay" {...approveDialog.overlayProps}>
+          <div className="module-modal" {...approveDialog.dialogProps} style={{ maxWidth: 480 }}>
+            <ModalCloseButton onClick={closeApprove} />
+            <h2 {...approveDialog.titleProps}>Aprovar balancete</h2>
             <p style={{ fontSize: '0.88rem', color: '#666' }}>
               <strong>{capitalize(monthOf(approveTarget))}</strong> · {scopeLabel(approveTarget)} · receitas {formatBRL(approveTarget.snapshot?.income?.total ?? 0)} ·
               despesas {formatBRL(approveTarget.snapshot?.expense?.total ?? 0)} · saldo {formatBRL(approveTarget.snapshot?.balance ?? 0)}.
@@ -874,6 +906,11 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
               A aprovação é registrada em nome do Conselho de Assuntos Econômicos Paroquiais (CAEP). Depois dela o balancete pode ser
               publicado para os fiéis; se for regenerado, a aprovação é zerada.
             </p>
+            {(approveTarget.stale || isCurrentMonth(approveTarget)) && (
+              <p role="alert" style={{ fontSize: '0.85rem', color: 'var(--parish-warning-ink)', background: 'var(--parish-warning-soft)', borderRadius: 8, padding: '0.6rem 0.8rem' }}>
+                ⚠ {[approveTarget.stale ? STALE_TEXT : null, isCurrentMonth(approveTarget) ? CURRENT_MONTH_TEXT : null].filter(Boolean).join(' ')}
+              </p>
+            )}
             <form onSubmit={submitApprove}>
               <div className="form-group">
                 <label htmlFor="statement-approved-by">Aprovado por</label>
@@ -887,7 +924,7 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
                   placeholder={CAEP}
                 />
               </div>
-              <div className="modal-actions">
+              <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" disabled={approving} onClick={closeApprove}>Cancelar</button>
                 <button type="submit" className="btn-submit" disabled={approving}>{approving ? 'Aprovando...' : 'Aprovar'}</button>
               </div>
