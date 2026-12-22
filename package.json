@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Sistema de Gestão Paroquial - Frontend Web Admin",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
