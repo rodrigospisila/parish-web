@@ -8,7 +8,7 @@
 }
 
 .access-denied h2 {
-  color: #dc3545;
+  color: var(--parish-danger);
   margin-bottom: 1rem;
 }
 
@@ -46,19 +46,22 @@
   background: var(--parish-btn-primary-hover);
 }
 
-.btn-export {
-  background: var(--parish-btn-muted-bg);
-  color: white;
-  border: none;
+/* Ações secundárias do cabeçalho (Exportar, Criar com senha) em contorno: o
+   cinza cheio parecia botão desabilitado */
+.users-page .btn-export {
+  background: var(--parish-btn-outline-bg);
+  color: var(--parish-btn-outline-text);
+  border: 1px solid var(--parish-btn-outline-border);
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
   font-size: 1rem;
+  font-weight: 600;
   cursor: pointer;
   transition: background 0.3s;
 }
 
-.btn-export:hover {
-  background: var(--parish-btn-muted-hover);
+.users-page .btn-export:hover {
+  background: var(--parish-btn-outline-hover-bg);
 }
 
 /* Filtros Section */
@@ -85,9 +88,12 @@
   font-size: 1rem;
 }
 
+/* Filtros na largura do próprio texto ("Todos os papéis", "Todas as situações"):
+   com flex: 1 eles ficavam presos no mínimo e cortavam o rótulo; quando não cabem,
+   a linha quebra em vez de apertar */
 .users-page .filter-select {
-  flex: 1;
-  min-width: 150px;
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 0.75rem;
   border: 1px solid #ddd;
   border-radius: 8px;
@@ -97,8 +103,9 @@
 
 /* Escopo amplo: filtro "Sem comunidade" ao lado da busca de comunidade */
 .users-page .filters-row .search-select {
-  flex: 1;
-  min-width: 200px;
+  flex: 0 1 auto;
+  min-width: 13rem;
+  max-width: 100%;
 }
 
 /* Combobox de comunidade com a mesma altura e o mesmo texto dos selects vizinhos */
@@ -118,11 +125,17 @@
   font-size: 0.9rem;
 }
 
-/* No computador a busca leva o espaço para o texto de ajuda caber inteiro
-   (no celular a linha vira coluna e a base de 340 px seria a altura) */
+/* No computador a busca leva o espaço que sobra, com base para o texto de ajuda
+   caber (no celular a linha vira coluna e a base seria a altura). Teto nos filtros:
+   nome longo de comunidade não toma a linha */
 @media (min-width: 769px) {
   .users-page .filters-row .search-input {
-    flex: 2 1 340px;
+    flex: 1 1 300px;
+  }
+
+  .users-page .filters-row .filter-select,
+  .users-page .filters-row .search-select {
+    max-width: 20rem;
   }
 }
 
@@ -205,7 +218,7 @@
 }
 
 .btn-bulk-deactivate {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
   border: none;
   padding: 0.5rem 1rem;
@@ -215,12 +228,12 @@
 }
 
 .btn-bulk-deactivate:hover {
-  background: #c82333;
+  background: var(--parish-btn-danger-hover);
 }
 
 .btn-bulk-clear {
-  background: var(--parish-btn-muted-bg);
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 0.5rem 1rem;
   border-radius: 6px;
@@ -229,7 +242,7 @@
 }
 
 .btn-bulk-clear:hover {
-  background: var(--parish-btn-muted-hover);
+  background: var(--parish-btn-secondary-hover);
 }
 
 /* Results Info */
@@ -281,11 +294,22 @@
   flex-wrap: wrap;
 }
 
-/* Selo de situação (cores em .status-badge.green/.gray): preso na página e
-   alinhado à etiqueta da função na mesma linha */
+/* Selo de situação (cores em .status-badge.green/.gray): preso na página, com a
+   medida da etiqueta do papel ao lado e sem caixa alta, mesmo se outra folha pedir */
 .users-page .status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
   line-height: 1.4;
   vertical-align: middle;
+  text-transform: none;
+}
+
+.users-page .entity-chips .entity-chip {
+  line-height: 1.4;
 }
 
 .users-page .entity-chips {
@@ -712,7 +736,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: linear-gradient(135deg, #075AA9 0%, #17324D 100%);
+  background: linear-gradient(135deg, var(--parish-primary-strong) 0%, var(--parish-navy) 100%);
   color: white;
   padding: 1rem 1.5rem;
   border-radius: 12px;

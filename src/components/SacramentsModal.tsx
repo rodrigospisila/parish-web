@@ -419,82 +419,85 @@ const SacramentsModal: React.FC<Props> = ({ memberId, memberName, communityAllow
         ) : items.length === 0 ? (
           <p>Nenhum sacramento registrado.</p>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: 16 }}>
-            <thead>
-              <tr>
-                <th style={{ textAlign: 'left' }}>Sacramento</th>
-                <th style={{ textAlign: 'left' }}>Data</th>
-                <th style={{ textAlign: 'left' }}>Local</th>
-                <th style={{ textAlign: 'left' }}>Livro/folha/termo</th>
-                <th aria-label="Ações" />
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((s) => {
-                const informed = kindOf(s) === 'INFORMED';
-                return (
-                  <tr key={s.id}>
-                    <td>
-                      {SACRAMENT_LABELS[s.type] ?? s.type}{' '}
-                      {informed && (
-                        <span
-                          className="status-badge gray"
-                          title="Informado pela família/pastoral, sem assento no livro desta paróquia — não gera certidão"
-                          style={{ marginLeft: 4 }}
-                        >
-                          Informado
-                        </span>
-                      )}
-                    </td>
-                    <td>{formatCivilDate(s.date)}</td>
-                    <td>{s.place || '-'}</td>
-                    <td>
-                      {informed
-                        ? '—'
-                        : [s.book && `L. ${s.book}`, s.page && `fl. ${s.page}`, s.term && `nº ${s.term}`]
-                            .filter(Boolean)
-                            .join(', ') || 'sem numeração'}
-                    </td>
-                    <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                      {canRecord && !informed && (
-                        <button
-                          type="button"
-                          className="btn-small"
-                          onClick={() => setCertificateFor(s)}
-                          title="Emitir certidão (ou declaração para conferência, se faltar livro/folha/termo)"
-                        >
-                          📄 Certidão
-                        </button>
-                      )}
-                      {canRecord && (
-                        <button
-                          type="button"
-                          className="btn-small"
-                          style={{ marginLeft: 4 }}
-                          onClick={() => openEdit(s)}
-                          title={informed ? 'Editar o registro informado' : 'Retificar o assento (pede o motivo)'}
-                        >
-                          {informed ? 'Editar' : 'Retificar'}
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className="btn-icon danger"
-                          style={{ marginLeft: 4 }}
-                          onClick={() => handleRemove(s)}
-                          title="Remover (só administrador do sistema)"
-                          aria-label={`Remover ${SACRAMENT_LABELS[s.type] ?? s.type}`}
-                        >
-                          🗑️
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          // No celular a tabela rola para o lado (as ações não saem da tela)
+          <div className="ui-scroll-hint" style={{ marginBottom: 16 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={{ textAlign: 'left' }}>Sacramento</th>
+                  <th style={{ textAlign: 'left' }}>Data</th>
+                  <th style={{ textAlign: 'left' }}>Local</th>
+                  <th style={{ textAlign: 'left' }}>Livro/folha/termo</th>
+                  <th aria-label="Ações" />
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((s) => {
+                  const informed = kindOf(s) === 'INFORMED';
+                  return (
+                    <tr key={s.id}>
+                      <td>
+                        {SACRAMENT_LABELS[s.type] ?? s.type}{' '}
+                        {informed && (
+                          <span
+                            className="status-badge gray"
+                            title="Informado pela família/pastoral, sem assento no livro desta paróquia — não gera certidão"
+                            style={{ marginLeft: 4 }}
+                          >
+                            Informado
+                          </span>
+                        )}
+                      </td>
+                      <td>{formatCivilDate(s.date)}</td>
+                      <td>{s.place || '-'}</td>
+                      <td>
+                        {informed
+                          ? '—'
+                          : [s.book && `L. ${s.book}`, s.page && `fl. ${s.page}`, s.term && `nº ${s.term}`]
+                              .filter(Boolean)
+                              .join(', ') || 'sem numeração'}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {canRecord && !informed && (
+                          <button
+                            type="button"
+                            className="btn-small"
+                            onClick={() => setCertificateFor(s)}
+                            title="Emitir certidão (ou declaração para conferência, se faltar livro/folha/termo)"
+                          >
+                            Certidão
+                          </button>
+                        )}
+                        {canRecord && (
+                          <button
+                            type="button"
+                            className="btn-small"
+                            style={{ marginLeft: 4 }}
+                            onClick={() => openEdit(s)}
+                            title={informed ? 'Editar o registro informado' : 'Retificar o assento (pede o motivo)'}
+                          >
+                            {informed ? 'Editar' : 'Retificar'}
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="btn-icon danger"
+                            style={{ marginLeft: 4 }}
+                            onClick={() => handleRemove(s)}
+                            title="Remover (só administrador do sistema)"
+                            aria-label={`Remover ${SACRAMENT_LABELS[s.type] ?? s.type}`}
+                          >
+                            🗑️
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {editing ? (

@@ -12,7 +12,9 @@ import SaintAvatar, { avatarColor, initials } from '../components/SaintAvatar';
 import { Link } from 'react-router-dom';
 import { cnpjDigits, isValidCnpj, maskCnpj } from '../components/team/cnpj';
 import { maskBrPhone, phoneForApi, phoneForApiOnEdit, phoneInputValue } from '../utils/phone';
-import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton } from '../components/ui';
+import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton, LoadingState, ErrorState } from '../components/ui';
+import { UFS } from './platform/platformShared';
+import { maskCep } from './MyPlanPage.billing';
 import './ParishesPage.css';
 
 const API_URL = import.meta.env.VITE_API_URL;
@@ -64,7 +66,7 @@ const parishToForm = (parish: Parish) => ({
   city: parish.city ?? '',
   state: parish.state ?? '',
   address: parish.address ?? '',
-  zipCode: parish.zipCode ?? '',
+  zipCode: maskCep(parish.zipCode),
   phone: phoneInputValue(parish.phone),
   email: parish.email || '',
   dioceseId: parish.diocese?.id ?? parish.dioceseId ?? '',
@@ -72,6 +74,13 @@ const parishToForm = (parish: Parish) => ({
 });
 
 const communitiesText = (count: number) => (count === 1 ? '1 comunidade' : `${count} comunidades`);
+
+const normalizeText = (text: string | null | undefined) =>
+  (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** A carga do território gravou a cidade como endereço quando não havia: não repete no cartão. */
+const enderecoProprio = (address: string | null | undefined, city: string | null | undefined) =>
+  address && normalizeText(address.trim()) !== normalizeText((city ?? '').trim()) ? address : '';
 
 const ParishesPage: React.FC = () => {
   const { user: currentUser } = useAuth();
@@ -127,6 +136,8 @@ const ParishesPage: React.FC = () => {
   const [pagedByServer, setPagedByServer] = useState(false);
   const [serverTotal, setServerTotal] = useState(0);
   const [listLoading, setListLoading] = useState(false);
+  // Falha ao carregar não pode virar "Nenhuma paróquia encontrada"
+  const [listError, setListError] = useState<string | null>(null);
   const debouncedSearch = useDebouncedValue(searchTerm.trim(), 350);
   const serverPaged = serverMode && pagedByServer;
   const requestSeq = useRef(0);
@@ -143,6 +154,7 @@ const ParishesPage: React.FC = () => {
   const fetchServerList = useCallback(async () => {
     const seq = ++requestSeq.current;
     setListLoading(true);
+    setListError(null);
     try {
       const { data } = await api.get('/parishes', {
         params: {
@@ -162,7 +174,11 @@ const ParishesPage: React.FC = () => {
         setPagedByServer(false);
       }
     } catch (error) {
-      if (seq === requestSeq.current) notify.error(getErrorMessage(error, 'Erro ao carregar paróquias'));
+      if (seq === requestSeq.current) {
+        // Sem a página pedida: não deixa a anterior à vista com o número da nova
+        setParishes([]);
+        setListError(getErrorMessage(error, 'Não foi possível carregar as paróquias.'));
+      }
     } finally {
       if (seq === requestSeq.current) {
         setListLoading(false);
@@ -184,6 +200,7 @@ const ParishesPage: React.FC = () => {
   const refreshList = () => (serverMode ? fetchServerList() : fetchData());
 
   const fetchData = async () => {
+    if (!serverMode) setListError(null);
     try {
       const token = localStorage.getItem('token');
       const userStr = localStorage.getItem('user');
@@ -210,10 +227,11 @@ const ParishesPage: React.FC = () => {
       setParishes(parishesRes.data);
       setDioceses(diocesesRes.data);
     } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-      notify.error('Erro ao carregar dados');
+      if (serverMode) notify.error(getErrorMessage(error, 'Não foi possível carregar as dioceses.'));
+      else setListError(getErrorMessage(error, 'Não foi possível carregar as paróquias.'));
     } finally {
-      setLoading(false);
+      // No escopo amplo quem encerra a carga inicial é a primeira página da lista
+      if (!serverMode) setLoading(false);
     }
   };
 
@@ -227,7 +245,7 @@ const ParishesPage: React.FC = () => {
     // CNPJ só na edição (PATCH aceita) e só quando mudou; dígitos verificadores conferidos aqui
     const cnpjChanged = !!editingParish && cnpjDigits(formData.cnpj) !== cnpjDigits(editingParish.cnpj);
     if (cnpjChanged && cnpjDigits(formData.cnpj) && !isValidCnpj(formData.cnpj)) {
-      notify.warning('CNPJ inválido. Confira os 14 números.');
+      notify.warning('CNPJ inválido. Confira os 14 caracteres.');
       return;
     }
 
@@ -248,20 +266,19 @@ const ParishesPage: React.FC = () => {
             payload,
             { headers: { Authorization: `Bearer ${token}` } }
           );
-          notify.success('Paróquia atualizada com sucesso!');
+          notify.success('Paróquia salva.');
         } else {
           await axios.post(`${API_URL}/parishes`, payload, {
             headers: { Authorization: `Bearer ${token}` },
           });
-          notify.success('Paróquia criada com sucesso!');
+          notify.success('Paróquia cadastrada.');
         }
 
         setShowModal(false);
         resetForm();
         refreshList();
-      } catch (error: any) {
-        console.error('Erro ao salvar paróquia:', error);
-        notify.error(error.response?.data?.message || 'Erro ao salvar paróquia');
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a paróquia.'));
       }
     });
   };
@@ -305,7 +322,7 @@ const ParishesPage: React.FC = () => {
 
     try {
       await api.delete(`/parishes/${parish.id}`);
-      notify.success('Paróquia excluída com sucesso!');
+      notify.success('Paróquia excluída.');
       refreshList();
     } catch (error) {
       notify.error(getErrorMessage(error, 'Erro ao excluir paróquia'));
@@ -327,8 +344,6 @@ const ParishesPage: React.FC = () => {
 
   // Filtros (modo local). Paginado no servidor, a busca já veio aplicada lá
   // (sem acento, por nome/cidade) e a ordem é a do servidor (nome).
-  const normalizeText = (text: string | null | undefined) =>
-    (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const term = normalizeText(searchTerm.trim());
   const filteredParishes = serverPaged
     ? parishes
@@ -371,6 +386,22 @@ const ParishesPage: React.FC = () => {
     ? sortedParishes
     : sortedParishes.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
+  // Excluir o último item da última página não pode deixar "Página 5 de 4"
+  const lastPage = Math.max(totalPages, 1);
+  useEffect(() => {
+    if (!listLoading && currentPage > lastPage) setCurrentPage(lastPage);
+  }, [listLoading, currentPage, lastPage]);
+
+  /** Cabeçalho ordenável só no modo local: paginado no servidor a ordem é a dele (nome). */
+  const sortableTh = (field: typeof sortField, label: string) =>
+    serverPaged ? (
+      <th>{label}</th>
+    ) : (
+      <th className="sortable" onClick={() => handleSort(field)}>
+        {label} {sortField === field && (sortDirection === 'asc' ? '↑' : '↓')}
+      </th>
+    );
+
   const handleSort = (field: typeof sortField) => {
     // Paginado no servidor a ordem é a do servidor (nome)
     if (serverPaged) return;
@@ -406,15 +437,17 @@ const ParishesPage: React.FC = () => {
     return dateString ? new Date(dateString).toLocaleDateString('pt-BR') : '-';
   };
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  const emptyText = listLoading ? 'Carregando paróquias…' : 'Nenhuma paróquia encontrada.';
+
+  if (loading) return <LoadingState label="Carregando paróquias…" />;
 
   return (
     <div className="parishes-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="paroquia" /> Paróquias</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="paroquia" />Paróquias</h1>
         {currentUserRole !== 'PARISH_ADMIN' && (
           <button className="btn-primary" onClick={() => setShowModal(true)}>
-            + Nova Paróquia
+            + Nova paróquia
           </button>
         )}
         {currentUserRole === 'PARISH_ADMIN' && (
@@ -428,7 +461,7 @@ const ParishesPage: React.FC = () => {
         <div className="filters">
           <input
             type="text"
-            placeholder={serverPaged ? 'Buscar por nome ou cidade...' : 'Buscar por nome, cidade ou diocese...'}
+            placeholder={serverPaged ? 'Buscar por nome ou cidade…' : 'Buscar por nome, cidade ou diocese…'}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="search-input"
@@ -440,31 +473,38 @@ const ParishesPage: React.FC = () => {
             onChange={setFilterDiocese}
             placeholder="Todas as dioceses"
             allOption
-            searchPlaceholder="Buscar diocese..."
+            searchPlaceholder="Buscar diocese…"
+            ariaLabel="Filtrar por diocese"
           />
           {listLoading && <span role="status" style={{ alignSelf: 'center', color: 'var(--parish-text-muted)', fontSize: 13 }}>Buscando…</span>}
         </div>
 
         <div className="view-toggle">
           <button
+            type="button"
             className={`view-toggle-btn ${viewMode === 'cards' ? 'active' : ''}`}
             onClick={() => setViewMode('cards')}
+            aria-pressed={viewMode === 'cards'}
           >
-            📇 Cards
+            Cartões
           </button>
           <button
+            type="button"
             className={`view-toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
             onClick={() => setViewMode('table')}
+            aria-pressed={viewMode === 'table'}
           >
-            📋 Tabela
+            Tabela
           </button>
         </div>
       </div>
 
-      {viewMode === 'cards' ? (
+      {listError && paginatedParishes.length === 0 ? (
+        <ErrorState message={listError} onRetry={refreshList} />
+      ) : viewMode === 'cards' ? (
         <div className="parishes-grid">
           {paginatedParishes.length === 0 ? (
-            <p className="no-results">Nenhuma paróquia encontrada.</p>
+            <p className="no-results" role={listLoading ? 'status' : undefined}>{emptyText}</p>
           ) : (
             paginatedParishes.map((parish) => (
               <div key={parish.id} className="entity-card">
@@ -484,14 +524,18 @@ const ParishesPage: React.FC = () => {
                     <span className="entity-field-label">Cidade</span>
                     <span className="entity-field-value">{parish.city} - {parish.state}</span>
                   </div>
-                  <div className="entity-field">
-                    <span className="entity-field-label">Endereço</span>
-                    <span className="entity-field-value">{parish.address}</span>
-                  </div>
-                  <div className="entity-field">
-                    <span className="entity-field-label">CEP</span>
-                    <span className="entity-field-value">{parish.zipCode}</span>
-                  </div>
+                  {enderecoProprio(parish.address, parish.city) && (
+                    <div className="entity-field">
+                      <span className="entity-field-label">Endereço</span>
+                      <span className="entity-field-value">{parish.address}</span>
+                    </div>
+                  )}
+                  {parish.zipCode && (
+                    <div className="entity-field">
+                      <span className="entity-field-label">CEP</span>
+                      <span className="entity-field-value">{parish.zipCode}</span>
+                    </div>
+                  )}
                   {parish.phone && (
                     <div className="entity-field">
                       <span className="entity-field-label">Telefone</span>
@@ -511,7 +555,7 @@ const ParishesPage: React.FC = () => {
                     Editar
                   </button>
                   <button className="entity-btn accent" onClick={() => setPatronTarget(parish)}>
-                    🕊️ Padroeiro
+                    Padroeiro
                   </button>
                   {canDelete && (
                     <button className="entity-btn danger" onClick={() => handleDelete(parish)}>
@@ -528,8 +572,8 @@ const ParishesPage: React.FC = () => {
           {/* Sem exclusão em lote: paróquia se exclui uma a uma, digitando o nome */}
           <div className="table-actions">
             <div className="table-controls">
-              <button className="btn-export" onClick={exportToCSV}>
-                📥 Exportar CSV
+              <button type="button" className="btn-export" onClick={exportToCSV} disabled={sortedParishes.length === 0}>
+                {serverPaged ? `Exportar esta página (${sortedParishes.length})` : 'Exportar CSV'}
               </button>
               <select
                 value={itemsPerPage}
@@ -552,22 +596,14 @@ const ParishesPage: React.FC = () => {
           <table className="data-table">
             <thead>
               <tr>
-                <th className="sortable" onClick={() => handleSort('name')}>
-                  Nome {sortField === 'name' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
-                <th className="sortable" onClick={() => handleSort('diocese')}>
-                  Diocese {sortField === 'diocese' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
-                <th className="sortable" onClick={() => handleSort('city')}>
-                  Cidade {sortField === 'city' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
+                {sortableTh('name', 'Nome')}
+                {sortableTh('diocese', 'Diocese')}
+                {sortableTh('city', 'Cidade')}
                 <th>Endereço</th>
                 <th>Telefone</th>
-                <th>Email</th>
+                <th>E-mail</th>
                 <th>Padroeiro</th>
-                <th className="sortable" onClick={() => handleSort('createdAt')}>
-                  Criado em {sortField === 'createdAt' && (sortDirection === 'asc' ? '↑' : '↓')}
-                </th>
+                {sortableTh('createdAt', 'Criada em')}
                 <th>Ações</th>
               </tr>
             </thead>
@@ -596,15 +632,33 @@ const ParishesPage: React.FC = () => {
                   </td>
                   <td>{formatDate(parish.createdAt)}</td>
                   <td className="actions-cell">
-                    <button className="entity-icon-btn" onClick={() => handleEdit(parish)} title="Editar">
-                      ✏️
+                    <button
+                      type="button"
+                      className="entity-icon-btn"
+                      onClick={() => handleEdit(parish)}
+                      title="Editar"
+                      aria-label={`Editar ${parish.name}`}
+                    >
+                      <span aria-hidden="true">✏️</span>
                     </button>
-                    <button className="entity-icon-btn" onClick={() => setPatronTarget(parish)} title="Padroeiro">
-                      🕊️
+                    <button
+                      type="button"
+                      className="entity-icon-btn"
+                      onClick={() => setPatronTarget(parish)}
+                      title="Padroeiro"
+                      aria-label={`Padroeiro de ${parish.name}`}
+                    >
+                      <span aria-hidden="true">🕊️</span>
                     </button>
                     {canDelete && (
-                      <button className="entity-icon-btn danger" onClick={() => handleDelete(parish)} title="Excluir">
-                        🗑️
+                      <button
+                        type="button"
+                        className="entity-icon-btn danger"
+                        onClick={() => handleDelete(parish)}
+                        title="Excluir"
+                        aria-label={`Excluir ${parish.name}`}
+                      >
+                        <span aria-hidden="true">🗑️</span>
                       </button>
                     )}
                   </td>
@@ -615,7 +669,7 @@ const ParishesPage: React.FC = () => {
 
           {paginatedParishes.length === 0 && (
             <div className="empty-table">
-              <p>Nenhuma paróquia encontrada</p>
+              <p>{emptyText}</p>
             </div>
           )}
         </div>
@@ -627,14 +681,14 @@ const ParishesPage: React.FC = () => {
           <button aria-label="Primeira página"
             className="pagination-btn"
             onClick={() => setCurrentPage(1)}
-            disabled={currentPage === 1}
+            disabled={currentPage <= 1}
           >
             «
           </button>
           <button aria-label="Página anterior"
             className="pagination-btn"
             onClick={() => setCurrentPage(currentPage - 1)}
-            disabled={currentPage === 1}
+            disabled={currentPage <= 1}
           >
             ‹
           </button>
@@ -644,14 +698,14 @@ const ParishesPage: React.FC = () => {
           <button aria-label="Próxima página"
             className="pagination-btn"
             onClick={() => setCurrentPage(currentPage + 1)}
-            disabled={currentPage === totalPages}
+            disabled={currentPage >= totalPages}
           >
             ›
           </button>
           <button aria-label="Última página"
             className="pagination-btn"
             onClick={() => setCurrentPage(totalPages)}
-            disabled={currentPage === totalPages}
+            disabled={currentPage >= totalPages}
           >
             »
           </button>
@@ -662,7 +716,7 @@ const ParishesPage: React.FC = () => {
         <div className="modal-overlay" {...dialog.overlayProps}>
           <div className="modal-content" {...dialog.dialogProps}>
             <ModalCloseButton onClick={closeModal} />
-            <h2 {...dialog.titleProps}>{editingParish ? 'Editar Paróquia' : 'Nova Paróquia'}</h2>
+            <h2 {...dialog.titleProps}>{editingParish ? 'Editar paróquia' : 'Nova paróquia'}</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
                 <label htmlFor="paroquia-nome">Nome *</label>
@@ -676,13 +730,14 @@ const ParishesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label>Diocese *</label>
+                <label htmlFor="paroquia-diocese">Diocese *</label>
                 <SearchSelect
+                  id="paroquia-diocese"
                   options={dioceseOptions}
                   value={formData.dioceseId}
                   onChange={(dioceseId) => setFormData({ ...formData, dioceseId })}
                   placeholder="Selecione uma diocese"
-                  searchPlaceholder="Buscar diocese..."
+                  searchPlaceholder="Buscar diocese…"
                 />
               </div>
 
@@ -700,14 +755,19 @@ const ParishesPage: React.FC = () => {
 
                 <div className="form-group">
                   <label htmlFor="paroquia-estado">Estado *</label>
-                  <input
+                  <select
                     id="paroquia-estado"
-                    type="text"
                     required
-                    maxLength={2}
-                    value={formData.state}
-                    onChange={(e) => setFormData({ ...formData, state: e.target.value.toUpperCase() })}
-                  />
+                    value={UFS.includes(formData.state) ? formData.state : ''}
+                    onChange={(e) => setFormData({ ...formData, state: e.target.value })}
+                  >
+                    <option value="">Selecione a UF</option>
+                    {UFS.map((uf) => (
+                      <option key={uf} value={uf}>
+                        {uf}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -723,13 +783,19 @@ const ParishesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label htmlFor="paroquia-cep">CEP *</label>
+                {/* Na edição o CEP é opcional: a carga do território trouxe paróquias sem CEP */}
+                <label htmlFor="paroquia-cep">{editingParish ? 'CEP' : 'CEP *'}</label>
                 <input
                   id="paroquia-cep"
                   type="text"
-                  required
+                  inputMode="numeric"
+                  autoComplete="postal-code"
+                  required={!editingParish}
+                  pattern="\d{5}-\d{3}"
+                  title="Use o formato 00000-000"
+                  placeholder="00000-000"
                   value={formData.zipCode}
-                  onChange={(e) => setFormData({ ...formData, zipCode: e.target.value })}
+                  onChange={(e) => setFormData({ ...formData, zipCode: maskCep(e.target.value) })}
                 />
               </div>
 
@@ -760,7 +826,9 @@ const ParishesPage: React.FC = () => {
                   <label htmlFor="parish-cnpj">CNPJ</label>
                   <input
                     id="parish-cnpj"
-                    inputMode="numeric"
+                    inputMode="text"
+                    autoCapitalize="characters"
+                    spellCheck={false}
                     placeholder="00.000.000/0000-00"
                     value={formData.cnpj}
                     onChange={(e) => setFormData({ ...formData, cnpj: maskCnpj(e.target.value) })}
@@ -777,7 +845,7 @@ const ParishesPage: React.FC = () => {
                   Cancelar
                 </button>
                 <SubmitButton className="btn-submit" busy={salvar.busy}>
-                  {editingParish ? 'Atualizar' : 'Criar'}
+                  {editingParish ? 'Salvar' : 'Cadastrar'}
                 </SubmitButton>
               </div>
             </form>

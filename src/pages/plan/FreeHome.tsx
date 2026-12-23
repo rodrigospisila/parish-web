@@ -8,6 +8,7 @@ import api from '../../services/api';
 import { PLAN_FEATURES_PATH, planFeaturePath } from '../../services/planErrors';
 import { isPagedResponse } from '../../utils/useDebouncedValue';
 import { FEATURE_CATALOG } from './featureCatalog';
+import PlanCta from './PlanCta';
 import '../modules/ModulePages.css';
 import '../DashboardPage.css';
 import './plan.css';
@@ -25,9 +26,22 @@ interface FreeNumbers {
   locations: { total: number; verified: number; missing: number } | null;
   /** Contas da equipe no escopo (sem os fiéis do app), contando a própria (null = não carregou / sem acesso) */
   users: number | null;
+  /** Passo "equipe" do checklist do servidor: equipe OU convite enviado (null = não carregou / não é da paróquia) */
+  teamDone: boolean | null;
 }
 
-const EMPTY: FreeNumbers = { members: null, schedules: null, locations: null, users: null };
+const EMPTY: FreeNumbers = { members: null, schedules: null, locations: null, users: null, teamDone: null };
+
+/** GET /onboarding/checklist (rota grátis, administração da paróquia): só o item da equipe interessa aqui. */
+const loadTeamDone = (parishId: string): Promise<boolean | null> =>
+  api
+    .get('/onboarding/checklist', { params: { parishId } })
+    .then((res) => {
+      const items: Array<{ key?: string; done?: boolean }> = Array.isArray(res.data?.items) ? res.data.items : [];
+      const team = items.find((item) => item.key === 'team');
+      return team ? team.done === true : null;
+    })
+    .catch(() => null);
 
 /** "Horários conferidos" fica marcado neste navegador quando a pessoa abre a Agenda fixa pelo passo. */
 const schedulesCheckedKey = (scope: string) => `parish.freeHome.schedulesChecked.${scope}`;
@@ -86,6 +100,9 @@ const FreeHome: React.FC = () => {
   const canLocation = canOpen(user, 'minha-localizacao', modOn);
   const canUsers = canOpen(user, 'users', modOn);
   const canImport = canAccess(user, IMPORT_RULE, modOn);
+  // O checklist do servidor também conta os convites enviados (ainda não aceitos)
+  const checklistParishId = user?.role === 'PARISH_ADMIN' ? user.parishId ?? null : null;
+  const isParishAdmin = user?.role === 'PARISH_ADMIN' && !!user.parishId;
 
   const [numbers, setNumbers] = useState<FreeNumbers>(EMPTY);
   const [loading, setLoading] = useState(true);
@@ -93,7 +110,7 @@ const FreeHome: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     // Cada número falha sozinho (o cartão mostra "—"); nenhuma destas rotas é do plano
-    const [members, schedules, locations, users] = await Promise.all([
+    const [members, schedules, locations, users, teamDone] = await Promise.all([
       canMembers
         ? api
             .get('/members', { params: { page: 1, pageSize: 1 } })
@@ -130,10 +147,11 @@ const FreeHome: React.FC = () => {
             .catch(() => null)
         : Promise.resolve(null),
       canUsers ? countTeam() : Promise.resolve(null),
+      canUsers && checklistParishId ? loadTeamDone(checklistParishId) : Promise.resolve(null),
     ]);
-    setNumbers({ members, schedules, locations, users });
+    setNumbers({ members, schedules, locations, users, teamDone });
     setLoading(false);
-  }, [canMembers, canSchedules, canLocation, canUsers]);
+  }, [canMembers, canSchedules, canLocation, canUsers, checklistParishId]);
 
   useEffect(() => {
     // Espera a matriz de módulos: sem ela os "can*" ainda são falsos
@@ -166,6 +184,9 @@ const FreeHome: React.FC = () => {
         : sch.total === 1
           ? 'Conferir o horário já cadastrado'
           : `Conferir os ${fmtInt(sch.total)} horários já cadastrados`;
+
+  // Equipe: feito com mais alguém com acesso (a própria conta já conta) ou com convite enviado
+  const teamDone = numbers.teamDone === true || (numbers.users ?? 0) > 1;
 
   // Paróquia sem nenhuma comunidade: nada do resto funciona antes de cadastrar a primeira
   const needsFirstCommunity = user?.role === 'PARISH_ADMIN' && !!loc && loc.total === 0 && canOpen(user, 'communities', modOn);
@@ -221,11 +242,10 @@ const FreeHome: React.FC = () => {
       ? [
           {
             key: 'team',
-            // A própria conta já conta: feito quando há mais alguém com acesso
-            title: (numbers.users ?? 0) > 1 ? 'Equipe convidada' : 'Convidar a equipe',
+            title: teamDone ? 'Equipe convidada' : 'Convidar a equipe',
             text: 'Secretaria e coordenadores entram com o próprio acesso.',
             to: '/admin/users',
-            done: (numbers.users ?? 0) > 1,
+            done: teamDone,
           },
         ]
       : []),
@@ -248,7 +268,7 @@ const FreeHome: React.FC = () => {
         </div>
         <div className="dash-head__actions">
           <button type="button" className="btn-small dash-refresh" onClick={() => void load()} disabled={loading}>
-            ↻ Atualizar
+            Atualizar
           </button>
         </div>
       </header>
@@ -347,7 +367,9 @@ const FreeHome: React.FC = () => {
           </ul>
         </div>
         <div className="planv-band__actions">
-          <Link to={PLAN_FEATURES_PATH} className="planv-btn planv-btn--gold">
+          {/* Quem administra a paróquia já vê aqui o teste de 30 dias (ou "Ver planos", se ele já foi usado) */}
+          {isParishAdmin && <PlanCta />}
+          <Link to={PLAN_FEATURES_PATH} className={`planv-btn ${isParishAdmin ? 'planv-btn--ghost' : 'planv-btn--gold'}`}>
             Ver todos os recursos
           </Link>
         </div>

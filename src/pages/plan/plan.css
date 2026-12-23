@@ -5,11 +5,15 @@
 
 .planv-page {
   padding: 2rem;
-  max-width: 1080px;
+  max-width: var(--parish-content-narrow);
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
 }
+
+/* Índice dos recursos é uma grade de cartões (lista), não formulário: com 960 px os
+   cartões ficavam estreitos e sobrava uma faixa vazia à direita */
+.planv-page.planv-page--index { max-width: 1080px; }
 
 .planv-sr {
   position: absolute;
@@ -178,6 +182,18 @@
 .planv-free--two .planv-free__list { grid-template-columns: 1fr; }
 .planv-free__note { margin: 0.6rem 0 0; font-size: 0.88rem; font-weight: 700; color: #1b6b40; }
 
+/* ── Fim do índice: a chamada para ação de novo ── */
+.planv-end {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.25rem;
+  background: #fff;
+  border: 1px solid #e3e8ef;
+  border-radius: 14px;
+}
+.planv-page .planv-end__title { margin: 0; font-size: 1.15rem; color: #17324d; }
+
 /* ── Índice: cartões ── */
 .planv-index__head { display: flex; flex-direction: column; gap: 0.75rem; }
 .planv-page .planv-index__title { margin: 0; font-size: 1.9rem; color: #17324d; display: flex; align-items: center; flex-wrap: wrap; }
@@ -214,6 +230,10 @@
 /* ── Início do plano grátis ── */
 .planv-home .dash-head__scope { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
 .planv-home .dash-panel__title { font-size: 1.05rem; }
+/* Dicas dos números: no Início grátis são a orientação principal ("nenhum ainda — comece pelo cadastro") */
+.planv-home .stat__hint { font-size: 0.85rem; }
+/* Data do topo: dourado escuro (o dourado do Início pago dá 2:1 sobre o fundo claro) */
+.planv-home .dash-head__eyebrow { color: var(--parish-gold-ink); }
 .planv-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 .planv-step {
   display: flex;
@@ -279,6 +299,18 @@
 }
 .planv-chip:hover { background: rgba(255, 255, 255, 0.12); }
 .planv-band__actions { display: flex; flex-direction: column; gap: 0.5rem; }
+/* Teste / "Ver planos" na faixa escura do Início grátis: a ação principal em dourado, as outras
+   em contorno claro e a dica em branco (o cinza das vitrines some no azul-marinho) */
+.planv-band .planv-cta { max-width: 18rem; }
+.planv-band .planv-cta__buttons { flex-direction: column; }
+.planv-band .planv-cta__hint { color: rgba(255, 255, 255, 0.86); }
+.planv-band .planv-btn--primary { background: #d8a83e; color: #2b2005; }
+.planv-band .planv-btn--primary:hover:not(:disabled) { background: #e3b854; }
+.planv-band .planv-btn--ghost { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+.planv-band .planv-btn--ghost:hover { background: rgba(255, 255, 255, 0.12); }
+/* Com o teste ao lado, "Ver todos os recursos" vira link: o contorno igual ao de "Ver planos"
+   separava a dica do teste do botão a que ela se refere */
+.planv-band .planv-band__actions > .planv-btn--ghost { border-color: transparent; text-decoration: underline; }
 
 /* ── "Meu plano": situação e comparativo grátis × completo ── */
 .planv-status { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem 1.5rem; }
@@ -286,10 +318,14 @@
 .myplan-page .planv-status__title { margin: 0; font-size: 1.35rem; color: #17324d; }
 .planv-status__text { margin: 0; color: #3e4c59; font-size: 0.95rem; line-height: 1.5; }
 .planv-status__counts { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+/* Frase com número ("2 comunidades no plano grátis"): sem caixa alta, que dificulta a leitura */
+.planv-status__counts .planv-badge { text-transform: none; letter-spacing: 0; font-size: 0.8rem; }
 .planv-status__aside { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
 
 .planv-compare-wrap { overflow-x: auto; }
 .planv-compare { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+/* No computador a tabela não se estica: o nome do recurso fica perto das marcações */
+.myplan-page .planv-compare { max-width: 760px; }
 .planv-compare caption { text-align: left; color: #52606d; font-size: 0.86rem; padding-bottom: 0.5rem; }
 .planv-compare th,
 .planv-compare td { padding: 0.5rem 0.6rem; border-bottom: 1px solid #eef1f5; text-align: left; }
@@ -298,14 +334,17 @@
 .planv-compare tbody th a { color: #075aa9; font-weight: 700; }
 .planv-compare .planv-compare__col { text-align: center; width: 96px; white-space: nowrap; }
 .planv-compare .planv-compare__group th { background: #f6f8fb; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.06em; color: #52606d; }
+.planv-compare tbody tr:not(.planv-compare__group):hover > * { background: #f7fbff; }
 .planv-yes { color: #1b6b40; font-weight: 800; }
 .planv-no { color: #9aa5b1; }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .planv-page { padding: 1rem; gap: 1rem; }
-  .planv-show { padding: 1.1rem; }
-  .planv-show__head { flex-direction: column; gap: 0.7rem; }
-  .planv-show__icon { width: 52px; height: 52px; }
+  .planv-show { padding: 1.1rem; gap: 0.9rem; }
+  /* Ícone ao lado do selo e do título (empilhado, empurrava "Testar grátis" para baixo da dobra) */
+  .planv-show__head { gap: 0.8rem; }
+  .planv-show__icon { width: 44px; height: 44px; }
+  .planv-bullets { gap: 0.4rem; }
   .planv-page .planv-show__title,
   .planv-page .planv-index__title { font-size: 1.5rem; }
   .planv-show__tagline { font-size: 1rem; }
@@ -316,6 +355,9 @@
   .planv-band { padding: 1.1rem; }
   .planv-band__actions,
   .planv-band__actions .planv-btn { width: 100%; }
+  .planv-band .planv-cta { max-width: none; }
+  /* Etiquetas dos recursos na faixa: área de toque de 44 px */
+  .planv-chip { min-height: var(--parish-touch-target); }
   .planv-status__aside,
   .planv-status__aside .planv-cta { width: 100%; }
 }
@@ -327,7 +369,7 @@
   .planv-card:hover { transform: none; }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .planv-compare { font-size: 0.88rem; }
   .planv-compare th,
   .planv-compare td { padding: 0.45rem 0.35rem; }

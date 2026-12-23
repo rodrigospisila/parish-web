@@ -37,6 +37,9 @@ export const ORDINAL_BLUES = ['#86b6ef', '#5598e7', '#2a78d6', '#1c5cab', '#1042
 const numberFormat = new Intl.NumberFormat('pt-BR');
 export const fmtInt = (value: number) => numberFormat.format(value);
 
+/** "1 turma", "3 turmas", "0 turmas" (número já formatado) */
+export const plural = (value: number, one: string, many: string) => `${fmtInt(value)} ${value === 1 ? one : many}`;
+
 const useMeasure = () => {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);

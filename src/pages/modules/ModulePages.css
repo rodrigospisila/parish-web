@@ -56,41 +56,79 @@
   background: var(--parish-btn-secondary-hover);
 }
 
-.module-page .btn-small {
-  border: none;
+/* Ação secundária do cabeçalho ("+ Trilha", "Janela de inscrições", "+ Dizimista"):
+   contorno azul. O cinza cheio parecia desabilitado; o "Cancelar" dos modais
+   continua no secundário claro acima. */
+.module-page .page-header .btn-secondary {
+  background: var(--parish-btn-outline-bg);
+  color: var(--parish-btn-outline-text);
+  border: 1px solid var(--parish-btn-outline-border);
+}
+
+.module-page .page-header .btn-secondary:hover:not(:disabled) {
+  background: var(--parish-btn-outline-hover-bg);
+}
+
+/* Ações por linha/cartão: contorno discreto, igual a .entity-btn. Vermelho cheio
+   fica só no botão de confirmação da exclusão. O detalhe da pastoral
+   (Aprovar/Recusar pedido de participação) usa as mesmas ações. */
+.module-page .btn-small,
+.community-pastoral-page .btn-small {
+  border: 1px solid #d9e0e8;
   border-radius: 6px;
   padding: 0.35rem 0.75rem;
   font-size: 0.85rem;
+  font-weight: 600;
   cursor: pointer;
-  background: #e9ecef;
-  color: #333;
+  background: #fff;
+  color: #46566a;
 }
 
-.module-page .btn-small:hover {
-  background: #d5dade;
+.module-page .btn-small:hover,
+.community-pastoral-page .btn-small:hover {
+  background: var(--parish-neutral-soft);
 }
 
-.module-page .btn-small.success {
-  background: var(--parish-btn-success-bg);
-  color: white;
+.module-page .btn-small.success,
+.community-pastoral-page .btn-small.success {
+  background: #fff;
+  color: #1e7b45;
+  border-color: #cdeedb;
 }
 
-.module-page .btn-small.success:hover {
-  background: var(--parish-btn-success-hover);
+.module-page .btn-small.success:hover,
+.community-pastoral-page .btn-small.success:hover {
+  background: var(--parish-success-soft);
 }
 
-.module-page .btn-small.danger {
-  background: #dc3545;
-  color: white;
+.module-page .btn-small.danger,
+.community-pastoral-page .btn-small.danger {
+  background: #fff;
+  color: #b02a37;
+  border-color: #f5c2c7;
+}
+
+.module-page .btn-small.danger:hover,
+.community-pastoral-page .btn-small.danger:hover {
+  background: var(--parish-error-soft);
 }
 
 .module-page .btn-small.warning {
-  background: #ffc107;
-  color: #333;
+  background: #fff;
+  color: #8a5a00;
+  border-color: #f4e2b3;
 }
 
-.module-page .btn-small:disabled {
+.module-page .btn-small.warning:hover {
+  background: var(--parish-warning-soft);
+}
+
+.module-page .btn-small:disabled,
+.module-page .btn-small:disabled:hover,
+.community-pastoral-page .btn-small:disabled,
+.community-pastoral-page .btn-small:disabled:hover {
   background: var(--parish-btn-disabled-bg);
+  border-color: var(--parish-btn-disabled-bg);
   color: var(--parish-btn-disabled-text);
   cursor: not-allowed;
 }
@@ -119,6 +157,27 @@
   color: var(--parish-primary-strong);
   border-bottom-color: var(--parish-primary-strong);
   font-weight: 600;
+}
+
+/* Celular: abas numa linha só, com rolagem lateral (quebradas em várias linhas
+   pareciam uma lista de links). A linha cinza vira sombra interna porque a
+   rolagem cortaria a aba ativa que hoje desce 2 px sobre a borda. */
+@media (max-width: 768px) {
+  .module-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    border-bottom: 0;
+    background: var(--parish-scroll-hint-bg);
+    box-shadow: inset 0 -2px 0 #dee2e6;
+  }
+
+  .module-tabs .tab-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    margin-bottom: 0;
+    padding: 0.65rem 0.9rem;
+  }
 }
 
 /* Filtros */
@@ -193,20 +252,23 @@
   color: #dc3545;
 }
 
-/* Tabela */
-.module-page .table-container {
+/* Tabela (também a de pedidos de participação no detalhe da pastoral) */
+.module-page .table-container,
+.community-pastoral-page .table-container {
   background: white;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
   overflow-x: auto;
 }
 
-.module-page .data-table {
+.module-page .data-table,
+.community-pastoral-page .data-table {
   width: 100%;
   border-collapse: collapse;
 }
 
-.module-page .data-table th {
+.module-page .data-table th,
+.community-pastoral-page .data-table th {
   text-align: left;
   padding: 0.85rem 1rem;
   background: #f8f9fa;
@@ -218,21 +280,50 @@
   white-space: nowrap;
 }
 
-.module-page .data-table td {
+.module-page .data-table td,
+.community-pastoral-page .data-table td {
   padding: 0.85rem 1rem;
   border-bottom: 1px solid #f0f0f0;
   color: #444;
   font-size: 0.95rem;
 }
 
-.module-page .data-table tr:hover td {
+.module-page .data-table tr:hover td,
+.community-pastoral-page .data-table tr:hover td {
   background: #f8fbff;
 }
 
-.module-page .data-table .actions-cell {
+/* A célula de ações continua célula de tabela: com display:flex ela perdia a
+   borda de baixo e saía do alinhamento da linha. 'table-cell' explícito vence o
+   '.actions-cell { display: flex }' solto de outras folhas. Os botões ficam lado
+   a lado e quebram linha quando não cabem ('normal' vence o '.actions-cell
+   { white-space: nowrap }' solto de outras folhas, que empurrava "Excluir" para
+   fora da tela no celular; cada botão continua sem quebra na regra seguinte). */
+.module-page .data-table td.actions-cell,
+.community-pastoral-page .data-table td.actions-cell {
+  display: table-cell;
+  white-space: normal;
+}
+
+.module-page .data-table td.actions-cell > *,
+.community-pastoral-page .data-table td.actions-cell > * {
+  margin: 0.15rem 0.35rem 0.15rem 0;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.module-page .data-table td.actions-cell > *:last-child,
+.community-pastoral-page .data-table td.actions-cell > *:last-child {
+  margin-right: 0;
+}
+
+/* Espaços, Santos e Planejamento põem as ações num div dentro do <td>: o flex
+   fica nele, sem depender do '.actions-cell' solto de outras folhas */
+.module-page .data-table div.actions-cell {
   display: flex;
-  gap: 0.35rem;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
 }
 
 .module-page .empty-state {
@@ -280,9 +371,12 @@
   border-top: 1px solid #f0f0f0;
 }
 
-/* Badges de status */
+/* Badges de status: base (e cores) dos selos de todo o painel — Membros, Usuários,
+   Segurança e Plataforma usam estas cores, por isso não é presa ao .module-page.
+   inline-flex + centro: alinha com os chips e textos da mesma linha. */
 .status-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   padding: 0.25rem 0.7rem;
   border-radius: 12px;
   font-size: 0.78rem;
@@ -574,9 +668,9 @@
   box-sizing: border-box;
 }
 
+/* Sem 'outline: none': o anel de foco (abaixo e o global) fica visível pelo teclado */
 .saint-picker-search:focus {
-  outline: none;
-  border-color: #86b7fe;
+  border-color: var(--parish-primary-strong);
 }
 
 .saint-picker-search:focus-visible {
@@ -711,19 +805,25 @@
 .search-select-menu {
   position: absolute;
   top: calc(100% + 4px);
-  /* Ancorado à direita e mais largo que o botão quando o conteúdo pedir,
-     sem vazar da tela */
-  right: 0;
-  left: auto;
+  /* Ancorado à esquerda (cresce para a direita, sem cobrir o menu lateral) e
+     mais largo que o botão quando o conteúdo pedir, sem vazar da tela */
+  left: 0;
+  right: auto;
   min-width: 100%;
   width: max-content;
-  max-width: min(480px, 92vw);
-  z-index: 1200;
+  max-width: min(480px, calc(100vw - 2rem));
+  z-index: var(--parish-z-popover);
   background: white;
   border: 1px solid #ddd;
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   overflow: hidden;
+}
+
+/* O seletor do cabeçalho do Painel fica encostado à direita: a lista abre para a esquerda */
+.dash-head__select .search-select-menu {
+  left: auto;
+  right: 0;
 }
 
 /* No dropdown largo, o subtítulo pode quebrar linha em vez de cortar */
@@ -1123,9 +1223,11 @@
   border-color: var(--parish-btn-danger-bg);
 }
 
-/* Cartão estreito (6 etapas numa linha): "Docs" e "Editar" lado a lado e o
-   cancelar sozinho na última linha */
+/* Cartão estreito (6 etapas numa linha): cada botão estica até o fim da sua
+   linha, para "Documentos", "Editar" e "Avançar →" ficarem da mesma largura
+   quando não cabem lado a lado; o cancelar fica sozinho na última linha */
 .module-page .kanban-card .kanban-actions .btn-small {
+  flex: 1 1 auto;
   padding-left: 0.55rem;
   padding-right: 0.55rem;
 }
@@ -1173,18 +1275,90 @@
     font-size: var(--parish-page-title-size-mobile);
   }
 
-  .module-page .table-container {
+  .module-page .table-container,
+  .community-pastoral-page .table-container {
     background: var(--parish-scroll-hint-bg);
   }
 
   /* Área de toque dos botões pequenos (Detalhes, Arquivar, «, », Esquecer...) */
-  .module-page .btn-small {
+  .module-page .btn-small,
+  .community-pastoral-page .btn-small {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-height: var(--parish-touch-target);
     padding: 0.55rem 0.95rem;
     font-size: 0.92rem;
+  }
+
+  /* Visitação: cada pedido vira um cartão (a tabela de 5 colunas escondia
+     Motivo, Situação e "Excluir" fora da tela). Pessoa no topo, ações no fim. */
+  .module-page .table-container .data-table.visitation-table {
+    display: block;
+    min-width: 0;
+  }
+
+  .module-page .data-table.visitation-table thead {
+    display: none;
+  }
+
+  .module-page .data-table.visitation-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .module-page .data-table.visitation-table tr {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid #eef2f7;
+  }
+
+  .module-page .data-table.visitation-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.25rem 0;
+    border: 0;
+    text-align: right;
+  }
+
+  .module-page .data-table.visitation-table td[data-label]::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--parish-text-muted);
+    text-align: left;
+    flex-shrink: 0;
+  }
+
+  .module-page .data-table.visitation-table td:first-child {
+    display: block;
+    text-align: left;
+  }
+
+  .module-page .data-table.visitation-table td.actions-cell {
+    order: 1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+  }
+
+  .module-page .data-table.visitation-table td.actions-cell > * {
+    margin: 0;
+  }
+
+  /* Fundo no cartão inteiro, não em cada célula (ficaria em faixas) */
+  .module-page .data-table.visitation-table tr:hover td,
+  .module-page .data-table.visitation-table tr.is-selected td {
+    background: transparent;
+  }
+
+  .module-page .data-table.visitation-table tr.is-selected {
+    background: var(--parish-primary-soft);
   }
 }
 
@@ -1202,7 +1376,8 @@
   .module-page .filter-select,
   .module-page .filter-input,
   .module-page .search-select,
-  .module-modal .search-select {
+  .module-modal .search-select,
+  .modal-content .search-select {
     min-width: 0;
     width: 100%;
   }

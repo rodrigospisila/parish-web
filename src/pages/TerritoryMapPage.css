@@ -53,6 +53,19 @@
   font-size: 12.5px;
   font-weight: 700;
   color: #17324d;
+  /* halo claro: o texto escuro passa por cima do verde e do âmbar da barra */
+  text-shadow: 0 0 2px #fff, 0 0 4px #fff;
+}
+
+/* Celular: a legenda quebra em duas linhas e precisava caber dentro da barra */
+@media (max-width: 768px) {
+  .territory-map .tm-barra { height: 44px; }
+  .territory-map .tm-barra-txt {
+    padding: 0 8px;
+    font-size: 11.5px;
+    line-height: 1.25;
+    text-align: center;
+  }
 }
 
 .territory-map .tm-filtros {

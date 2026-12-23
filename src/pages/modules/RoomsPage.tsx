@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { forgetRoomsCache } from '../../components/RoomSelect';
 import {
   CommunitySearchSelect,
+  EmptyState,
   ErrorState,
   ModalCloseButton,
   SubmitButton,
@@ -316,10 +317,24 @@ const RoomsPage: React.FC = () => {
     });
   };
 
-  const handleReservationStatus = async (reservationId: string, status: string) => {
+  const handleReservationStatus = async (reservation: Reservation, status: string) => {
+    // Cancelar e recusar liberam o horário: um toque errado não pode desfazer uma reserva aprovada
+    if (status === 'CANCELLED' || status === 'REJECTED') {
+      const cancelling = status === 'CANCELLED';
+      const confirmed = await confirmAction({
+        title: cancelling ? `Cancelar a reserva "${reservation.title}"?` : `Recusar o pedido "${reservation.title}"?`,
+        text: `${formatDateTime(reservation.startTime)} até ${formatDateTime(reservation.endTime)}. O horário fica livre para outras reservas.`,
+        confirmLabel: cancelling ? 'Cancelar reserva' : 'Recusar pedido',
+        cancelLabel: 'Voltar',
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
     try {
-      await api.patch(`/rooms/reservations/${reservationId}/status`, { status });
-      notify.success('Status da reserva atualizado!');
+      await api.patch(`/rooms/reservations/${reservation.id}/status`, { status });
+      notify.success(
+        status === 'APPROVED' ? 'Reserva aprovada.' : status === 'REJECTED' ? 'Pedido recusado.' : 'Reserva cancelada.',
+      );
       if (selectedRoom) loadAgenda(selectedRoom, agendaFrom);
       loadPending();
     } catch (error) {
@@ -342,10 +357,10 @@ const RoomsPage: React.FC = () => {
   return (
     <div className="module-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="espacos" /> Reserva de Espaços</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="espacos" /> Espaços</h1>
         {canApprove && (
           <div className="header-actions">
-            <button className="btn-primary" onClick={openNewRoom}>+ Novo Espaço</button>
+            <button className="btn-primary" onClick={openNewRoom}>+ Novo espaço</button>
           </div>
         )}
       </div>
@@ -393,16 +408,19 @@ const RoomsPage: React.FC = () => {
                     <td>{formatDateTime(reservation.endTime)}</td>
                     <td><strong>{reservation.title}</strong></td>
                     {canApprove && <td>{reservation.requesterName ?? '—'}</td>}
-                    <td className="actions-cell">
-                      {canApprove && (
-                        <>
-                          <button className="btn-small success" onClick={() => handleReservationStatus(reservation.id, 'APPROVED')}>Aprovar</button>
-                          <button className="btn-small danger" onClick={() => handleReservationStatus(reservation.id, 'REJECTED')}>Recusar</button>
-                        </>
-                      )}
-                      {(canApprove || reservation.mine || isMine(reservation)) && (
-                        <button className="btn-small warning" onClick={() => handleReservationStatus(reservation.id, 'CANCELLED')}>Cancelar</button>
-                      )}
+                    <td>
+                      {/* O flex fica num div: no próprio <td> tirava a célula do alinhamento da linha */}
+                      <div className="actions-cell">
+                        {canApprove && (
+                          <>
+                            <button className="btn-small success" onClick={() => handleReservationStatus(reservation, 'APPROVED')}>Aprovar</button>
+                            <button className="btn-small danger" onClick={() => handleReservationStatus(reservation, 'REJECTED')}>Recusar</button>
+                          </>
+                        )}
+                        {(canApprove || reservation.mine || isMine(reservation)) && (
+                          <button className="btn-small warning" onClick={() => handleReservationStatus(reservation, 'CANCELLED')}>Cancelar</button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -443,7 +461,14 @@ const RoomsPage: React.FC = () => {
       {loadError && rooms.length === 0 ? (
         <ErrorState message={loadError} onRetry={() => void fetchData()} />
       ) : (
-        rooms.length === 0 && <div className="empty-state">Nenhum espaço cadastrado (salões, salas de catequese, auditórios...).</div>
+        rooms.length === 0 && (
+          <EmptyState
+            compact
+            title={communityFilter ? 'Nenhum espaço nesta comunidade' : 'Nenhum espaço cadastrado'}
+            description="Cadastre os salões, salas de catequese e auditórios para reservar horários sem choque."
+            action={canApprove ? { label: '+ Novo espaço', onClick: openNewRoom } : undefined}
+          />
+        )
       )}
 
       {selectedRoom && (
@@ -469,7 +494,7 @@ const RoomsPage: React.FC = () => {
                     <th>Início</th>
                     <th>Fim</th>
                     <th>Atividade</th>
-                    <th>Status</th>
+                    <th>Situação</th>
                     <th>Ações</th>
                   </tr>
                 </thead>
@@ -482,16 +507,18 @@ const RoomsPage: React.FC = () => {
                         <td>{formatDateTime(reservation.endTime)}</td>
                         <td><strong>{reservation.title}</strong></td>
                         <td><span className={`status-badge ${st.color}`}>{st.label}</span></td>
-                        <td className="actions-cell">
-                          {canApprove && reservation.status === 'PENDING' && (
-                            <>
-                              <button className="btn-small success" onClick={() => handleReservationStatus(reservation.id, 'APPROVED')}>Aprovar</button>
-                              <button className="btn-small danger" onClick={() => handleReservationStatus(reservation.id, 'REJECTED')}>Recusar</button>
-                            </>
-                          )}
-                          {(reservation.status === 'PENDING' || reservation.status === 'APPROVED') && (canApprove || isMine(reservation)) && (
-                            <button className="btn-small warning" onClick={() => handleReservationStatus(reservation.id, 'CANCELLED')}>Cancelar</button>
-                          )}
+                        <td>
+                          <div className="actions-cell">
+                            {canApprove && reservation.status === 'PENDING' && (
+                              <>
+                                <button className="btn-small success" onClick={() => handleReservationStatus(reservation, 'APPROVED')}>Aprovar</button>
+                                <button className="btn-small danger" onClick={() => handleReservationStatus(reservation, 'REJECTED')}>Recusar</button>
+                              </>
+                            )}
+                            {(reservation.status === 'PENDING' || reservation.status === 'APPROVED') && (canApprove || isMine(reservation)) && (
+                              <button className="btn-small warning" onClick={() => handleReservationStatus(reservation, 'CANCELLED')}>Cancelar</button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -508,7 +535,7 @@ const RoomsPage: React.FC = () => {
         <div className="module-modal-overlay" {...roomDialog.overlayProps}>
           <div className="module-modal" {...roomDialog.dialogProps}>
             <ModalCloseButton onClick={closeRoomModal} />
-            <h2 {...roomDialog.titleProps}>{editingRoom ? 'Editar espaço' : 'Novo Espaço'}</h2>
+            <h2 {...roomDialog.titleProps}>{editingRoom ? 'Editar espaço' : 'Novo espaço'}</h2>
             <form onSubmit={handleSaveRoom}>
               <div className="form-group">
                 <label htmlFor="espaco-comunidade">Comunidade *</label>

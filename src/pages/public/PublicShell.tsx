@@ -13,19 +13,17 @@ interface Props {
 /** Moldura das páginas públicas de doação: faixa com identidade da paróquia + conteúdo + rodapé Parish. */
 const PublicShell: React.FC<Props> = ({ kicker, title, subtitle, logoUrl, children }) => {
   const [logoBroken, setLogoBroken] = useState(false);
-  const initial = title.trim().charAt(0).toUpperCase() || 'P';
   const showLogo = Boolean(logoUrl) && !logoBroken;
 
   return (
     <div className="donate-page">
       <header className="donate-hero">
         <div className="donate-hero-inner">
+          {/* Sem logo da paróquia, o símbolo do Parish (a inicial do título virava "S" de "Sua oferta") */}
           {showLogo ? (
             <img className="donate-logo" src={logoUrl ?? undefined} alt="" onError={() => setLogoBroken(true)} />
           ) : (
-            <div className="donate-logo donate-logo-fallback" aria-hidden="true">
-              {initial}
-            </div>
+            <img className="donate-logo" src="/brand/parish-simbolo-cor.svg" alt="Parish" />
           )}
           <div className="donate-hero-text">
             {kicker && <div className="donate-hero-kicker">{kicker}</div>}
@@ -36,7 +34,9 @@ const PublicShell: React.FC<Props> = ({ kicker, title, subtitle, logoUrl, childr
       </header>
       <main className="donate-main">{children}</main>
       <footer className="donate-footer">
-        <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" />
+        <Link to="/" aria-label="Parish — início" style={{ display: 'inline-block' }}>
+          <img src="/brand/parish-logo-horizontal-cor.svg" alt="" />
+        </Link>
         <div>
           Ofertas online com segurança ·{' '}
           {/* Nova aba: a página de doação tem formulário, e trocar de rota apagaria o que foi preenchido */}

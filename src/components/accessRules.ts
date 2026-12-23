@@ -87,6 +87,17 @@ export function canAccess(user: AccessUser, rule: AccessRule, modOn: (key: strin
   return roleAllows(user, rule) && (!rule.module || modOn(rule.module));
 }
 
+/**
+ * Matriz de Configurações: o módulo chega a abrir para o papel em alguma tela? Se nenhuma
+ * regra de rota do módulo deixa o papel entrar (ex.: Financeiro para o fiel), ligar ou
+ * desligar a célula não muda nada.
+ */
+export function moduleReachesRole(moduleKey: string, role: string): boolean {
+  return Object.values(ROUTE_ACCESS as Record<string, AccessRule>).some(
+    (rule) => rule.module === moduleKey && (!rule.roles || rule.roles.includes(role) || !!rule.pastoralCoordination),
+  );
+}
+
 /** Atalho por chave de rota (menu e links do Início). */
 export function canOpen(user: AccessUser, key: RouteKey, modOn: (key: string) => boolean): boolean {
   return canAccess(user, ROUTE_ACCESS[key], modOn);

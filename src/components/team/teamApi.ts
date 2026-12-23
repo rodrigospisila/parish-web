@@ -7,11 +7,16 @@ import { ROLE_LABELS } from '../../contexts/AuthContext';
  * telas de Usuários, Membros e pelas páginas públicas de convite/reivindicação.
  */
 
-export type InviteRole = 'PARISH_ADMIN' | 'COMMUNITY_COORDINATOR' | 'PASTORAL_COORDINATOR' | 'VOLUNTEER' | 'FAITHFUL';
+export type InviteRole = 'DIOCESAN_ADMIN' | 'PARISH_ADMIN' | 'COMMUNITY_COORDINATOR' | 'PASTORAL_COORDINATOR' | 'VOLUNTEER' | 'FAITHFUL';
 export type InviteStatus = 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
 
 /** Papéis que podem ser convidados, com o que cada um vê e faz (ux-web-13). Nomes de ROLE_LABELS, a fonte única. */
 export const INVITE_ROLE_OPTIONS: { value: InviteRole; label: string; description: string }[] = [
+  {
+    value: 'DIOCESAN_ADMIN',
+    label: ROLE_LABELS.DIOCESAN_ADMIN,
+    description: 'Acompanha todas as paróquias da diocese: comunidades, equipe e membros.',
+  },
   {
     value: 'PARISH_ADMIN',
     label: ROLE_LABELS.PARISH_ADMIN,
@@ -40,13 +45,13 @@ export const INVITE_ROLE_OPTIONS: { value: InviteRole; label: string; descriptio
 ];
 
 export const inviteRoleLabel = (role: string | null | undefined): string =>
-  INVITE_ROLE_OPTIONS.find((option) => option.value === role)?.label ?? String(role ?? '');
+  INVITE_ROLE_OPTIONS.find((option) => option.value === role)?.label ?? (role ? ROLE_LABELS[role] ?? role : '');
 
 export const INVITE_STATUS_LABEL: Record<InviteStatus, string> = {
   PENDING: 'Aguardando',
   ACCEPTED: 'Aceito',
   EXPIRED: 'Expirado',
-  REVOKED: 'Revogado',
+  REVOKED: 'Cancelado',
 };
 
 interface ActorLike {
@@ -60,6 +65,7 @@ interface ActorLike {
  * seu). O titular da paróquia (`parishHolder`) também convida outros
  * administradores paroquiais.
  *
+ * - Administração diocesana: só o administrador do sistema convida (com a diocese).
  * - Coordenação de PASTORAL não tem convite por link (o servidor sempre
  *   recusa): convida-se como voluntário(a) e nomeia-se a coordenação na pastoral.
  * - Convite ligado a um cadastro de membro (`memberId`) só vale para
@@ -72,6 +78,8 @@ export function invitableRoles(
   let roles: InviteRole[];
   switch (actor?.role) {
     case 'SYSTEM_ADMIN':
+      roles = ['DIOCESAN_ADMIN', 'PARISH_ADMIN', 'COMMUNITY_COORDINATOR', 'VOLUNTEER', 'FAITHFUL'];
+      break;
     case 'DIOCESAN_ADMIN':
       roles = ['PARISH_ADMIN', 'COMMUNITY_COORDINATOR', 'VOLUNTEER', 'FAITHFUL'];
       break;
@@ -124,10 +132,14 @@ export interface InviteShare {
   whatsappText?: string | null;
   expiresAt?: string | null;
   invite?: InviteRecord;
+  /** O e-mail do convite saiu (false sem SMTP ou sem e-mail digitado) */
+  emailSent?: boolean;
 }
 
 export interface CreateInviteInput {
   role: InviteRole;
+  /** Só no convite de administração diocesana */
+  dioceseId?: string;
   parishId?: string;
   communityId?: string;
   memberId?: string;
@@ -148,7 +160,7 @@ export function inviteStatusOf(invite: InviteRecord, now = Date.now()): InviteSt
 
 export async function createInvite(input: CreateInviteInput): Promise<InviteShare> {
   const body: Record<string, unknown> = { role: input.role };
-  (['parishId', 'communityId', 'memberId', 'name', 'email', 'phone'] as const).forEach((key) => {
+  (['dioceseId', 'parishId', 'communityId', 'memberId', 'name', 'email', 'phone'] as const).forEach((key) => {
     const value = input[key];
     if (typeof value === 'string' && value.trim()) body[key] = value.trim();
   });
@@ -157,12 +169,19 @@ export async function createInvite(input: CreateInviteInput): Promise<InviteShar
   return data;
 }
 
-export async function listInvites(params: { parishId?: string; communityId?: string; status?: string }): Promise<InviteRecord[]> {
+export async function listInvites(params: {
+  parishId?: string;
+  communityId?: string;
+  status?: string;
+  /** Nome, e-mail ou celular de quem foi convidado (até 80 caracteres) */
+  search?: string;
+}): Promise<InviteRecord[]> {
   const { data } = await api.get('/invites', {
     params: {
       parishId: params.parishId || undefined,
       communityId: params.communityId || undefined,
       status: params.status || undefined,
+      search: params.search?.trim().slice(0, 80) || undefined,
     },
   });
   if (Array.isArray(data)) return data;

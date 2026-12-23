@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import api from '../services/api';
 import { avatarColor, initials } from './SaintAvatar';
 
@@ -52,9 +52,14 @@ const UserPhotoAvatar: React.FC<{
   name: string;
   size?: number;
   className?: string;
-}> = ({ userId, name, size = 40, className }) => {
+  /** Avisa se a pessoa tem foto (ex.: mostrar "Remover foto" só quando há o que remover) */
+  onPhotoChange?: (hasPhoto: boolean) => void;
+}> = ({ userId, name, size = 40, className, onPhotoChange }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  // Em ref: a função nova a cada render da página não refaz a busca
+  const onPhotoChangeRef = useRef(onPhotoChange);
+  onPhotoChangeRef.current = onPhotoChange;
 
   useEffect(() => {
     const bump = () => setVersion((v) => v + 1);
@@ -70,6 +75,7 @@ const UserPhotoAvatar: React.FC<{
       if (cancelled) return;
       objectUrl = blob ? URL.createObjectURL(blob) : null;
       setSrc(objectUrl);
+      onPhotoChangeRef.current?.(!!blob);
     });
     return () => {
       cancelled = true;

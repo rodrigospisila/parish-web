@@ -381,7 +381,7 @@
 }
 
 .form-error {
-  color: #dc3545;
+  color: var(--parish-danger);
   font-size: 0.85rem;
   margin-top: 0.35rem;
 }
@@ -719,7 +719,7 @@
   background: #fff;
   border-radius: 10px;
   padding: 0.75rem;
-  border-left: 4px solid #007bff;
+  border-left: 4px solid var(--parish-primary-strong);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06);
 }
 
@@ -867,7 +867,7 @@
   padding: 1rem;
   background: #f8f9fa;
   border-radius: 8px;
-  border-left: 4px solid #007bff;
+  border-left: 4px solid var(--parish-primary-strong);
 }
 
 .create-slots-panel {
@@ -2230,6 +2230,29 @@
   min-width: 0;
 }
 
+/* Pendências: coluna fixa para o selo de tipo, para os títulos começarem na mesma linha
+   vertical sem esticar o selo (largura dele continua a do texto) */
+@media (min-width: 769px) {
+  .schedules-page .event-info {
+    display: grid;
+    grid-template-columns: 10.5rem minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .schedules-page .event-info .event-type-badge {
+    justify-self: start;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 768px) {
+  .schedules-page .event-info {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--parish-space-2);
+  }
+}
+
 .event-title-row {
   display: flex;
   flex-wrap: wrap;
@@ -3160,8 +3183,10 @@ tr.overview-row.is-open td {
 
 .cal-toolbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
+  gap: 0.5rem;
   margin-bottom: 0.7rem;
 }
 
@@ -3385,14 +3410,33 @@ tr.overview-row.is-open td {
     min-height: 70px;
   }
 
-  .cal-pill-title {
+  /* Sem espaço para o título: fica a hora. Escala sem hora mantém o título (cortado). */
+  .schedules-page .cal-pill:has(.cal-pill-time) .cal-pill-title {
     display: none;
+  }
+
+  /* Os membros dentro dos dias somem nesta largura (.cal-members): o alternador também. */
+  .schedules-page .cal-members-toggle {
+    display: none;
+  }
+}
+
+/* No celular as 7 colunas não cabem: a grade rola de lado em vez de espremer os dias. */
+@media (max-width: 768px) {
+  .schedules-page .cal-grid-scroll {
+    overflow-x: auto;
+    background: var(--parish-scroll-hint-bg);
+  }
+
+  .schedules-page .cal-grid-scroll > .cal-grid {
+    min-width: 560px;
   }
 }
 
 /* Membros dentro das células do calendário */
 .cal-toolbar-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
@@ -3722,6 +3766,36 @@ tr.overview-row.is-open td {
   color: var(--parish-text-muted);
 }
 
+/* Escala fechada, cancelada ou já começada: motivo em destaque e ações de equipe desabilitadas */
+.schedules-page .manage-side-hint.is-locked {
+  padding: var(--parish-space-2) var(--parish-space-3);
+  border-radius: var(--parish-radius-sm);
+  background: var(--parish-warning-soft);
+  color: var(--parish-warning-ink);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.schedules-page .btn-small:disabled,
+.schedules-page .manage-action:disabled,
+.schedules-page .manage-add-people:disabled {
+  background: var(--parish-btn-disabled-bg);
+  border-color: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+.schedules-page .pastoral-progress-card:disabled {
+  cursor: default;
+}
+
+.schedules-page .pastoral-progress-card:disabled:hover {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--parish-border);
+}
+
 .manage-side .pastoral-progress-grid {
   display: flex;
   flex-direction: column;
@@ -3734,7 +3808,7 @@ tr.overview-row.is-open td {
   min-height: 44px;
   border: none;
   border-radius: 10px;
-  background: #075aa9;
+  background: var(--parish-btn-primary-bg);
   color: #fff;
   font-weight: 800;
   font-size: 0.95rem;
@@ -3743,7 +3817,7 @@ tr.overview-row.is-open td {
 }
 
 .manage-fill-btn:hover {
-  background: #0a84ff;
+  background: var(--parish-btn-primary-hover);
 }
 
 .manage-main {
@@ -3911,7 +3985,7 @@ tr.overview-row.is-open td {
   color: var(--parish-text-muted);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   .manage-main .assignment-item {
     grid-template-columns: 1fr;
   }
@@ -4127,7 +4201,7 @@ tr.overview-row.is-open td {
   margin-top: 0.4rem;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .assign-candidate-list {
     grid-template-columns: 1fr;
   }
@@ -4135,14 +4209,14 @@ tr.overview-row.is-open td {
 
 /* Botão de preenchimento automático (rodízio) na gestão */
 .manage-action.highlight {
-  background: #0a84ff;
-  border-color: #0a84ff;
+  background: var(--parish-btn-primary-bg);
+  border-color: var(--parish-btn-primary-bg);
   color: #fff;
 }
 
 .manage-action.highlight:hover {
-  background: #075aa9;
-  border-color: #075aa9;
+  background: var(--parish-btn-primary-hover);
+  border-color: var(--parish-btn-primary-hover);
 }
 
 /* Solicitação de troca na gestão da escala */
@@ -4398,6 +4472,7 @@ button.couple-chip.is-action:hover {
 
 .fixed-pending-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.8rem;
 }

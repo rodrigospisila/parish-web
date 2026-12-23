@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api, { getErrorMessage } from '../../services/api';
+import { trackOnce } from '../../services/analytics';
 import { notify } from '../../services/notification.service';
+import { confirmAction } from '../ui';
 import { planFeaturePath } from '../../services/planErrors';
 import '../../pages/plan/plan.css';
 import './team.css';
@@ -51,6 +53,9 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
   const navigate = useNavigate();
   const [data, setData] = useState<Checklist | null>(null);
   const [dismissing, setDismissing] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  // Os concluídos ficam recolhidos: no celular a lista inteira empurrava as pendências para baixo
+  const [showDone, setShowDone] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -66,13 +71,46 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
     void load();
   }, [load]);
 
-  if (!data || data.dismissed || data.items.length === 0) return null;
+  const countable = data && !data.dismissed ? data.items.filter((item) => !item.requiresPlan) : [];
+  const total = data?.progress?.total || countable.length;
+  const done = data?.progress?.done ?? countable.filter((item) => item.done).length;
+  const visible = !!data && !data.dismissed && data.items.length > 0 && !(total > 0 && done >= total);
 
-  const countable = data.items.filter((item) => !item.requiresPlan);
-  const total = data.progress?.total || countable.length;
-  const done = data.progress?.done ?? countable.filter((item) => item.done).length;
-  if (total > 0 && done >= total) return null;
+  // Uso do produto (só agregados): o cartão de implantação apareceu
+  useEffect(() => {
+    if (visible) trackOnce('web_onboarding');
+  }, [visible]);
+
+  // Escondido com passos ainda pendentes: um link discreto traz o cartão de volta (para toda a equipe)
+  const restore = async () => {
+    setRestoring(true);
+    try {
+      await api.post('/onboarding/dismiss', { parishId, dismissed: false });
+      await load();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível mostrar os primeiros passos agora'));
+    } finally {
+      setRestoring(false);
+    }
+  };
+  if (data?.dismissed && data.items.some((item) => !item.requiresPlan && !item.done)) {
+    return (
+      <button
+        type="button"
+        className="ui-link-button"
+        style={{ display: 'inline-flex', alignItems: 'center', alignSelf: 'flex-start', minHeight: 'var(--parish-touch-target)' }}
+        onClick={() => void restore()}
+        disabled={restoring}
+      >
+        {restoring ? 'Mostrando…' : 'Mostrar os primeiros passos da paróquia'}
+      </button>
+    );
+  }
+
+  if (!data || !visible) return null;
   const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+  const doneItems = countable.filter((item) => item.done);
+  const listed = data.items.filter((item) => item.requiresPlan || !item.done || showDone);
 
   const open = (item: ChecklistItem) => {
     const planFeature = item.requiresPlan ? PLAN_FEATURE_OF_ITEM[item.key] : undefined;
@@ -86,21 +124,28 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
     else navigate(href);
   };
 
+  // A dispensa vale para a paróquia inteira (todos os administradores): pede confirmação
   const dismiss = async () => {
+    const ok = await confirmAction({
+      title: 'Esconder os primeiros passos?',
+      text: 'O cartão some do Início para toda a equipe da paróquia. Dá para trazê-lo de volta depois, no próprio Início, pelo link "Mostrar os primeiros passos da paróquia".',
+      confirmLabel: 'Esconder',
+    });
+    if (!ok) return;
     setDismissing(true);
     try {
       await api.post('/onboarding/dismiss', { parishId });
       setData((current) => (current ? { ...current, dismissed: true } : current));
-      notify.info('Primeiros passos dispensados. Os atalhos continuam no menu.');
+      notify.info('Primeiros passos escondidos. Os atalhos continuam no menu.');
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Não foi possível dispensar agora'));
+      notify.error(getErrorMessage(error, 'Não foi possível esconder agora'));
     } finally {
       setDismissing(false);
     }
   };
 
   return (
-    <section className="onb-card" aria-labelledby="onb-title">
+    <section className={`onb-card${showDone ? ' is-showing-done' : ''}`} aria-labelledby="onb-title">
       <div className="onb-card__head">
         <div>
           <h2 id="onb-title" className="onb-card__title">
@@ -126,7 +171,7 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
         <div className="onb-progress__bar" style={{ width: `${percent}%` }} />
       </div>
       <ul className="onb-list">
-        {data.items.map((item) =>
+        {listed.map((item) =>
           item.requiresPlan ? (
             // Fora do progresso: nem pendente nem feito — leva ao que o plano completo oferece
             <li key={item.key}>
@@ -157,6 +202,17 @@ const OnboardingChecklistCard: React.FC<{ parishId: string }> = ({ parishId }) =
           ),
         )}
       </ul>
+      {doneItems.length > 0 && (
+        <button
+          type="button"
+          className="ui-link-button"
+          style={{ display: 'inline-flex', alignItems: 'center', minHeight: 'var(--parish-touch-target)', marginTop: '0.25rem' }}
+          aria-expanded={showDone}
+          onClick={() => setShowDone((current) => !current)}
+        >
+          {showDone ? 'Esconder os concluídos' : doneItems.length === 1 ? 'Ver o item concluído' : `Ver os ${doneItems.length} concluídos`}
+        </button>
+      )}
     </section>
   );
 };

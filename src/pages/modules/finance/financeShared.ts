@@ -3,11 +3,27 @@ import axios from 'axios';
 import Swal from 'sweetalert2';
 import api, { getErrorMessage } from '../../../services/api';
 import { notify } from '../../../services/notification.service';
+import { saveBlob } from '../../../components/ui';
 
 /** Helpers compartilhados pelas abas do Financeiro (FinancePage e CampaignsTab). */
 
 export const formatBRL = (value: number) =>
   value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+/** Dia civil de hoje em Brasília (AAAA-MM-DD): depois das 21h o relógio UTC já está no dia seguinte */
+export const todayBR = (): string => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+
+/** Mês corrente em Brasília (AAAA-MM) */
+export const currentMonthBR = (): string => todayBR().slice(0, 7);
+
+/** 'AAAA-MM' → 'Agosto de 2026' */
+export const monthLabel = (month: string | null | undefined): string => {
+  if (!month) return '—';
+  const [year, index] = month.split('-').map(Number);
+  if (!year || !index) return month;
+  const text = new Date(Date.UTC(year, index - 1, 15)).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 export const THROTTLE_MESSAGE = 'Muitas tentativas — aguarde um minuto e tente de novo';
 export const THROTTLE_PATTERN = /ThrottlerException|Too Many Requests/i;
@@ -68,12 +84,7 @@ export const downloadBlob = async (path: string, filename: string, params?: Reco
   try {
     // PDF/CSV de um ano inteiro pode passar do prazo padrão de 30 s
     const res = await api.get(path, { responseType: 'blob', params, timeout: 120_000 });
-    const url = URL.createObjectURL(res.data);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
+    saveBlob(res.data, filename);
   } catch (error: unknown) {
     let message = friendlyError(error, 'Não foi possível gerar o arquivo. Tente de novo.');
     try {

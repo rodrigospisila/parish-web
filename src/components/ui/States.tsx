@@ -27,21 +27,32 @@ interface EmptyStateProps {
   description?: React.ReactNode;
   /** Próxima ação (ex.: { label: '+ Novo membro', onClick: abrirCadastro }). */
   action?: StateAction;
+  /** Segunda ação, em contorno, ao lado da principal (ex.: { label: 'Importar planilha', onClick }). */
+  secondaryAction?: StateAction;
   compact?: boolean;
   /** Conteúdo extra no lugar do botão (ex.: um <Link>). */
   children?: React.ReactNode;
 }
 
 /** Lista vazia com orientação e, quando a pessoa pode agir, o botão da próxima ação. */
-export function EmptyState({ title, description, action, compact, children }: EmptyStateProps) {
+export function EmptyState({ title, description, action, secondaryAction, compact, children }: EmptyStateProps) {
   return (
     <div className={`ui-state ui-state--empty${compact ? ' ui-state--compact' : ''}`}>
       <p className="ui-state__title">{title}</p>
       {description && <p className="ui-state__text">{description}</p>}
-      {action && (
-        <button type="button" className="ui-btn ui-btn--primary ui-state__action" onClick={action.onClick}>
-          {action.label}
-        </button>
+      {(action || secondaryAction) && (
+        <div className="ui-state__actions">
+          {action && (
+            <button type="button" className="ui-btn ui-btn--primary ui-state__action" onClick={action.onClick}>
+              {action.label}
+            </button>
+          )}
+          {secondaryAction && (
+            <button type="button" className="ui-btn ui-btn--outline ui-state__action" onClick={secondaryAction.onClick}>
+              {secondaryAction.label}
+            </button>
+          )}
+        </div>
       )}
       {children}
     </div>

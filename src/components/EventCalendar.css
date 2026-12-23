@@ -597,10 +597,6 @@
   background: white;
 }
 
-.calendar-ics-btn {
-  flex: 0 0 auto;
-}
-
 .mini-cal-hint {
   margin: 0;
   font-size: 0.75rem;

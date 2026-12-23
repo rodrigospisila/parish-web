@@ -685,14 +685,14 @@ const UsersPage: React.FC = () => {
     }
   };
 
-  // Governança de acesso (D4.7): PARISH_ADMIN+ pode redefinir o 2FA de quem perdeu o autenticador
+  // Governança de acesso (D4.7): PARISH_ADMIN+ pode redefinir a verificação em duas etapas de quem perdeu o autenticador
   const canResetTwoFactor = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN'].includes(currentUser?.role ?? '');
 
   const handleResetTwoFactor = async (user: User) => {
     const confirmed = await confirm.action(
-      'Redefinir 2FA',
-      `Remover a autenticação em duas etapas de ${user.name}? A pessoa volta a entrar só com a senha e pode ativar o 2FA novamente depois.`,
-      'Redefinir 2FA',
+      'Redefinir verificação em duas etapas',
+      `Remover a verificação em duas etapas de ${user.name}? A pessoa volta a entrar só com a senha e pode ativar a verificação de novo depois.`,
+      'Redefinir',
     );
     if (!confirmed) return;
 
@@ -700,11 +700,11 @@ const UsersPage: React.FC = () => {
       const { data } = await api.post<{ reset: boolean; wasEnabled: boolean }>(`/auth/2fa/reset/${user.id}`);
       notify.success(
         data.wasEnabled
-          ? `2FA de ${user.name} redefinido. Avise a pessoa para ativar novamente.`
-          : `${user.name} não tinha 2FA ativo — nada a redefinir.`,
+          ? `Verificação em duas etapas de ${user.name} redefinida. Avise a pessoa para ativar de novo.`
+          : `${user.name} não tinha a verificação em duas etapas ativa — nada a redefinir.`,
       );
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Não foi possível redefinir o 2FA'));
+      notify.error(getErrorMessage(error, 'Não foi possível redefinir a verificação em duas etapas'));
     }
   };
 
@@ -789,7 +789,8 @@ const UsersPage: React.FC = () => {
           getErrorMessage(failed[0].error, 'tente de novo'),
       );
     }
-    setSelectedUsers([]);
+    // Continuam marcados só os que falharam (para tentar de novo)
+    setSelectedUsers(failed.map(({ item }) => item.id));
     fetchData();
   };
 
@@ -963,7 +964,7 @@ const UsersPage: React.FC = () => {
   if (!canManageUsers) {
     return (
       <div className="access-denied">
-        <h2>Acesso Negado</h2>
+        <h2>Acesso negado</h2>
         <p>Você não tem permissão para acessar esta página.</p>
       </div>
     );
@@ -1116,7 +1117,7 @@ const UsersPage: React.FC = () => {
             className="filter-select"
             aria-label="Filtrar por situação"
           >
-            <option value="">Todos os status</option>
+            <option value="">Todas as situações</option>
             <option value="active">Ativos</option>
             <option value="inactive">Inativos</option>
           </select>
@@ -1128,15 +1129,15 @@ const UsersPage: React.FC = () => {
               className={`toggle-btn ${viewMode === 'cards' ? 'active' : ''}`}
               aria-pressed={viewMode === 'cards'}
               onClick={() => setViewMode('cards')}
-              title="Visualização em Cards"
+              title="Ver em cartões"
             >
-              Cards
+              Cartões
             </button>
             <button
               className={`toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
               aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode('table')}
-              title="Visualização em Tabela"
+              title="Ver em tabela"
             >
               Tabela
             </button>
@@ -1194,8 +1195,8 @@ const UsersPage: React.FC = () => {
               )}
               {filterStatus && (
                 <span className="filter-tag">
-                  Status: {filterStatus === 'active' ? 'Ativos' : 'Inativos'}
-                  <button aria-label="Remover filtro de status" onClick={() => setFilterStatus('')} className="remove-filter">x</button>
+                  Situação: {filterStatus === 'active' ? 'Ativos' : 'Inativos'}
+                  <button aria-label="Remover filtro de situação" onClick={() => setFilterStatus('')} className="remove-filter">x</button>
                 </span>
               )}
               {searchTerm && (
@@ -1217,10 +1218,10 @@ const UsersPage: React.FC = () => {
         <div className="bulk-actions">
           <span>{selectedOnPage.length} usuário(s) selecionado(s)</span>
           <button className="btn-bulk-deactivate" onClick={handleBulkDeactivate}>
-            Desativar Selecionados
+            Desativar selecionados
           </button>
           <button className="btn-bulk-clear" onClick={() => setSelectedUsers([])}>
-            Limpar Seleção
+            Limpar seleção
           </button>
         </div>
       )}
@@ -1309,9 +1310,9 @@ const UsersPage: React.FC = () => {
                       <button
                         className="entity-btn"
                         onClick={() => handleResetTwoFactor(user)}
-                        title="Remover a autenticação em duas etapas deste usuário"
+                        title="Remover a verificação em duas etapas deste usuário"
                       >
-                        Redefinir 2FA
+                        Redefinir verificação em duas etapas
                       </button>
                     )}
                     <button className="entity-btn danger" onClick={() => handleDelete(user)}>
@@ -1343,13 +1344,13 @@ const UsersPage: React.FC = () => {
                   Nome {sortField === 'name' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
                 <th className="sortable" onClick={() => handleSort('email')}>
-                  Email {sortField === 'email' && (sortDirection === 'asc' ? '↑' : '↓')}
+                  E-mail {sortField === 'email' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
                 <th>Telefone</th>
                 <th className="sortable" onClick={() => handleSort('role')}>
                   Papel {sortField === 'role' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
-                <th>Status</th>
+                <th>Situação</th>
                 <th>Pastorais</th>
                 <th>Diocese</th>
                 <th className="sortable" onClick={() => handleSort('createdAt')}>
@@ -1423,8 +1424,8 @@ const UsersPage: React.FC = () => {
                             <button
                               className="entity-icon-btn"
                               onClick={() => handleResetTwoFactor(user)}
-                              title="Redefinir 2FA"
-                              aria-label={`Redefinir o 2FA de ${user.name}`}
+                              title="Redefinir verificação em duas etapas"
+                              aria-label={`Redefinir a verificação em duas etapas de ${user.name}`}
                             >
                               🔐
                             </button>
@@ -1439,7 +1440,7 @@ const UsersPage: React.FC = () => {
                           </button>
                         </>
                       ) : (
-                        <span title="Papel igual ou acima do seu, ou fora do seu escopo">—</span>
+                        <span title="Papel igual ou acima do seu, ou fora das comunidades que você administra">—</span>
                       )}
                     </td>
                   </tr>
@@ -1458,14 +1459,14 @@ const UsersPage: React.FC = () => {
             disabled={currentPage === 1}
             onClick={() => setCurrentPage(1)}
           >
-            {'<<'}
+            «
           </button>
           <button aria-label="Página anterior"
             className="pagination-btn"
             disabled={currentPage === 1}
             onClick={() => setCurrentPage(currentPage - 1)}
           >
-            {'<'}
+            ‹
           </button>
           
           <span className="pagination-info">
@@ -1474,17 +1475,17 @@ const UsersPage: React.FC = () => {
           
           <button aria-label="Próxima página"
             className="pagination-btn"
-            disabled={currentPage === totalPages}
+            disabled={currentPage >= totalPages}
             onClick={() => setCurrentPage(currentPage + 1)}
           >
-            {'>'}
+            ›
           </button>
           <button aria-label="Última página"
             className="pagination-btn"
-            disabled={currentPage === totalPages}
+            disabled={currentPage >= totalPages}
             onClick={() => setCurrentPage(totalPages)}
           >
-            {'>>'}
+            »
           </button>
         </div>
       )}
@@ -1505,7 +1506,7 @@ const UsersPage: React.FC = () => {
         <div className="modal-overlay" {...userDialog.overlayProps}>
           <div className="modal-content" {...userDialog.dialogProps}>
             <ModalCloseButton onClick={closeUserModal} />
-            <h2 {...userDialog.titleProps}>{editingUser ? 'Editar Usuário' : 'Criar usuário com senha'}</h2>
+            <h2 {...userDialog.titleProps}>{editingUser ? 'Editar usuário' : 'Criar usuário com senha'}</h2>
             {!editingUser && canInvite && (
               <p style={{ margin: '0 0 1rem', fontSize: '0.88rem', color: '#52606d', lineHeight: 1.45 }}>
                 Opção avançada: você define a senha e a repassa à pessoa.{' '}
@@ -1637,11 +1638,11 @@ const UsersPage: React.FC = () => {
                 >
                   <option value="">Nenhum (leigo / não ordenado)</option>
                   <option value="BISHOP">Bispo</option>
-                  <option value="PRIEST">Pároco / Padre</option>
+                  <option value="PRIEST">Padre (pároco ou vigário)</option>
                   <option value="DEACON">Diácono</option>
                 </select>
                 <small style={{ color: 'var(--parish-text-muted)', fontSize: '0.8rem' }}>
-                  Define o rótulo das mensagens: "Palavra do Bispo/Pároco/Diácono".
+                  Define o título das mensagens do clero (ex.: "Palavra do Bispo").
                 </small>
               </div>
 
@@ -1869,7 +1870,7 @@ const UsersPage: React.FC = () => {
                   Cancelar
                 </button>
                 <SubmitButton className="btn-submit" busy={salvarUsuario.busy}>
-                  {editingUser ? 'Atualizar' : 'Criar'}
+                  {editingUser ? 'Salvar' : 'Cadastrar'}
                 </SubmitButton>
               </div>
             </form>

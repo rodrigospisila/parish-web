@@ -3,6 +3,9 @@ import { useSearchParams } from 'react-router-dom';
 import { MapContainer, Marker, Popup, CircleMarker, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import markerIcon from 'leaflet/dist/images/marker-icon.png';
+import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
+import markerShadow from 'leaflet/dist/images/marker-shadow.png';
 import TitleIcon from '../components/TitleIcon';
 import BaseMapLayers, { type BaseMap } from '../components/BaseMapLayers';
 import api, { getErrorMessage } from '../services/api';
@@ -159,9 +162,9 @@ const Detalhe: React.FC<{ texto: string }> = ({ texto }) => {
 };
 
 const iconeEdicao = L.icon({
-  iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png',
-  iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png',
+  iconUrl: markerIcon,
+  iconRetinaUrl: markerIcon2x,
+  shadowUrl: markerShadow,
   iconSize: [25, 41],
   iconAnchor: [12, 41],
 });
@@ -170,6 +173,17 @@ const iconeEdicao = L.icon({
 const num = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('pt-BR') : '—');
 const distancia = (km: number | null) => (km == null ? '' : km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1).replace('.', ',')} km`);
 const letra = (i: number) => String.fromCharCode(65 + i);
+
+/** Coordenada digitada (aceita vírgula); null enquanto não for um número completo ("", "-", "abc"). */
+const lerCoordenada = (texto: string): number | null => {
+  const t = texto.trim().replace(',', '.');
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+};
+const escreverCoordenada = (n: number) => String(Number(n.toFixed(6)));
+// Recorte do Brasil (com folga): fora dele quase sempre é o sinal de menos esquecido
+const dentroDoBrasil = (lat: number, lng: number) => lat >= -34 && lat <= 5.5 && lng >= -74.1 && lng <= -28.5;
 
 /** Avisa o pai quando o usuário para de mexer no mapa, para recarregar o recorte. */
 const ObservadorDeRecorte: React.FC<{ onChange: (bbox: string, zoom: number) => void }> = ({ onChange }) => {
@@ -275,6 +289,8 @@ const TerritoryMapPage: React.FC = () => {
   // Edição do pino
   const [emEdicao, setEmEdicao] = useState<MapRow | null>(null);
   const [rascunho, setRascunho] = useState<{ lat: number; lng: number } | null>(null);
+  // O que está escrito nos campos: "-" e "-25," ainda não são número e não podem virar 0
+  const [coordTexto, setCoordTexto] = useState({ lat: '', lng: '' });
   const [candidatos, setCandidatos] = useState<Candidate[]>([]);
   const [salvando, setSalvando] = useState(false);
   const [aviso, setAviso] = useState('');
@@ -282,6 +298,7 @@ const TerritoryMapPage: React.FC = () => {
   const [alvoMapa, setAlvoMapa] = useState<[number, number] | null>(null);
 
   const pedidoRef = useRef(0);
+  const recargaDaFilaRef = useRef(false);
   // Respostas atrasadas (sugestões e busca de endereço) de uma comunidade não
   // podem cair no editor de outra aberta depois
   const latestSugestoes = useLatestRequest();
@@ -296,6 +313,26 @@ const TerritoryMapPage: React.FC = () => {
     }
   }, [emEdicao?.id]);
   const naFila = pin === 'fila';
+  // Na fila, em "Sem pino" e com busca o recorte do mapa não filtra: mexer no mapa não recarrega
+  const ignoraRecorte = naFila || pin === 'sem' || !!buscaAplicada;
+
+  // Pino movido no mapa, sugestão ou endereço: os campos acompanham. O que a pessoa está
+  // digitando e já vale o mesmo número ("-25." = -25) fica como está
+  useEffect(() => {
+    setCoordTexto((t) => ({
+      lat: rascunho == null ? '' : lerCoordenada(t.lat) === rascunho.lat ? t.lat : escreverCoordenada(rascunho.lat),
+      lng: rascunho == null ? '' : lerCoordenada(t.lng) === rascunho.lng ? t.lng : escreverCoordenada(rascunho.lng),
+    }));
+  }, [rascunho]);
+
+  const digitarCoordenada = (campo: 'lat' | 'lng', valor: string) => {
+    const texto = { ...coordTexto, [campo]: valor };
+    setCoordTexto(texto);
+    const lat = lerCoordenada(texto.lat);
+    const lng = lerCoordenada(texto.lng);
+    // Só move o pino com as duas coordenadas completas (nada de longitude 0 por falta)
+    if (lat != null && lng != null) setRascunho({ lat, lng });
+  };
 
   const carregarStats = useCallback(() => {
     api
@@ -326,6 +363,7 @@ const TerritoryMapPage: React.FC = () => {
         if (dioceseId) params.dioceseId = dioceseId;
         const { data } = await api.get('/communities/map/review', { params });
         if (meu !== pedidoRef.current) return;
+        if (data?.rows?.length) recargaDaFilaRef.current = false;
         setRows(Array.isArray(data?.rows) ? data.rows : []);
         setFila({ total: Number(data?.total) || 0, withMass: Number(data?.withMass) || 0 });
         setTruncated((Number(data?.total) || 0) > (data?.rows?.length ?? 0));
@@ -337,7 +375,7 @@ const TerritoryMapPage: React.FC = () => {
       if (uf) params.uf = uf;
       if (dioceseId) params.dioceseId = dioceseId;
       if (buscaAplicada) params.q = buscaAplicada;
-      if (bbox && pin !== 'sem' && !buscaAplicada) params.bbox = bbox;
+      if (bbox && !ignoraRecorte) params.bbox = bbox;
       const { data } = await api.get('/communities/map', { params });
       if (meu !== pedidoRef.current) return;
       setRows(Array.isArray(data?.rows) ? data.rows : []);
@@ -347,9 +385,18 @@ const TerritoryMapPage: React.FC = () => {
     } finally {
       if (meu === pedidoRef.current) setCarregando(false);
     }
-  }, [uf, dioceseId, pin, naFila, buscaAplicada, naFila ? '' : bbox, modoPropostas]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [uf, dioceseId, pin, naFila, buscaAplicada, ignoraRecorte ? '' : bbox, modoPropostas]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { void carregar(); }, [carregar]);
+
+  // A fila vem em blocos de 300: quem esvaziou o bloco recebe as próximas sem trocar de filtro.
+  // Uma tentativa só por bloco: se o servidor não devolver nada, a lista oferece o botão
+  const filaEsvaziada = naFila && !carregando && !erro && rows.length === 0 && (fila?.total ?? 0) > 0;
+  useEffect(() => {
+    if (!filaEsvaziada || recargaDaFilaRef.current) return;
+    recargaDaFilaRef.current = true;
+    void carregar();
+  }, [filaEsvaziada, carregar]);
 
   const comPino = useMemo(() => rows.filter((r) => r.lat != null && r.lng != null), [rows]);
   const semPino = useMemo(() => rows.filter((r) => r.lat == null), [rows]);
@@ -371,6 +418,11 @@ const TerritoryMapPage: React.FC = () => {
     setEmEdicao(row);
     setAviso('');
     setRascunho(row.lat != null && row.lng != null ? { lat: row.lat, lng: row.lng } : null);
+    setCoordTexto(
+      row.lat != null && row.lng != null
+        ? { lat: escreverCoordenada(row.lat), lng: escreverCoordenada(row.lng) }
+        : { lat: '', lng: '' },
+    );
     setCandidatos(row.candidates ?? []);
     if (!row.candidates && row.review) {
       const isLatest = latestSugestoes();
@@ -436,6 +488,14 @@ const TerritoryMapPage: React.FC = () => {
   const resolverNaLista = (id: string, mudanca: Partial<MapRow>) => {
     setRows((atual) => (naFila ? atual.filter((r) => r.id !== id) : atual.map((r) => (r.id === id ? { ...r, ...mudanca, review: false, candidates: [] } : r))));
     if (naFila) setFila((f) => (f ? { ...f, total: Math.max(f.total - 1, 0) } : f));
+  };
+
+  /** Na fila, a comunidade que vem depois de `id` (ou a de antes, se era a última). */
+  const proximaDaFila = (id: string): MapRow | null => {
+    if (!naFila) return null;
+    const i = rows.findIndex((r) => r.id === id);
+    if (i < 0) return null;
+    return rows[i + 1] ?? rows[i - 1] ?? null;
   };
 
   const salvar = async () => {
@@ -515,9 +575,15 @@ const TerritoryMapPage: React.FC = () => {
     try {
       await api.post(`/communities/geo-candidates/${c.id}/accept`);
       const mudanca = { lat: c.lat, lng: c.lng, kind: 'ok' as PinKind, source: 'manual' };
+      const proxima = proximaDaFila(alvo.id);
       resolverNaLista(alvo.id, mudanca);
       carregarStats();
       if (edicaoIdRef.current !== alvo.id) return;
+      if (proxima) {
+        abrirEdicao(proxima);
+        setAviso(`Sugestão de “${alvo.name}” confirmada. Esta é a próxima da fila.`);
+        return;
+      }
       setCandidatos([]);
       setRascunho({ lat: c.lat, lng: c.lng });
       setEmEdicao({ ...alvo, ...mudanca, review: false, candidates: [] });
@@ -537,10 +603,16 @@ const TerritoryMapPage: React.FC = () => {
     try {
       await api.post(`/communities/geo-candidates/${c.id}/reject`);
       const restam = candidatos.filter((x) => x.id !== c.id);
+      const proxima = restam.length ? null : proximaDaFila(alvo.id);
       if (!restam.length) resolverNaLista(alvo.id, {});
       else setRows((atual) => atual.map((r) => (r.id === alvo.id ? { ...r, candidates: restam } : r)));
       carregarStats();
       if (edicaoIdRef.current !== alvo.id) return;
+      if (proxima) {
+        abrirEdicao(proxima);
+        setAviso(`Sugestão de “${alvo.name}” descartada. Esta é a próxima da fila.`);
+        return;
+      }
       setCandidatos(restam);
       setAviso(restam.length ? 'Sugestão descartada.' : 'Sugestão descartada. Esta comunidade saiu da fila.');
     } catch (e) {
@@ -606,6 +678,15 @@ const TerritoryMapPage: React.FC = () => {
   const naPorta = stats?.ok ?? 0;
   const naRua = stats?.rua ?? 0;
   const pct = (n: number) => (stats && stats.total > 0 ? Math.round((n / stats.total) * 100) : 0);
+  const latDigitada = lerCoordenada(coordTexto.lat);
+  const lngDigitada = lerCoordenada(coordTexto.lng);
+  const coordenadaValida = latDigitada != null && lngDigitada != null && dentroDoBrasil(latDigitada, lngDigitada);
+  const problemaCoordenada =
+    coordenadaValida || (!coordTexto.lat.trim() && !coordTexto.lng.trim())
+      ? ''
+      : latDigitada == null || lngDigitada == null
+        ? 'Preencha latitude e longitude com números (ex.: -25,0945).'
+        : 'Coordenada fora do Brasil. Confira o sinal de menos: no Brasil a longitude é sempre negativa.';
   // Conferência em fonte permitida (OpenStreetMap). Google Maps/Places nunca é fonte nem link (contrato).
   const linkOsm = emEdicao
     ? `https://www.openstreetmap.org/search?query=${encodeURIComponent([emEdicao.address, emEdicao.city, emEdicao.state].filter(Boolean).join(', '))}`
@@ -768,10 +849,27 @@ const TerritoryMapPage: React.FC = () => {
         <aside className="tm-lista">
           <div className="tm-lista-topo">
             <strong>{num(naFila && fila ? fila.total : rows.length)}</strong> {naFila ? 'na fila' : `comunidade${rows.length === 1 ? '' : 's'}`}
-            {truncated && <span className="tm-aviso"> · {naFila ? `mostrando as ${num(rows.length)} primeiras` : 'recorte cheio, aproxime o mapa'}</span>}
+            {truncated && rows.length > 0 && (
+              <span className="tm-aviso">
+                {' · '}
+                {naFila
+                  ? `mostrando as ${num(rows.length)} primeiras`
+                  : ignoraRecorte
+                    ? `mostrando as ${num(rows.length)} primeiras — filtre por estado ou diocese`
+                    : 'recorte cheio, aproxime o mapa'}
+              </span>
+            )}
             {carregando && <span className="tm-aviso"> · carregando…</span>}
           </div>
-          {rows.length === 0 && !carregando && (
+          {rows.length === 0 && !carregando && naFila && (fila?.total ?? 0) > 0 && (
+            <p className="tm-vazio">
+              As que estavam na lista acabaram, mas a fila ainda tem {num(fila?.total)}.{' '}
+              <button type="button" className="tm-link" onClick={() => void carregar()}>
+                Carregar as próximas
+              </button>
+            </p>
+          )}
+          {rows.length === 0 && !carregando && !(naFila && (fila?.total ?? 0) > 0) && (
             <p className="tm-vazio">
               {naFila
                 ? 'Fila vazia com esse filtro.'
@@ -813,7 +911,8 @@ const TerritoryMapPage: React.FC = () => {
         </aside>
 
         <div className="tm-mapa">
-          <MapContainer center={CENTRO_BRASIL} zoom={4} style={{ height: '100%', width: '100%' }}>
+          {/* Canvas: até 3.000 círculos no mapa nacional sem um elemento SVG por pino */}
+          <MapContainer center={CENTRO_BRASIL} zoom={4} preferCanvas style={{ height: '100%', width: '100%' }}>
             <BaseMapLayers onChange={setBaseMap} />
             <ObservadorDeRecorte
               onChange={(b, z) => {
@@ -860,7 +959,9 @@ const TerritoryMapPage: React.FC = () => {
                 key={c.id}
                 center={[c.lat, c.lng]}
                 radius={11}
+                // Sem propagar: o clique no mapa marcaria o rascunho no ponto do mouse, fora da sugestão
                 pathOptions={{ color: '#fff', weight: 3, fillColor: COR_SUGESTAO, fillOpacity: 0.95 }}
+                bubblingMouseEvents={false}
                 eventHandlers={{ click: () => verCandidato(c) }}
               >
                 <Tooltip permanent direction="center" className="tm-letra">{letra(i)}</Tooltip>
@@ -944,26 +1045,33 @@ const TerritoryMapPage: React.FC = () => {
                 <label>
                   Latitude
                   <input
-                    type="number"
-                    step="0.000001"
-                    value={rascunho?.lat ?? ''}
-                    onChange={(e) =>
-                      setRascunho((r) => ({ lat: Number(e.target.value), lng: r?.lng ?? 0 }))
-                    }
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="-25,0945"
+                    value={coordTexto.lat}
+                    onChange={(e) => digitarCoordenada('lat', e.target.value)}
+                    aria-invalid={!!problemaCoordenada}
+                    aria-describedby={problemaCoordenada ? 'territorio-coord-erro' : undefined}
                   />
                 </label>
                 <label>
                   Longitude
                   <input
-                    type="number"
-                    step="0.000001"
-                    value={rascunho?.lng ?? ''}
-                    onChange={(e) =>
-                      setRascunho((r) => ({ lat: r?.lat ?? 0, lng: Number(e.target.value) }))
-                    }
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="-50,1619"
+                    value={coordTexto.lng}
+                    onChange={(e) => digitarCoordenada('lng', e.target.value)}
+                    aria-invalid={!!problemaCoordenada}
+                    aria-describedby={problemaCoordenada ? 'territorio-coord-erro' : undefined}
                   />
                 </label>
               </div>
+              {problemaCoordenada && (
+                <span id="territorio-coord-erro" className="ui-field-error" role="alert">
+                  {problemaCoordenada}
+                </span>
+              )}
 
               {aviso && <p className="tm-aviso-editor">{aviso}</p>}
 
@@ -971,7 +1079,7 @@ const TerritoryMapPage: React.FC = () => {
                 <button type="button" onClick={() => void sugerirPeloEndereco()} disabled={buscandoEndereco || !emEdicao.address}>
                   {buscandoEndereco ? 'Buscando…' : 'Buscar pelo endereço'}
                 </button>
-                <button type="button" className="tm-primario" onClick={salvar} disabled={!rascunho || salvando}>
+                <button type="button" className="tm-primario" onClick={salvar} disabled={!rascunho || salvando || !coordenadaValida}>
                   {salvando ? 'Salvando…' : 'Salvar pino'}
                 </button>
                 {emEdicao.lat != null && (

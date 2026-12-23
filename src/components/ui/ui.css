@@ -21,6 +21,11 @@
   transition: background-color 0.15s ease;
 }
 
+/* <Link className="ui-btn ..."> com cara de botão, sem sublinhado */
+a.ui-btn {
+  text-decoration: none;
+}
+
 .ui-btn--primary {
   background: var(--parish-btn-primary-bg);
   color: #fff;
@@ -37,6 +42,17 @@
 
 .ui-btn--secondary:hover:not(:disabled) {
   background: var(--parish-btn-secondary-hover);
+}
+
+/* Ação secundária de cabeçalho/barra (Exportar, Importar, Atualizar) */
+.ui-btn--outline {
+  background: var(--parish-btn-outline-bg);
+  color: var(--parish-btn-outline-text);
+  border-color: var(--parish-btn-outline-border);
+}
+
+.ui-btn--outline:hover:not(:disabled) {
+  background: var(--parish-btn-outline-hover-bg);
 }
 
 .ui-btn--danger {
@@ -204,6 +220,19 @@
   margin-top: 0.4rem;
 }
 
+/* Duas ações lado a lado (ex.: "+ Novo membro" e "Importar planilha") */
+.ui-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.ui-state__actions .ui-state__action {
+  margin-top: 0;
+}
+
 .ui-spinner {
   display: inline-block;
   width: 1.75rem;
@@ -264,6 +293,20 @@
 /* ---------- Confirmação (SweetAlert2 via confirmAction) ---------- */
 .swal2-container.ui-confirm {
   z-index: var(--parish-z-confirm);
+}
+
+/* Todo diálogo do SweetAlert (inclusive Swal.fire direto, sem confirmAction):
+   cantos, campo e botões padrão na paleta. Declarado no contêiner para vencer
+   o :root que a biblioteca injeta depois do nosso CSS. Botão com
+   confirmButtonColor próprio continua com a cor passada na chamada. */
+.swal2-container {
+  --swal2-border-radius: var(--parish-radius-md);
+  --swal2-color: var(--parish-ink);
+  --swal2-input-border: 1px solid var(--parish-field-border);
+  --swal2-input-border-radius: var(--parish-radius-sm);
+  --swal2-confirm-button-background-color: var(--parish-btn-primary-bg);
+  --swal2-deny-button-background-color: var(--parish-btn-danger-bg);
+  --swal2-cancel-button-background-color: var(--parish-btn-muted-bg);
 }
 
 .ui-confirm .swal2-actions .ui-btn {

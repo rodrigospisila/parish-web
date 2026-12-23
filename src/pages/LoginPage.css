@@ -32,6 +32,15 @@
   margin-bottom: 0.25rem;
 }
 
+/* Título das telas irmãs do login (Recuperar senha), abaixo do mesmo logo */
+.login-card .login-title {
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--parish-navy);
+  margin: 0.25rem 0 0.5rem;
+}
+
 /* É o título (h1) da tela de login: mantém a aparência de subtítulo */
 .login-subtitle {
   text-align: center;
@@ -85,18 +94,55 @@
   font-size: 0.9rem;
 }
 
-.login-form input {
+/* Ancorado em .login-page: `.form-group input` (borda #ddd) de outras telas vem depois no bundle */
+.login-page .login-form input {
   width: 100%;
   padding: 0.75rem;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 6px;
   font-size: 1rem;
   transition: border-color 0.2s;
 }
 
-.login-form input:focus {
-  outline: none;
-  border-color: #075AA9;
+/* Sem `outline: none`: o anel global de :focus-visible marca o campo do Tab */
+.login-page .login-form input:focus {
+  border-color: var(--parish-primary-strong);
+}
+
+/* Campo de senha com o botão "Mostrar" dentro, à direita */
+.login-form .login-password-field {
+  position: relative;
+}
+
+.login-form .login-password-field input {
+  padding-right: 5.5rem;
+}
+
+.login-password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 0.25rem;
+  transform: translateY(-50%);
+  min-height: var(--parish-touch-target);
+  padding: 0 0.75rem;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--parish-primary-strong);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.login-password-toggle:hover {
+  text-decoration: underline;
+}
+
+/* "Mostrar senhas" das telas com mais de um campo de senha */
+.login-form .login-show-passwords {
+  display: block;
+  margin: -0.75rem 0 1.25rem;
+  min-height: var(--parish-touch-target);
 }
 
 .login-btn {
@@ -141,7 +187,7 @@
   text-align: center;
 }
 
-.login-form .login-code-input {
+.login-page .login-form .login-code-input {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 1.35rem;
   letter-spacing: 0.25em;
@@ -164,10 +210,18 @@
   text-align: center;
 }
 
+.login-sem-acesso {
+  text-align: center;
+  margin: 12px 0 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--parish-text-muted);
+}
+
 .login-link-btn {
   background: none;
   border: none;
-  color: #075AA9;
+  color: var(--parish-primary-strong);
   font-size: 0.95rem;
   cursor: pointer;
   text-decoration: underline;

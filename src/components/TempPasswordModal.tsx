@@ -26,6 +26,7 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   // Clicar fora e Esc só fecham antes de gerar: depois, a senha (mostrada uma
   // vez) sumiria — fecha só pelo botão "Já copiei"
   const dialog = useDialog({
@@ -57,14 +58,23 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
   };
 
   const copy = async () => {
+    let ok = false;
     try {
       await navigator.clipboard.writeText(password);
+      ok = true;
     } catch {
-      // Navegador sem permissão de área de transferência: seleciona para Ctrl+C
+      // Navegador sem permissão de área de transferência: seleciona e tenta o
+      // comando antigo; se nem ele copiar, a pessoa copia com Ctrl+C
       const input = document.getElementById('temp-password-value') as HTMLInputElement | null;
       input?.select();
-      document.execCommand?.('copy');
+      try {
+        ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
     }
+    setCopyFailed(!ok);
+    if (!ok) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
@@ -130,6 +140,11 @@ const TempPasswordModal: React.FC<Props> = ({ userId, userName, phone, onClose }
                 {copied ? 'Copiada!' : 'Copiar'}
               </button>
             </div>
+            {copyFailed && (
+              <p role="alert" style={{ fontSize: '0.85rem', color: 'var(--parish-error-ink)', margin: '0 0 0.75rem' }}>
+                Não foi possível copiar sozinho. Selecione a senha acima e copie com Ctrl+C.
+              </p>
+            )}
             <a
               href={whatsappUrl}
               target="_blank"

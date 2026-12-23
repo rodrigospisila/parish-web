@@ -185,7 +185,7 @@ const DemoRequestForm: React.FC<Props> = ({ prefill, prefillKey }) => {
         </label>
         <label className="lp-field">
           <span>Cidade</span>
-          <input value={city} onChange={(e) => setCity(e.target.value)} autoComplete="address-level2" maxLength={120} />
+          <input value={city} onChange={(e) => setCity(e.target.value)} autoComplete="address-level2" maxLength={100} />
         </label>
         <label className="lp-field">
           <span>UF</span>

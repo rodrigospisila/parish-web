@@ -89,7 +89,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
       'Registre a conclusão e emita o certificado em PDF.',
       'Veja as formações vencidas ou pendentes de renovação.',
     ],
-    icon: 'biblia',
+    icon: 'ministro',
     routes: ['formation'],
   },
   {
@@ -201,7 +201,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
     name: 'Registro de sacramentos',
     tagline: 'A vida sacramental de cada membro registrada, com certidão quando for preciso.',
     bullets: [
-      'Registre batismo, primeira eucaristia, crisma e matrimônio na ficha do membro.',
+      'Registre Batismo, Primeira Eucaristia, Crisma e Matrimônio na ficha do membro.',
       'Guarde livro, folha e termo de cada assento.',
       'Emita a certidão ou a declaração em PDF.',
       'Separe o que é assento do livro paroquial do que foi apenas informado pela família.',
@@ -216,7 +216,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
     tagline: 'Batizados, casamentos e crismas acompanhados do pedido até a celebração.',
     bullets: [
       'Abra o processo e siga as etapas: solicitado, documentos, preparação, agendado, celebrado.',
-      'Confira os documentos com um checklist por processo.',
+      'Confira os documentos com uma lista própria de cada processo.',
       'Agende a celebração e, depois dela, lavre o assento com livro, folha e termo.',
       'Emita a certidão em PDF direto do processo.',
     ],
@@ -232,7 +232,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
       'Acompanhe os totais do período e o saldo.',
       'Feche o balancete do mês, com aprovação e publicação para a prestação de contas.',
     ],
-    icon: 'igreja',
+    icon: 'dizimo',
     routes: ['finance'],
   },
   {
@@ -246,7 +246,9 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
       'Veja quem deixou de contribuir e retome o contato.',
       'Aceite a oferta de visitantes, sem precisar de cadastro.',
     ],
-    icon: 'dizimo',
+    // O 'dizimo' é do Financeiro (menu, título da tela e vitrine); o Dízimo não tem item
+    // de menu, e com o mesmo ícone os dois cartões vizinhos ficavam iguais
+    icon: 'igreja',
     routes: ['finance'],
     where: 'Fica dentro do Financeiro.',
   },
@@ -260,7 +262,7 @@ export const FEATURE_CATALOG: PlanFeatureInfo[] = [
       'Agenda dos próximos 7 dias e as vagas de escala ainda descobertas.',
       'Aniversariantes da semana e alertas de sobrecarga e de evasão.',
     ],
-    icon: 'planejamento',
+    icon: 'biblia',
     routes: ['dashboard'],
   },
 ];

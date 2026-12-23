@@ -103,6 +103,8 @@ interface PlanEvent {
   fromStatus: string | null;
   toStatus: string | null;
   byUserId: string | null;
+  /** Nome de quem fez (null = sistema/Asaas) */
+  byUserName?: string | null;
   note: string | null;
   createdAt: string;
 }
@@ -119,13 +121,26 @@ const ACTION_LABEL: Record<Action, string> = {
   EXTEND: 'Estender',
 };
 
+/** Histórico: ações manuais (ACTION_LABEL) e as gravadas pela paróquia, pelo Asaas ou pelas rotinas. */
+const EVENTO_LABEL: Record<string, string> = {
+  TRIAL_REQUESTED: 'Teste pedido pela paróquia',
+  TRIAL_EXPIRED: 'Teste terminou',
+  TRIAL_INHERITED: 'Teste herdado da paróquia (comunidade nova)',
+  CHECKOUT: 'Contratação pelo painel',
+  BILLING: 'Pagamento ou cobrança no Asaas',
+  BILLING_CANCEL: 'Assinatura cancelada',
+  AUTO_PAST_DUE: 'Período vencido (automático)',
+  MARK_PAST_DUE: 'Marcado como em atraso',
+  PILOT_FULL_ACCESS: 'Acesso completo do piloto',
+};
+
 /** O que cada ação faz, em uma frase (aparece no formulário da ação). */
 const ACTION_HELP: Record<Action, string> = {
-  START_TRIAL: 'Libera os módulos pagos até a data escolhida, sem cobrança.',
+  START_TRIAL: 'Libera os recursos do plano completo até a data escolhida, sem cobrança.',
   ACTIVATE: 'Plano pago: escolha a faixa, o ciclo e o preço combinado.',
-  SUSPEND: 'Bloqueia os módulos pagos (os dados ficam guardados). Use em atraso prolongado.',
+  SUSPEND: 'Bloqueia os recursos do plano completo (os dados ficam guardados). Use em atraso prolongado.',
   REACTIVATE: 'Devolve o acesso de um plano suspenso ou em atraso.',
-  CANCEL: 'Encerra o plano. Os módulos pagos deixam de estar disponíveis.',
+  CANCEL: 'Encerra o plano. Os recursos do plano completo deixam de estar disponíveis.',
   SET_FREE:
     'Volta ao grátis: ficam membros, horários de missa e de confissão, localização, mapa, liturgia e santos; o resto (inclusive eventos e notícias) deixa de estar disponível.',
   EXTEND: 'Empurra a data de fim (do teste ou do período pago).',
@@ -137,7 +152,7 @@ const ACOES_POR_STATUS: Record<PlanStatus, Action[]> = {
   TRIAL: ['ACTIVATE', 'EXTEND', 'SET_FREE', 'CANCEL'],
   ACTIVE: ['EXTEND', 'ACTIVATE', 'SUSPEND', 'CANCEL', 'SET_FREE'],
   PAST_DUE: ['REACTIVATE', 'ACTIVATE', 'EXTEND', 'SUSPEND', 'CANCEL'],
-  SUSPENDED: ['REACTIVATE', 'CANCEL', 'SET_FREE'],
+  SUSPENDED: ['REACTIVATE', 'START_TRIAL', 'CANCEL', 'SET_FREE'],
   CANCELED: ['START_TRIAL', 'ACTIVATE', 'SET_FREE'],
 };
 
@@ -226,10 +241,25 @@ interface EnforcementRow {
   count: number;
 }
 
+/** Soma do período inteiro por comunidade × tipo × recurso × modo, agrupada no banco (backend novo). */
+interface EnforcementCommunityRow {
+  communityId: string | null;
+  communityName: string | null;
+  kind: string;
+  feature: string | null;
+  mode: string;
+  count: number;
+  lastDay: string | null;
+}
+
 interface EnforcementHits {
   days: number;
   totals: EnforcementTotal[];
   rows: EnforcementRow[];
+  /** null = API antiga: a tabela por comunidade soma `rows` */
+  byCommunity: EnforcementCommunityRow[] | null;
+  /** A lista que alimenta "Por comunidade" parou no teto do servidor */
+  cortada: boolean;
 }
 
 const ENFORCEMENT_DIAS = 30;
@@ -305,10 +335,13 @@ const BloqueiosCard: React.FC = () => {
     setErro('');
     try {
       const { data } = await api.get('/platform/enforcement-hits', { params: { days: ENFORCEMENT_DIAS } });
+      const byCommunity = Array.isArray(data?.byCommunity) ? data.byCommunity : null;
       setDados({
         days: Number(data?.days) || ENFORCEMENT_DIAS,
         totals: Array.isArray(data?.totals) ? data.totals : [],
         rows: Array.isArray(data?.rows) ? data.rows : [],
+        byCommunity,
+        cortada: byCommunity ? data?.byCommunityTruncated === true : data?.rowsTruncated === true,
       });
     } catch (e) {
       setDados(null);
@@ -324,10 +357,14 @@ const BloqueiosCard: React.FC = () => {
 
   const totais = useMemo(() => [...(dados?.totals ?? [])].sort(ordemBloqueio), [dados]);
 
-  // Por comunidade: soma dos dias, com o detalhe por tipo/modo
+  // Por comunidade: soma do período (agrupada no servidor; na API antiga, soma das linhas por dia),
+  // com o detalhe por tipo/modo
   const comunidades = useMemo(() => {
     const mapa = new Map<string, { id: string | null; nome: string; total: number; ultimoDia: string; itens: Map<string, number> }>();
-    for (const r of dados?.rows ?? []) {
+    const linhas = dados?.byCommunity
+      ? dados.byCommunity.map((c) => ({ ...c, day: c.lastDay ?? '' }))
+      : dados?.rows ?? [];
+    for (const r of linhas) {
       const chave = r.communityId ?? '—';
       const atual =
         mapa.get(chave) ??
@@ -403,6 +440,13 @@ const BloqueiosCard: React.FC = () => {
       {comunidades.length > 0 && (
         <>
           <h3 className="pf-bloqueios-sub">Por comunidade</h3>
+          {dados?.cortada && (
+            <p className="pf-alerta">
+              {dados.byCommunity
+                ? 'Lista muito grande: as combinações com menos pessoas-dia ficaram de fora.'
+                : 'Lista muito grande: mostrando só os dias mais recentes, por isso a soma pode ficar abaixo dos totais acima.'}
+            </p>
+          )}
           <div className="table-container">
             <table className="data-table">
               <thead>
@@ -494,6 +538,9 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
   const tiersAtivos = tiers.filter((t) => t.isActive || t.key === atual.plan?.tierKey);
   const tierDe = (key: string | null | undefined) => tiers.find((t) => t.key === key);
   const status = statusDe(atual);
+  // Teste pedido pela paróquia nasce sem faixa e sem ciclo: para reativar, o servidor precisa dos dois
+  const reativaSemFaixa = acao === 'REACTIVATE' && (!atual.plan?.tierKey || !atual.plan?.billingCycle);
+  const pedeFaixaEPreco = acao === 'ACTIVATE' || reativaSemFaixa;
 
   /** Preço sugerido: o da faixa no ciclo escolhido. */
   const precoDaFaixa = (key: string, c: Cycle) => {
@@ -536,7 +583,7 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
       if (!ate) return setErroAcao('Informe a nova data de fim.');
       body.until = fimDoDia(ate);
     }
-    if (acao === 'ACTIVATE') {
+    if (pedeFaixaEPreco) {
       if (!tierKey) return setErroAcao('Escolha a faixa do plano.');
       const cents = campoParaCentavos(preco);
       if (cents == null) return setErroAcao('Informe o preço em reais (ex.: 49,90).');
@@ -607,7 +654,7 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
               <PlanBadge status={status} />
               {atual.pilot && <span className="ui-badge ui-badge--info">Piloto</span>}
               {atual.paidAccess ? (
-                <span className="pf-acesso on">módulos pagos liberados</span>
+                <span className="pf-acesso on">recursos do plano completo liberados</span>
               ) : (
                 <span className="pf-acesso">só o grátis</span>
               )}
@@ -693,16 +740,19 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
             {acao && (
               <form className="pf-form-acao" onSubmit={executar}>
                 <p className="pf-meta">{ajudaDaAcao(acao, status, plano)}</p>
+                {reativaSemFaixa && (
+                  <p className="pf-alerta">Este plano não tem faixa nem ciclo de cobrança gravados (veio de um teste). Escolha os dois para reativar.</p>
+                )}
                 {atual.pilot && <p className="pf-alerta">{AVISO_PILOTO}</p>}
                 {assinatura?.live && ACOES_PERIGOSAS.includes(acao) && <p className="pf-alerta">{AVISO_ASSINATURA_VIVA}</p>}
-                {(acao === 'ACTIVATE' || acao === 'START_TRIAL') && (
+                {(pedeFaixaEPreco || acao === 'START_TRIAL') && (
                   <label className="pf-campo">
                     Faixa{acao === 'START_TRIAL' ? ' (opcional)' : ''}
                     <select
                       value={tierKey}
                       onChange={(e) => {
                         setTierKey(e.target.value);
-                        if (acao === 'ACTIVATE') setPreco(precoDaFaixa(e.target.value, ciclo));
+                        if (pedeFaixaEPreco) setPreco(precoDaFaixa(e.target.value, ciclo));
                       }}
                     >
                       {acao === 'START_TRIAL' && <option value="">— sem faixa —</option>}
@@ -715,7 +765,7 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
                     {tiersAtivos.length === 0 && <small className="pf-urgente">Nenhuma faixa cadastrada: crie em “Faixas e preços”.</small>}
                   </label>
                 )}
-                {acao === 'ACTIVATE' && (
+                {pedeFaixaEPreco && (
                   <div className="pf-form-linha">
                     <label className="pf-campo">
                       Ciclo
@@ -737,7 +787,7 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
                     </label>
                   </div>
                 )}
-                {(acao === 'START_TRIAL' || acao === 'EXTEND' || acao === 'ACTIVATE') && (
+                {(acao === 'START_TRIAL' || acao === 'EXTEND' || pedeFaixaEPreco) && (
                   <label className="pf-campo">
                     {acao === 'START_TRIAL' ? 'Teste até' : acao === 'EXTEND' ? 'Nova data de fim' : 'Período pago até (opcional)'}
                     <input type="date" value={ate} min={hojeMais(0)} onChange={(e) => setAte(e.target.value)} />
@@ -774,7 +824,7 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
                 {eventos.map((ev) => (
                   <li key={ev.id}>
                     <div className="pf-historico-topo">
-                      <strong>{ACTION_LABEL[ev.action as Action] ?? ev.action}</strong>
+                      <strong>{ACTION_LABEL[ev.action as Action] ?? EVENTO_LABEL[ev.action] ?? ev.action}</strong>
                       <span className="pf-mudo">{dataHoraBR(ev.createdAt)}</span>
                     </div>
                     {(ev.fromStatus || ev.toStatus) && (
@@ -783,7 +833,9 @@ const PainelDoPlano: React.FC<PainelProps> = ({ row, tiers, onClose, onChanged }
                       </div>
                     )}
                     {ev.note && <p className="pf-historico-nota">{ev.note}</p>}
-                    <small className="pf-mudo">{ev.byUserId ? 'por um administrador' : 'automático (sistema)'}</small>
+                    <small className="pf-mudo">
+                      {ev.byUserName ? `por ${ev.byUserName}` : ev.byUserId ? 'por um administrador' : 'automático (sistema)'}
+                    </small>
                   </li>
                 ))}
               </ol>
@@ -983,7 +1035,7 @@ const FaixasEPrecos: React.FC<{ tiers: Tier[]; erro: string; carregando: boolean
                 </div>
                 <div className="form-group">
                   <label htmlFor="pf-tier-ordem">Ordem na lista</label>
-                  <input id="pf-tier-ordem" inputMode="numeric" value={editando.form.sortOrder} onChange={(e) => set('sortOrder', e.target.value.replace(/[^\d-]/g, ''))} />
+                  <input id="pf-tier-ordem" inputMode="numeric" value={editando.form.sortOrder} onChange={(e) => set('sortOrder', e.target.value.replace(/\D/g, ''))} />
                 </div>
               </div>
               <div className="form-row">
@@ -1172,8 +1224,8 @@ const PlansPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="dizimo" /> Planos
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="calice" />Planos
         </h1>
       </div>
 
@@ -1212,7 +1264,7 @@ const PlansPage: React.FC = () => {
               onClick={() => abrirIndicador({ emAtraso: true })}
             />
             <StatTile
-              label="Receita mensal recorrente"
+              label="Receita mensal"
               value={brl(resumo.mrrCents)}
               hint={
                 resumo.overdueMrrCents
@@ -1234,11 +1286,23 @@ const PlansPage: React.FC = () => {
 
       <BloqueiosCard />
 
-      <div className="module-tabs">
-        <button type="button" className={`tab-btn${aba === 'comunidades' ? ' active' : ''}`} onClick={() => trocarAba('comunidades')}>
+      <div className="module-tabs" role="tablist" aria-label="Planos">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={aba === 'comunidades'}
+          className={`tab-btn${aba === 'comunidades' ? ' active' : ''}`}
+          onClick={() => trocarAba('comunidades')}
+        >
           Comunidades
         </button>
-        <button type="button" className={`tab-btn${aba === 'faixas' ? ' active' : ''}`} onClick={() => trocarAba('faixas')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={aba === 'faixas'}
+          className={`tab-btn${aba === 'faixas' ? ' active' : ''}`}
+          onClick={() => trocarAba('faixas')}
+        >
           Faixas e preços
         </button>
       </div>

@@ -193,7 +193,7 @@ const SacramentProcessesPage: React.FC = () => {
           scheduledDate: createForm.scheduledDate || undefined,
           celebrant: createForm.celebrant || undefined,
         });
-        notify.success('Processo aberto!');
+        notify.success('Processo aberto.');
         setShowCreateModal(false);
         setCreateForm({ type: 'BAPTISM', memberId: '', communityId: '', scheduledDate: '', celebrant: '' });
         fetchData();
@@ -206,7 +206,7 @@ const SacramentProcessesPage: React.FC = () => {
   const handleStatus = async (process: SacramentProcess, status: string) => {
     try {
       await api.patch(`/sacrament-processes/${process.id}/status`, { status });
-      notify.success('Etapa atualizada!');
+      notify.success('Etapa atualizada.');
       fetchData();
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível mudar a etapa.'));
@@ -291,11 +291,11 @@ const SacramentProcessesPage: React.FC = () => {
     if (!checklistProcess) return;
     try {
       await api.patch(`/sacrament-processes/${checklistProcess.id}/checklist`, { documentsChecklist: checklist });
-      notify.success('Checklist salvo!');
+      notify.success('Lista de documentos salva.');
       setChecklistProcess(null);
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Não foi possível salvar o checklist.'));
+      notify.error(getErrorMessage(error, 'Não foi possível salvar a lista de documentos.'));
     }
   };
 
@@ -347,7 +347,7 @@ const SacramentProcessesPage: React.FC = () => {
       notify.success(
         missingNumbering
           ? 'Celebração registrada. Complete livro, folha e termo no cadastro do membro, em Sacramentos.'
-          : 'Sacramento celebrado e registrado no livro!',
+          : 'Sacramento celebrado e registrado no livro.',
       );
       closeCelebrate();
       setCelebrateForm(EMPTY_CELEBRATE_FORM);
@@ -378,17 +378,17 @@ const SacramentProcessesPage: React.FC = () => {
     const items = Array.isArray(process.documentsChecklist) ? process.documentsChecklist : [];
     if (!items.length) return null;
     const done = items.filter((i) => i.done).length;
-    return `${done}/${items.length} docs`;
+    return `${done} de ${items.length}`;
   };
 
-  if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
+  if (loading) return <div className="module-page"><div className="loading">Carregando…</div></div>;
 
   return (
     <div className="module-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="cruz" /> Preparação de sacramentos</h1>
         <div className="header-actions">
-          <button className="btn-primary" onClick={() => setShowCreateModal(true)}>+ Novo Processo</button>
+          <button className="btn-primary" onClick={() => setShowCreateModal(true)}>+ Novo processo</button>
         </div>
       </div>
 
@@ -416,19 +416,21 @@ const SacramentProcessesPage: React.FC = () => {
                   <span className="status-badge blue">{SACRAMENT_LABELS[process.type] ?? process.type}</span>
                   {process.scheduledDate && (
                     <p style={{ margin: '0.3rem 0 0 0', color: '#666' }}>
-                      📅 {formatCivilDate(process.scheduledDate)}
+                      Data: {formatCivilDate(process.scheduledDate)}
                     </p>
                   )}
                   {process.celebrant && (
                     <p style={{ margin: '0.3rem 0 0 0', color: '#666' }}>Celebrante: {process.celebrant}</p>
                   )}
                   {checklistProgress(process) && (
-                    <p style={{ margin: '0.3rem 0 0 0', color: '#666' }}>📋 {checklistProgress(process)}</p>
+                    <p style={{ margin: '0.3rem 0 0 0', color: '#666' }}>
+                      Documentos: <span style={{ whiteSpace: 'nowrap' }}>{checklistProgress(process)}</span>
+                    </p>
                   )}
                   <div className="kanban-actions">
                     {process.status !== 'CELEBRATED' && process.status !== 'CANCELLED' && (
                       <>
-                        <button className="btn-small" onClick={() => openChecklist(process)}>Docs</button>
+                        <button className="btn-small" onClick={() => openChecklist(process)}>Documentos</button>
                         <button className="btn-small" onClick={() => openEdit(process)}>Editar</button>
                         {NEXT_STATUS[process.status] && (
                           <button className="btn-small" onClick={() => handleAdvance(process)}>
@@ -455,7 +457,7 @@ const SacramentProcessesPage: React.FC = () => {
                         onClick={() => setCertificateProcess(process)}
                         title={hasNumbering(process) ? 'Emitir a certidão' : 'Sem livro/folha/termo: sai a declaração para conferência'}
                       >
-                        📄 {hasNumbering(process) ? 'Certidão (2ª via)' : 'Declaração'}
+                        {hasNumbering(process) ? 'Certidão (2ª via)' : 'Declaração'}
                       </button>
                     )}
                     {process.status === 'CANCELLED' && (
@@ -467,7 +469,7 @@ const SacramentProcessesPage: React.FC = () => {
                   </div>
                 </div>
               ))}
-              {cards.length === 0 && <p className="kanban-empty">Nenhum processo</p>}
+              {cards.length === 0 && <p className="kanban-empty">Nenhum processo nesta etapa</p>}
             </div>
           );
         })}
@@ -478,7 +480,7 @@ const SacramentProcessesPage: React.FC = () => {
         <div className="module-modal-overlay" {...createDialog.overlayProps}>
           <div className="module-modal" {...createDialog.dialogProps}>
             <ModalCloseButton onClick={() => setShowCreateModal(false)} />
-            <h2 {...createDialog.titleProps}>Novo Processo de Sacramento</h2>
+            <h2 {...createDialog.titleProps}>Novo processo de sacramento</h2>
             <form onSubmit={handleCreate}>
               <div className="form-row">
                 <div className="form-group">
@@ -496,7 +498,7 @@ const SacramentProcessesPage: React.FC = () => {
                     value={createForm.communityId}
                     onChange={(communityId) => setCreateForm({ ...createForm, communityId })}
                     placeholder="Selecione a comunidade"
-                    searchPlaceholder="Buscar comunidade..."
+                    searchPlaceholder="Buscar comunidade…"
                   />
                 </div>
               </div>
@@ -534,7 +536,7 @@ const SacramentProcessesPage: React.FC = () => {
         <div className="module-modal-overlay" {...checklistDialog.overlayProps}>
           <div className="module-modal" {...checklistDialog.dialogProps}>
             <ModalCloseButton onClick={() => setChecklistProcess(null)} />
-            <h2 {...checklistDialog.titleProps}>Checklist de documentos — {checklistProcess.member.fullName}</h2>
+            <h2 {...checklistDialog.titleProps}>Lista de documentos — {checklistProcess.member.fullName}</h2>
             <div className="checklist" style={{ marginBottom: '1rem' }}>
               {checklist.map((item, index) => (
                 <label key={index}>
@@ -552,13 +554,14 @@ const SacramentProcessesPage: React.FC = () => {
                     type="button"
                     className="btn-small danger"
                     style={{ marginLeft: 'auto' }}
+                    aria-label={`Remover ${item.label} da lista`}
                     onClick={() => setChecklist(checklist.filter((_, i) => i !== index))}
                   >
-                    remover
+                    Remover
                   </button>
                 </label>
               ))}
-              {checklist.length === 0 && <p style={{ color: '#888' }}>Nenhum documento no checklist (ex.: certidão de nascimento, comprovante de batismo...).</p>}
+              {checklist.length === 0 && <p style={{ color: 'var(--parish-text-muted)' }}>Nenhum documento na lista (ex.: certidão de nascimento, comprovante de batismo).</p>}
             </div>
             <div className="inline-form" style={{ marginBottom: '1rem' }}>
               <input
@@ -589,7 +592,7 @@ const SacramentProcessesPage: React.FC = () => {
                 busy={checklistLock.busy}
                 onClick={() => void checklistLock.run(handleSaveChecklist)}
               >
-                Salvar checklist
+                Salvar lista
               </SubmitButton>
             </div>
           </div>

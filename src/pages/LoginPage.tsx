@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { useAuth, AuthError } from '../contexts/AuthContext';
 import { notify } from '../services/notification.service';
 import { displayEmail } from '../utils/displayEmail';
@@ -37,24 +37,30 @@ const LoginPage: React.FC = () => {
   const nextPath = safeNextPath(searchParams.get('next'));
   // A API recusou a sessão (vencida ou encerrada): explica por que voltou ao login
   const sessionEnded = searchParams.get('motivo') === 'sessao';
+  // Aviso deixado por outra tela (ex.: "Senha redefinida" do Esqueci a senha)
+  const location = useLocation();
+  const aviso = (location.state as { aviso?: unknown } | null)?.aviso;
+  const notice = typeof aviso === 'string' ? aviso : '';
   const [step, setStep] = useState<Step>('credentials');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [challengeToken, setChallengeToken] = useState('');
   const [challengeName, setChallengeName] = useState('');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { login, loginWithTwoFactor } = useAuth();
+  const { token, user, login, loginWithTwoFactor, logout } = useAuth();
   const navigate = useNavigate();
 
   /** Mesmo fluxo de sessão para login direto e para o login concluído com 2FA. */
   const finishLogin = (newDevice: boolean) => {
     if (newDevice) {
-      notify.info('Primeiro acesso neste dispositivo');
+      notify.info('Primeiro acesso neste aparelho. Ele passa a aparecer em Segurança, na lista de dispositivos.');
     }
-    navigate(nextPath);
+    // replace: o Voltar do navegador não traz de volta o formulário de login
+    navigate(nextPath, { replace: true });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -107,7 +113,7 @@ const LoginPage: React.FC = () => {
     try {
       const result = await loginWithTwoFactor(challengeToken, trimmed);
       if (result.requiresTwoFactor) {
-        setError('A verificação não foi concluída. Tente novamente.');
+        setError('A verificação não foi concluída. Tente de novo.');
         return;
       }
       finishLogin(result.newDevice);
@@ -115,7 +121,7 @@ const LoginPage: React.FC = () => {
       // Desafio expirado (401): volta à etapa de e-mail/senha
       const expired = err instanceof AuthError && err.status === 401 && /expir|utilizado/i.test(err.message);
       if (expired) {
-        backToCredentials('A verificação expirou. Faça login novamente.');
+        backToCredentials('A verificação expirou. Entre de novo.');
         return;
       }
       if (err instanceof AuthError && err.status === 429) {
@@ -133,16 +139,55 @@ const LoginPage: React.FC = () => {
     setCode(value.replace(/[^a-z0-9-]/gi, '').slice(0, 11));
   };
 
+  // Já há uma sessão aberta neste navegador. Não redireciona sozinho: no computador
+  // da secretaria a sessão pode ser de outra pessoa (ex.: o convidado que veio de
+  // "Entrar e voltar a este convite"), que precisa poder sair e entrar com a própria conta
+  if (token) {
+    const currentName = user?.name || displayEmail(user?.email) || 'outra pessoa';
+    return (
+      <div className="login-page">
+        <div className="login-card">
+          <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" className="login-logo" />
+          <p className="login-tagline">Comunidade, fé e serviço.</p>
+          <h1 className="login-subtitle">Você já está conectado</h1>
+          <p className="login-2fa-hint">
+            Este navegador está com a conta de <strong>{currentName}</strong>. Se esta não é a sua
+            conta, saia e entre com a sua.
+          </p>
+          <button
+            type="button"
+            className="login-btn"
+            autoFocus
+            onClick={() => navigate(nextPath, { replace: true })}
+          >
+            {nextPath.startsWith('/admin') ? 'Ir para o painel' : 'Continuar com esta conta'}
+          </button>
+          <p style={{ textAlign: 'center', marginTop: 16 }}>
+            <button type="button" className="login-link-btn" onClick={logout}>
+              Sair e entrar com outra conta
+            </button>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="login-page">
       <div className="login-card">
         <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" className="login-logo" />
         <p className="login-tagline">Comunidade, fé e serviço.</p>
         <h1 className="login-subtitle">
-          {step === 'credentials' ? 'Faça login para continuar' : 'Verificação em duas etapas'}
+          {step === 'credentials' ? 'Entre para continuar' : 'Verificação em duas etapas'}
         </h1>
 
-        {sessionEnded && step === 'credentials' && !error && (
+        {notice && step === 'credentials' && !error && (
+          <div className="login-success-message" role="status">
+            {notice}
+          </div>
+        )}
+
+        {sessionEnded && !notice && step === 'credentials' && !error && (
           <div className="login-info-message" role="status">
             Sua sessão terminou. Entre de novo para continuar.
           </div>
@@ -166,6 +211,7 @@ const LoginPage: React.FC = () => {
                   autoComplete="username"
                   autoCapitalize="none"
                   spellCheck={false}
+                  autoFocus
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   required
@@ -175,24 +221,41 @@ const LoginPage: React.FC = () => {
 
               <div className="form-group">
                 <label htmlFor="login-password">Senha</label>
-                <input
-                  id="login-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  placeholder="••••••••"
-                />
+                <div className="login-password-field">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="login-password-toggle"
+                    aria-controls="login-password"
+                    aria-label={showPassword ? 'Ocultar a senha' : 'Mostrar a senha'}
+                    onClick={() => setShowPassword((value) => !value)}
+                  >
+                    {showPassword ? 'Ocultar' : 'Mostrar'}
+                  </button>
+                </div>
               </div>
 
               <button type="submit" className="login-btn" disabled={loading} aria-busy={loading}>
-                {loading ? 'Entrando...' : 'Entrar'}
+                {loading ? 'Entrando…' : 'Entrar'}
               </button>
             </form>
 
             <p style={{ textAlign: 'center', marginTop: 16 }}>
               <Link to="/forgot-password">Esqueci minha senha</Link>
+            </p>
+
+            {/* Quem chegou aqui sem conta (landing, link errado) tem para onde ir */}
+            <p className="login-sem-acesso">
+              Sua paróquia ainda não usa o Parish? <Link to="/#encontre">Encontre sua paróquia</Link>
+              {' · '}
+              <Link to="/">Conhecer o Parish</Link>
             </p>
           </>
         ) : (
@@ -226,7 +289,7 @@ const LoginPage: React.FC = () => {
               </div>
 
               <button type="submit" className="login-btn" disabled={loading} aria-busy={loading}>
-                {loading ? 'Verificando...' : 'Entrar'}
+                {loading ? 'Verificando…' : 'Entrar'}
               </button>
             </form>
 

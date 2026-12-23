@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { getErrorMessage } from '../services/api';
 import { phoneForApi } from '../utils/phone';
 import './LoginPage.css';
 
@@ -28,9 +29,17 @@ const ForgotPasswordPage: React.FC = () => {
   const [token, setToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+
+  const goToStep = (next: 'request' | 'reset') => {
+    setError('');
+    setMessage('');
+    setStep(next);
+  };
 
   useEffect(() => {
     const fromLink = tokenFromUrl();
@@ -57,8 +66,8 @@ const ForgotPasswordPage: React.FC = () => {
       const res = await axios.post(`${API_URL}/auth/forgot-password`, body);
       setMessage(res.data.message);
       setStep('reset');
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'Não foi possível processar a solicitação.');
+    } catch (err) {
+      setError(getErrorMessage(err, 'Não foi possível enviar o código agora. Tente de novo.'));
     } finally {
       setLoading(false);
     }
@@ -76,17 +85,14 @@ const ForgotPasswordPage: React.FC = () => {
 
     setLoading(true);
     try {
-      const res = await axios.post(`${API_URL}/auth/reset-password`, {
+      await axios.post(`${API_URL}/auth/reset-password`, {
         token: token.trim(),
         newPassword,
       });
-      setMessage(`${res.data.message}`);
-      setStep('request');
-      setToken('');
-      setNewPassword('');
-      setConfirmPassword('');
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'O código está errado ou já venceu. Confira o código ou peça outro.');
+      // Terminou: o próximo passo é entrar, não pedir outro código
+      navigate('/login', { replace: true, state: { aviso: 'Senha redefinida. Entre com a nova senha.' } });
+    } catch (err) {
+      setError(getErrorMessage(err, 'O código está errado ou já venceu. Confira o código ou peça outro.'));
     } finally {
       setLoading(false);
     }
@@ -95,7 +101,8 @@ const ForgotPasswordPage: React.FC = () => {
   return (
     <div className="login-page">
       <div className="login-card">
-        <h1>Recuperar senha</h1>
+        <img src="/brand/parish-logo-horizontal-cor.svg" alt="Parish" className="login-logo" />
+        <h1 className="login-title">Recuperar senha</h1>
         <p className="login-subtitle">
           {step === 'request'
             ? 'Informe seu e-mail ou celular para receber o código de redefinição'
@@ -120,6 +127,7 @@ const ForgotPasswordPage: React.FC = () => {
                 autoComplete="username"
                 autoCapitalize="none"
                 spellCheck={false}
+                autoFocus
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 required
@@ -127,17 +135,13 @@ const ForgotPasswordPage: React.FC = () => {
               />
             </div>
             <button type="submit" className="login-btn" disabled={loading}>
-              {loading ? 'Enviando...' : 'Enviar código'}
+              {loading ? 'Enviando…' : 'Enviar código'}
             </button>
             <button
               type="button"
               className="login-btn"
               style={{ background: 'transparent', color: '#666', marginTop: 8 }}
-              onClick={() => {
-                setError('');
-                setMessage('');
-                setStep('reset');
-              }}
+              onClick={() => goToStep('reset')}
             >
               Já tenho um código
             </button>
@@ -169,7 +173,7 @@ const ForgotPasswordPage: React.FC = () => {
               <label htmlFor="fp-new">Nova senha</label>
               <input
                 id="fp-new"
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 autoComplete="new-password"
                 autoFocus={!!token}
                 value={newPassword}
@@ -183,7 +187,7 @@ const ForgotPasswordPage: React.FC = () => {
               <label htmlFor="fp-confirm">Confirmar nova senha</label>
               <input
                 id="fp-confirm"
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
@@ -192,14 +196,22 @@ const ForgotPasswordPage: React.FC = () => {
                 placeholder="repita a nova senha"
               />
             </div>
+            <button
+              type="button"
+              className="login-link-btn login-show-passwords"
+              aria-controls="fp-new fp-confirm"
+              onClick={() => setShowPasswords((value) => !value)}
+            >
+              {showPasswords ? 'Ocultar as senhas' : 'Mostrar as senhas'}
+            </button>
             <button type="submit" className="login-btn" disabled={loading}>
-              {loading ? 'Redefinindo...' : 'Redefinir senha'}
+              {loading ? 'Redefinindo…' : 'Redefinir senha'}
             </button>
             <button
               type="button"
               className="login-btn"
               style={{ background: 'transparent', color: '#666', marginTop: 8 }}
-              onClick={() => setStep('request')}
+              onClick={() => goToStep('request')}
             >
               Solicitar outro código
             </button>
@@ -207,7 +219,7 @@ const ForgotPasswordPage: React.FC = () => {
         )}
 
         <p style={{ textAlign: 'center', marginTop: 16 }}>
-          <Link to="/login">Voltar ao login</Link>
+          <Link to="/login">Voltar para a entrada</Link>
         </p>
       </div>
     </div>

@@ -45,7 +45,7 @@
 
 .filter-select {
   padding: 10px 16px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   font-size: 0.95rem;
   background-color: white;
@@ -54,10 +54,15 @@
   min-width: 180px;
 }
 
-.filter-select:hover,
-.filter-select:focus {
-  border-color: #075AA9;
-  outline: none;
+.filter-select:hover {
+  border-color: var(--parish-primary-strong);
+}
+
+/* Foco com o anel (o hover só troca a borda): quem navega por Tab vê onde está */
+.filter-select:focus-visible {
+  border-color: var(--parish-primary-strong);
+  outline: 2px solid var(--parish-primary-strong);
+  outline-offset: 1px;
 }
 
 /* Modais desta página. :where() prende o bloco em .events-page sem mudar a
@@ -151,18 +156,18 @@
 .form-group textarea {
   width: 100%;
   padding: 12px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   font-size: 0.95rem;
   transition: border-color 0.3s ease;
   font-family: inherit;
 }
 
+/* Sem "outline: none": o anel global de :focus-visible continua aparecendo */
 .form-group input:focus,
 .form-group select:focus,
 .form-group textarea:focus {
-  outline: none;
-  border-color: #075AA9;
+  border-color: var(--parish-primary-strong);
   box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.1);
 }
 
@@ -424,7 +429,7 @@
 
 /* Botão Duplicar */
 .btn-duplicate {
-  background: linear-gradient(135deg, #075AA9 0%, #17324D 100%);
+  background: linear-gradient(135deg, var(--parish-primary-strong) 0%, var(--parish-navy) 100%);
   color: white;
   border: none;
   padding: 10px 20px;
@@ -451,7 +456,7 @@
   margin-bottom: 20px;
   padding: 15px;
   background: #f8f9fa;
-  border-left: 4px solid #075AA9;
+  border-left: 4px solid var(--parish-primary-strong);
   border-radius: 4px;
 }
 
@@ -486,7 +491,7 @@
 }
 
 .btn-add-date {
-  background: linear-gradient(135deg, #075AA9 0%, #17324D 100%);
+  background: linear-gradient(135deg, var(--parish-primary-strong) 0%, var(--parish-navy) 100%);
   color: white;
   border: none;
   padding: 12px 24px;
@@ -544,18 +549,12 @@
 }
 
 .selected-dates-list li:hover {
-  border-color: #075AA9;
+  border-color: var(--parish-primary-strong);
   box-shadow: 0 2px 8px rgba(102, 126, 234, 0.1);
 }
 
-.selected-dates-list li span {
-  color: #333;
-  font-size: 14px;
-  font-weight: 500;
-}
-
 .btn-remove-date {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
   border: none;
   width: 28px;
@@ -570,7 +569,7 @@
 }
 
 .btn-remove-date:hover {
-  background: #c82333;
+  background: var(--parish-btn-danger-hover);
   transform: scale(1.1);
 }
 
@@ -618,12 +617,12 @@
 }
 
 .calendar-section .react-calendar__tile--active {
-  background: #075AA9;
+  background: var(--parish-primary-strong);
   color: white;
 }
 
 .calendar-section .react-calendar__tile.selected-date {
-  background: linear-gradient(135deg, #075AA9 0%, #17324D 100%);
+  background: linear-gradient(135deg, var(--parish-primary-strong) 0%, var(--parish-navy) 100%);
   color: white;
   font-weight: 600;
 }
@@ -655,7 +654,7 @@
 }
 
 .selected-dates-list li:hover {
-  border-color: #075AA9;
+  border-color: var(--parish-primary-strong);
   box-shadow: 0 2px 8px rgba(102, 126, 234, 0.1);
 }
 
@@ -673,24 +672,16 @@
   min-width: 100px;
 }
 
-.time-input {
+/* Hora de cada data (TimeInput, digitável: aceita qualquer minuto) */
+.events-page .date-item .time-br {
+  flex: 0 1 10rem;
+}
+
+.events-page .date-item .time-br input {
   padding: 8px 12px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 6px;
   font-size: 14px;
-  font-family: inherit;
-  transition: all 0.2s ease;
-  cursor: pointer;
-}
-
-.time-input:hover {
-  border-color: #075AA9;
-}
-
-.time-input:focus {
-  outline: none;
-  border-color: #075AA9;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
 }
 
 /* Ajuste no modal de duplicação */
@@ -717,6 +708,14 @@
 
 .events-filters {
   display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Exportar (.ics) + Calendário/Lista */
+.events-page .events-view-actions {
+  display: flex;
+  align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
@@ -748,7 +747,7 @@
 }
 
 .view-toggle-btn.active {
-  background: #075AA9;
+  background: var(--parish-primary-strong);
   color: white;
 }
 
@@ -780,7 +779,7 @@
 
 .selected-count {
   font-weight: 600;
-  color: #075AA9;
+  color: var(--parish-primary-strong);
 }
 
 .btn-bulk-delete {
@@ -869,13 +868,25 @@
 }
 
 .events-table th.sortable {
-  cursor: pointer;
   user-select: none;
   transition: background 0.2s;
 }
 
 .events-table th.sortable:hover {
   background: #e9ecef;
+}
+
+/* Botão do cabeçalho ordenável: mesma cara do texto do <th> */
+.events-page .events-table .events-sort-button {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
 }
 
 .events-table tbody tr {
@@ -900,7 +911,7 @@
 }
 
 .event-title-link {
-  color: #075AA9;
+  color: var(--parish-primary-strong);
   cursor: pointer;
   font-weight: 500;
   transition: color 0.2s;
@@ -913,12 +924,15 @@
 
 .events-page .type-badge,
 .events-page .status-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   padding: 4px 10px;
   border-radius: 12px;
   color: white;
   font-size: 0.75rem;
   font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
   white-space: nowrap;
 }
 
@@ -978,9 +992,9 @@
 }
 
 .pagination-btn:hover:not(:disabled) {
-  background: #075AA9;
+  background: var(--parish-primary-strong);
   color: white;
-  border-color: #075AA9;
+  border-color: var(--parish-primary-strong);
 }
 
 .pagination-btn:disabled {
@@ -1027,6 +1041,16 @@
     justify-content: center;
   }
 
+  .events-page .events-view-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  /* No celular não se arrasta evento (e a visão padrão é a Lista) */
+  .events-page .calendar-drag-hint--drag {
+    display: none;
+  }
+
   .table-actions {
     flex-direction: column;
     align-items: stretch;
@@ -1055,7 +1079,7 @@
 }
 
 /* Ajuste responsivo para filtros */
-@media (max-width: 992px) {
+@media (max-width: 1024px) {
   .events-controls {
     flex-direction: column;
     align-items: stretch;
@@ -1075,7 +1099,7 @@
 
 /* Banner de filtros ativos */
 .active-filters-banner {
-  background: linear-gradient(135deg, #075AA9 0%, #17324D 100%);
+  background: linear-gradient(135deg, var(--parish-primary-strong) 0%, var(--parish-navy) 100%);
   border-radius: 12px;
   padding: 16px 20px;
   margin-bottom: 20px;
@@ -1092,10 +1116,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-}
-
-.filter-icon {
-  font-size: 1.2rem;
 }
 
 .filter-label {

@@ -4,7 +4,7 @@ import api, { getErrorMessage } from '../services/api';
 import TitleIcon from '../components/TitleIcon';
 import { useAuth } from '../contexts/AuthContext';
 import { notify, Swal } from '../services/notification.service';
-import { confirmAction } from '../components/ui';
+import { confirmAction, ErrorState, saveBlob } from '../components/ui';
 
 type ConsentType = 'DATA_PROCESSING' | 'IMAGE_USE' | 'COMMUNICATIONS';
 
@@ -65,16 +65,19 @@ function consentStatusLabel(row: ConsentRow | undefined): string {
   return row.implicit ? 'Autorizado (padrão)' : 'Autorizado';
 }
 
+/** Diálogo de exclusão com campo (não cabe no confirmAction): mesmos botões da paleta. */
+const DANGER_DIALOG_STYLE = {
+  reverseButtons: true,
+  buttonsStyling: false,
+  customClass: {
+    container: 'ui-confirm',
+    confirmButton: 'ui-btn ui-btn--danger',
+    cancelButton: 'ui-btn ui-btn--secondary',
+  },
+} as const;
+
 function saveJson(payload: unknown, fileName: string) {
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  saveBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), fileName);
 }
 
 /** Trecho seguro para nome de arquivo ("Ana Maria" → "ana-maria"). */
@@ -95,7 +98,7 @@ const card: React.CSSProperties = {
   borderRadius: 14,
   padding: '1.2rem 1.4rem',
   marginBottom: '1rem',
-  maxWidth: 760,
+  maxWidth: 'var(--parish-content-narrow)',
 };
 
 /**
@@ -110,6 +113,7 @@ const MyDataPage: React.FC = () => {
   const [consentsByMember, setConsentsByMember] = useState<Record<string, ConsentRow[]>>({});
   const [dependents, setDependents] = useState<Dependent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportingDependentId, setExportingDependentId] = useState<string | null>(null);
@@ -117,6 +121,7 @@ const MyDataPage: React.FC = () => {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const { data: me } = await api.get('/users/me');
       const id: string | null = me?.member?.id ?? null;
@@ -147,7 +152,8 @@ const MyDataPage: React.FC = () => {
       setConsentsByMember(next);
       setDependents(list.filter((dependent) => next[dependent.id]));
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Não foi possível carregar os seus dados'));
+      // Falha ao carregar não pode virar "sua conta não tem cadastro"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar os seus consentimentos.'));
     } finally {
       setLoading(false);
     }
@@ -231,8 +237,7 @@ const MyDataPage: React.FC = () => {
       showCancelButton: true,
       confirmButtonText: 'Excluir definitivamente',
       cancelButtonText: 'Cancelar',
-      confirmButtonColor: '#dc3545',
-      reverseButtons: true,
+      ...DANGER_DIALOG_STYLE,
       preConfirm: (value: string) => {
         if ((value ?? '').trim().toUpperCase() !== 'EXCLUIR') {
           Swal.showValidationMessage('Digite EXCLUIR para confirmar');
@@ -254,8 +259,7 @@ const MyDataPage: React.FC = () => {
       showCancelButton: true,
       confirmButtonText: 'Excluir definitivamente',
       cancelButtonText: 'Cancelar',
-      confirmButtonColor: '#dc3545',
-      reverseButtons: true,
+      ...DANGER_DIALOG_STYLE,
       preConfirm: (value: string) => {
         if (!value) {
           Swal.showValidationMessage('Digite a sua senha atual');
@@ -329,14 +333,16 @@ const MyDataPage: React.FC = () => {
     <div className="members-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}>
-          <TitleIcon name="membros" />Privacidade e meus dados
+          <TitleIcon name="vela" />Privacidade e meus dados
         </h1>
       </div>
 
       <div style={card}>
         <h3 style={{ margin: '0 0 0.6rem' }}>Consentimentos</h3>
         {loading ? (
-          <p style={{ color: '#66788c' }}>Carregando...</p>
+          <p style={{ color: '#66788c' }}>Carregando…</p>
+        ) : loadError ? (
+          <ErrorState compact message={loadError} onRetry={() => void load()} />
         ) : !memberId ? (
           <p style={{ color: '#66788c', margin: 0 }}>
             Sua conta não tem cadastro de membro numa comunidade, então não há consentimentos a gerir aqui.
@@ -361,7 +367,7 @@ const MyDataPage: React.FC = () => {
                 onClick={() => void downloadDependentData(dependent)}
                 disabled={exportingDependentId === dependent.id}
               >
-                {exportingDependentId === dependent.id ? 'Gerando...' : `Baixar os dados de ${dependent.fullName}`}
+                {exportingDependentId === dependent.id ? 'Gerando…' : `Baixar os dados de ${dependent.fullName}`}
               </button>
             </div>
           </div>
@@ -372,8 +378,8 @@ const MyDataPage: React.FC = () => {
         <p style={{ margin: '0 0 0.8rem', color: '#66788c' }}>
           Arquivo com a sua conta, o seu cadastro, consentimentos, catequese, dízimo e notificações recebidas.
         </p>
-        <button type="button" className="btn-primary" onClick={downloadData} disabled={exporting || loading}>
-          {exporting ? 'Gerando...' : 'Baixar meus dados'}
+        <button type="button" className="btn-primary" onClick={downloadData} disabled={exporting || loading || !!loadError}>
+          {exporting ? 'Gerando…' : 'Baixar meus dados'}
         </button>
       </div>
 
@@ -391,21 +397,8 @@ const MyDataPage: React.FC = () => {
           Apaga a conta e anonimiza o seu cadastro. Registros que a paróquia precisa guardar (sacramentos,
           contribuições) ficam sem identificar você.
         </p>
-        <button
-          type="button"
-          onClick={deleteAccount}
-          disabled={deleting}
-          style={{
-            background: '#dc3545',
-            color: '#fff',
-            border: 'none',
-            borderRadius: 8,
-            padding: '0.55rem 1rem',
-            fontWeight: 700,
-            cursor: deleting ? 'not-allowed' : 'pointer',
-          }}
-        >
-          {deleting ? 'Excluindo...' : 'Excluir minha conta'}
+        <button type="button" className="ui-btn ui-btn--danger" onClick={deleteAccount} disabled={deleting}>
+          {deleting ? 'Excluindo…' : 'Excluir minha conta'}
         </button>
       </div>
     </div>

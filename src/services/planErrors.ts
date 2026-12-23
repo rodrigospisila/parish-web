@@ -41,7 +41,7 @@ export const PLAN_MESSAGES: Record<PlanErrorCode, string> = {
 /** Mensagens para a administração da paróquia: o caminho é o "Meu plano". */
 export const PLAN_MESSAGES_FOR_MANAGERS: Record<PlanErrorCode, string> = {
   PLAN_REQUIRED:
-    'Este recurso faz parte do plano completo e não está ativo nesta comunidade. O cadastro de membros, os horários de missa e confissão (na Agenda fixa) e a localização continuam liberados. Você pode pedir o teste de 30 dias ou contratar em "Meu plano".',
+    'Este recurso faz parte do plano completo e não está ativo nesta comunidade. O cadastro de membros, os horários de missa e confissão (na Agenda fixa) e a localização continuam liberados. Veja as opções em "Meu plano".',
   PLAN_SCOPE: PLAN_MESSAGES.PLAN_SCOPE,
   PLAN_MEMBER_LIMIT:
     'A comunidade atingiu o limite de membros ativos da faixa do plano (conta também quem entrou pelo app). Você pode mudar de faixa em "Meu plano".',

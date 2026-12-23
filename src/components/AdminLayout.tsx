@@ -15,7 +15,7 @@ import {
   type PlanRequiredDetail,
 } from '../services/planErrors';
 import { FEATURE_CATALOG } from '../pages/plan/featureCatalog';
-import { trackOnce } from '../services/analytics';
+import { trackOnce, type AnalyticsEventName } from '../services/analytics';
 import { refreshPlanEntitlements, usePlanEntitlements } from '../hooks/usePlanEntitlements';
 import { useModuleAccess } from '../hooks/useModuleAccess';
 import { COORDINATION_ROLES, canOpen } from './accessRules';
@@ -29,9 +29,13 @@ interface PlatformAnnouncement {
   title: string;
   body: string;
   kind?: 'NEWS' | 'MAINTENANCE' | 'INCIDENT' | string;
+  /** Fim da vigência (ISO); ausente ou nulo = sem fim */
+  endsAt?: string | null;
 }
 
 const DISMISSED_KEY = 'parish.dismissedAnnouncements';
+/** Intervalo mínimo entre duas consultas dos avisos da plataforma */
+const ANNOUNCEMENTS_REFRESH_MS = 5 * 60_000;
 
 /** Ids dos avisos dispensados neste navegador (localStorage pode falhar: aba privada etc.). */
 function readDismissed(): string[] {
@@ -85,13 +89,22 @@ installPlanErrorHandler();
 /** Banner "teste até dd/mm": datas em pt-BR, sem hora. */
 const dataCurta = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
 
-/** Selo dos itens da seção "Recursos do plano" (recurso pago bloqueado — só no modo "on"). */
-const PlanLock: React.FC = () => (
-  <span className="nav-plan-lock" title="Faz parte do plano completo">
-    plano
-    <span className="nav-sr"> completo — não ativo nesta comunidade</span>
-  </span>
-);
+/**
+ * Selo dos itens da seção "Recursos do plano" (recurso pago bloqueado — só no modo "on").
+ * Quem não é da equipe (fiel, voluntário) nunca paga: para ele o selo só diz que não está ativo.
+ */
+const PlanLock: React.FC<{ team: boolean }> = ({ team }) =>
+  team ? (
+    <span className="nav-plan-lock" title="Faz parte do plano completo">
+      plano
+      <span className="nav-sr"> completo — não ativo nesta comunidade</span>
+    </span>
+  ) : (
+    <span className="nav-plan-lock" title="Ainda não ativo nesta comunidade">
+      inativo
+      <span className="nav-sr"> nesta comunidade</span>
+    </span>
+  );
 
 /** Item do menu. `feature` = recurso do plano (contrato 1): bloqueado, vai para "Recursos do plano". */
 interface NavItem {
@@ -123,6 +136,17 @@ interface PlatformPending {
 
 /** Contadores do menu da Plataforma: de 3 em 3 minutos, com a aba visível. */
 const PENDING_REFRESH_MS = 3 * 60_000;
+
+/** Telas medidas no uso do produto: rota (e as de baixo dela) → evento; `feature` = recurso do plano. */
+const USAGE_PAGES: { to: string; event: AnalyticsEventName; feature?: string }[] = [
+  { to: '/admin/dashboard', event: 'web_dashboard' },
+  { to: '/admin/members', event: 'web_members' },
+  { to: '/admin/schedules', event: 'web_schedules', feature: 'schedules' },
+  { to: '/admin/catechesis', event: 'web_catechesis', feature: 'catechesis' },
+  { to: '/admin/finance', event: 'web_finance', feature: 'finance' },
+  { to: '/admin/pastorals/community', event: 'web_pastorals', feature: 'pastorals' },
+  { to: '/admin/pastorals/my', event: 'web_pastorals', feature: 'pastorals' },
+];
 
 /** Título da aba fora das telas do menu (o mesmo do index.html). */
 const DEFAULT_TITLE = 'Parish · Gestão paroquial';
@@ -175,13 +199,16 @@ const AdminLayout: React.FC = () => {
   const canSeeDashboard = can('dashboard');
   // Coordenação por papel (módulos das Fases 3–4)
   const isCoordination = (COORDINATION_ROLES as readonly string[]).includes(user?.role ?? '');
+  // Equipe (mesmo critério da vitrine): fala de plano. Fiel e voluntário nunca pagam —
+  // para eles o recurso só "ainda não está ativo nesta comunidade"
+  const seesPlanOffer = can('recursos');
 
   const displayName = user?.name || displayEmail(user?.email) || 'Usuário';
 
   // Plano da comunidade (/me/entitlements): recurso pago bloqueado sai da sua
   // seção e vai para "Recursos do plano", no fim do menu, abrindo a vitrine
   // (só no modo "on" — fora dele, e para quem tem acesso, nada muda)
-  const { entitlements, isLocked, baseLocked, anyLocked } = usePlanEntitlements();
+  const { entitlements, isLocked, baseLocked, anyLocked, ready: planReady } = usePlanEntitlements();
 
   // Plano que MELHOROU em outro lugar (pagamento, teste pedido por outra pessoa,
   // ativação pela plataforma): ao voltar para a aba, confere de novo (no máximo 1 vez por minuto)
@@ -219,34 +246,60 @@ const AdminLayout: React.FC = () => {
   const showPlanNotice =
     !!planNotice && !(planNotice.code === 'PLAN_REQUIRED' && !!planNotice.feature && planNotice.feature === showcaseFeature);
 
-  // Uso do produto (só agregados): abriu o Início do painel
+  // Uso do produto (só agregados): abriu uma das telas medidas. A vitrine de um recurso
+  // bloqueado (aberta no lugar da tela) não conta como uso. Só mede com o plano carregado:
+  // antes disso nada aparece bloqueado, e a vitrine aberta direto (F5, favorito) contaria
   useEffect(() => {
-    if (location.pathname === '/admin/dashboard') trackOnce('web_dashboard');
-  }, [location.pathname]);
+    if (!planReady) return;
+    const path = location.pathname;
+    const page = USAGE_PAGES.find((item) => path === item.to || path.startsWith(`${item.to}/`));
+    if (page && !(page.feature && isLocked(page.feature))) trackOnce(page.event);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname, planReady]);
 
-  // Avisos da plataforma (novidade, manutenção, incidente), dispensáveis por aviso
+  // Avisos da plataforma (novidade, manutenção, incidente), dispensáveis por aviso. A aba
+  // costuma ficar aberta o dia todo: consulta de novo ao trocar de tela e ao voltar para a
+  // aba, no máximo uma vez a cada 5 minutos
   const [announcements, setAnnouncements] = useState<PlatformAnnouncement[]>([]);
   const [dismissed, setDismissed] = useState<string[]>(() => readDismissed());
+  const announcementsLoad = useRef({ userId: '', at: 0, seq: 0 });
   useEffect(() => {
-    if (!user?.id) return;
-    let active = true;
-    api
-      .get('/announcements/active')
-      .then((res) => {
-        if (!active) return;
-        const list = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.items) ? res.data.items : [];
-        setAnnouncements(
-          list.filter((a: any) => a && typeof a.id === 'string' && typeof a.title === 'string').slice(0, 5),
-        );
-      })
-      .catch(() => {
-        if (active) setAnnouncements([]);
-      });
-    return () => {
-      active = false;
+    const userId = user?.id;
+    if (!userId) return undefined;
+    const state = announcementsLoad.current;
+    const load = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (state.userId === userId && Date.now() - state.at < ANNOUNCEMENTS_REFRESH_MS) return;
+      if (state.userId !== userId) setAnnouncements([]);
+      state.userId = userId;
+      state.at = Date.now();
+      const seq = ++state.seq;
+      api
+        .get('/announcements/active')
+        .then((res) => {
+          if (seq !== state.seq) return;
+          const list = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.items) ? res.data.items : [];
+          setAnnouncements(
+            list.filter((a: any) => a && typeof a.id === 'string' && typeof a.title === 'string').slice(0, 5),
+          );
+        })
+        .catch(() => {
+          // Falha momentânea: os avisos que já estavam na tela ficam; tenta de novo na próxima troca de tela
+          if (seq === state.seq) state.at = 0;
+        });
     };
-  }, [user?.id]);
-  const visibleAnnouncements = announcements.filter((a) => !dismissed.includes(a.id));
+    load();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [user?.id, location.pathname]);
+  // Aviso que já passou do fim some sem esperar a próxima consulta
+  const announcementsNow = Date.now();
+  const visibleAnnouncements = announcements.filter(
+    (a) => !dismissed.includes(a.id) && !(a.endsAt && new Date(a.endsAt).getTime() <= announcementsNow),
+  );
   const dismissAnnouncement = (id: string) => {
     const next = [...readDismissed().filter((x) => x !== id), id];
     writeDismissed(next);
@@ -380,7 +433,7 @@ const AdminLayout: React.FC = () => {
       label: 'Estrutura',
       items: [
         // Plataforma: o "Início" é a Visão geral; o painel das paróquias fica aqui, sem destaque
-        { to: '/admin/dashboard', icon: 'planejamento', label: 'Painel paroquial', show: isSystemAdmin && canSeeDashboard },
+        { to: '/admin/dashboard', icon: 'biblia', label: 'Painel paroquial', show: isSystemAdmin && canSeeDashboard },
         { to: '/admin/dioceses', icon: 'diocese', label: 'Dioceses', show: can('dioceses') },
         { to: '/admin/parishes', icon: 'paroquia', label: 'Paróquias', show: can('parishes') },
         { to: '/admin/communities', icon: 'comunidade', label: 'Comunidades', show: can('communities') },
@@ -390,11 +443,12 @@ const AdminLayout: React.FC = () => {
       label: 'Comunidade',
       items: [
         { to: '/admin/members', icon: 'membros', label: 'Membros', show: can('members') },
+        // Ícone próprio: com o de Membros, os dois itens vizinhos ficavam iguais
         { to: '/admin/importar', icon: 'documento', label: 'Importar planilha', show: can('members') && managesCommunity },
         { to: '/admin/events', icon: 'calendario-liturgico', label: 'Eventos', show: can('events'), feature: 'events' },
         { to: '/admin/fixed-schedule', icon: 'missa-proxima', label: 'Agenda fixa', show: can('fixed-schedule') },
         // Plano grátis: pino e endereço das PRÓPRIAS comunidades (a plataforma usa o "Mapa do território")
-        { to: '/admin/minha-localizacao', icon: 'comunidade', label: 'Minha localização', show: can('minha-localizacao') && !isSystemAdmin },
+        { to: '/admin/minha-localizacao', icon: 'igreja', label: 'Minha localização', show: can('minha-localizacao') && !isSystemAdmin },
         { to: '/admin/schedules', icon: 'escala', label: 'Escalas', show: can('schedules'), feature: 'schedules' },
         // Coordenador também é escalado: "Minha escala" vale para todos
         { to: '/admin/my-schedule', icon: 'escala', label: 'Minha escala', show: true, feature: 'schedules', soft: true },
@@ -416,7 +470,7 @@ const AdminLayout: React.FC = () => {
           feature: 'pastorals',
         },
         { to: '/admin/pastorals/my', icon: 'pastoral', label: 'Minhas pastorais', show: can('pastorals/my'), feature: 'pastorals', soft: true, highlight: true },
-        { to: '/admin/pastorals/global', icon: 'igreja', label: 'Pastorais globais', show: can('pastorals/global') },
+        { to: '/admin/pastorals/global', icon: 'pastoral', label: 'Pastorais globais', show: can('pastorals/global') },
         // Fiel/voluntário CATEQUISTA entra pela turma dele; a coordenação, pela Catequese
         {
           to: '/admin/catechesis',
@@ -430,7 +484,7 @@ const AdminLayout: React.FC = () => {
         },
         { to: '/admin/planning', icon: 'planejamento', label: 'Planejamento', show: isCoordination && can('planning'), feature: 'planning' },
         { to: '/admin/documents', icon: 'documento', label: 'Documentos', show: isCoordination && can('documents'), feature: 'documents' },
-        { to: '/admin/formation', icon: 'biblia', label: 'Formação', show: isCoordination && can('formation'), feature: 'formation' },
+        { to: '/admin/formation', icon: 'ministro', label: 'Formação', show: isCoordination && can('formation'), feature: 'formation' },
         { to: '/admin/rooms', icon: 'espacos', label: 'Espaços', show: isCoordination && can('rooms'), feature: 'rooms' },
         { to: '/admin/visitation', icon: 'visitacao', label: 'Visitação', show: isCoordination && can('visitation'), feature: 'visitation' },
       ],
@@ -441,8 +495,8 @@ const AdminLayout: React.FC = () => {
         { to: '/admin/finance', icon: 'dizimo', label: 'Financeiro', show: can('finance'), feature: 'finance' },
         { to: '/admin/sacrament-processes', icon: 'cruz', label: 'Preparação de sacramentos', show: can('sacrament-processes'), feature: 'sacrament-processes' },
         { to: '/admin/users', icon: 'usuarios', label: 'Usuários', show: can('users') },
-        { to: '/admin/audit', icon: 'documento', label: 'Auditoria', show: can('audit') },
-        { to: MY_PLAN_PATH, icon: 'dizimo', label: 'Meu plano', show: canSeeMyPlan && !isSystemAdmin },
+        { to: '/admin/audit', icon: 'rosario', label: 'Auditoria', show: can('audit') },
+        { to: MY_PLAN_PATH, icon: 'calice', label: 'Meu plano', show: canSeeMyPlan && !isSystemAdmin },
         { to: '/admin/minha-paroquia', icon: 'paroquia', label: 'Minha paróquia', show: role === 'PARISH_ADMIN' },
         { to: '/admin/settings', icon: 'planejamento', label: 'Configurações', show: can('settings') },
       ],
@@ -454,20 +508,20 @@ const AdminLayout: React.FC = () => {
         { to: '/admin/platform/claims', icon: 'paroquia', label: 'Reivindicações', show: can('platform'), count: pending?.claimsPending, countLabel: 'aguardando análise' },
         { to: '/admin/platform/leads', icon: 'usuarios', label: 'Leads', show: can('platform'), count: pending?.leadsNew, countLabel: 'novos' },
         { to: '/admin/map', icon: 'comunidade', label: 'Mapa do território', show: can('platform') },
-        { to: '/admin/platform/suggestions', icon: 'sino', label: 'Sugestões dos fiéis', show: can('platform'), count: pending?.suggestionsPending, countLabel: 'aguardando análise' },
+        { to: '/admin/platform/suggestions', icon: 'eucaristia', label: 'Sugestões dos fiéis', show: can('platform'), count: pending?.suggestionsPending, countLabel: 'aguardando análise' },
         { to: '/admin/platform/growth', icon: 'membros', label: 'Crescimento', show: can('platform') },
-        { to: '/admin/platform/plans', icon: 'dizimo', label: 'Planos', show: can('platform') },
-        { to: '/admin/platform/usage', icon: 'planejamento', label: 'Uso do produto', show: can('platform') },
-        { to: '/admin/platform/announcements', icon: 'sino', label: 'Avisos aos clientes', show: can('platform') },
+        { to: '/admin/platform/plans', icon: 'calice', label: 'Planos', show: can('platform') },
+        { to: '/admin/platform/usage', icon: 'calendario-liturgico', label: 'Uso do produto', show: can('platform') },
+        { to: '/admin/platform/announcements', icon: 'adoracao', label: 'Avisos aos clientes', show: can('platform') },
       ],
     },
     {
       label: 'Conta',
       items: [
-        { to: '/admin/account', icon: 'membros', label: 'Minha conta', show: true },
+        { to: '/admin/account', icon: 'oracao', label: 'Minha conta', show: true },
         { to: '/admin/security', icon: 'sino', label: 'Segurança', show: true },
         // Direitos do titular (LGPD): consentimentos, exportação e exclusão — todos os papéis
-        { to: '/admin/my-data', icon: 'documento', label: 'Privacidade', show: true },
+        { to: '/admin/my-data', icon: 'vela', label: 'Privacidade', show: true },
       ],
     },
   ];
@@ -580,7 +634,7 @@ const AdminLayout: React.FC = () => {
         <nav className="sidebar-nav" id="sidebar-menu" aria-label="Menu do painel">
           {canSeeDashboard && !isSystemAdmin && (
             <NavLink to="/admin/dashboard" className="nav-link highlight" onClick={closeMenu}>
-              <NavIcon name="planejamento" /> Início
+              <NavIcon name="biblia" /> Início
             </NavLink>
           )}
           {sections.map((section) =>
@@ -590,7 +644,7 @@ const AdminLayout: React.FC = () => {
                 {section.items.map((item) => (
                   <NavLink key={item.to} to={item.to} end={item.end} className={`nav-link${item.highlight ? ' highlight' : ''}`} onClick={closeMenu}>
                     <NavIcon name={item.icon} /> {item.label}
-                    {isSoftLocked(item) && <PlanLock />}
+                    {isSoftLocked(item) && <PlanLock team={seesPlanOffer} />}
                     {!!item.count && (
                       <span className="nav-count">
                         {item.count > 99 ? '99+' : item.count}
@@ -613,19 +667,19 @@ const AdminLayout: React.FC = () => {
                 onToggle={(event) => setPlanOpen((event.currentTarget as HTMLDetailsElement).open)}
               >
                 <summary className="nav-section-label nav-section-label--plan">
-                  Recursos do plano <span className="nav-plan-count">{lockedFeatures.length}</span>
+                  {seesPlanOffer ? 'Recursos do plano' : 'Ainda não ativos'} <span className="nav-plan-count">{lockedFeatures.length}</span>
                 </summary>
                 {lockedFeatures.map((feature) => (
                   <NavLink key={feature.key} to={planFeaturePath(feature.key)} className="nav-link nav-link--plan" onClick={closeMenu}>
                     <NavIcon name={feature.icon} /> {feature.name}
-                    <PlanLock />
+                    <PlanLock team={seesPlanOffer} />
                   </NavLink>
                 ))}
               </details>
               {/* Sempre à vista, mesmo com a lista recolhida */}
-              {can('recursos') && (
+              {seesPlanOffer && (
                 <NavLink to={PLAN_FEATURES_PATH} end className="nav-link nav-link--plan-all" onClick={closeMenu}>
-                  <NavIcon name="igreja" /> Conheça o plano completo
+                  <NavIcon name="calice" /> Conheça o plano completo
                 </NavLink>
               )}
             </>
@@ -643,7 +697,7 @@ const AdminLayout: React.FC = () => {
                 ))}
                 {/* Página pública de suporte (contato e perguntas frequentes), em outra aba para não perder a tela */}
                 <a href="/suporte" target="_blank" rel="noopener noreferrer" className="nav-link" onClick={closeMenu}>
-                  <NavIcon name="vela" /> Ajuda
+                  <NavIcon name="confissao" /> Ajuda
                   <span className="nav-sr"> (abre em outra aba)</span>
                 </a>
               </React.Fragment>

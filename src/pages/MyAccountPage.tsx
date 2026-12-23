@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import axios from 'axios';
 import TitleIcon from '../components/TitleIcon';
 import UserPhotoAvatar, { announceAvatarUpdated } from '../components/UserPhotoAvatar';
-import { SubmitButton, useSubmitLock } from '../components/ui';
+import { ErrorState, SubmitButton, useSubmitLock } from '../components/ui';
 import { ROLE_LABELS, useAuth } from '../contexts/AuthContext';
 import api, { getErrorMessage } from '../services/api';
 import { notify, confirm } from '../services/notification.service';
@@ -16,6 +16,18 @@ const API_URL = import.meta.env.VITE_API_URL;
 const AVATAR_MAX_BYTES = 3 * 1024 * 1024;
 /** Lado maior da foto reduzida no navegador (o avatar aparece no máximo com 72 px). */
 const AVATAR_MAX_SIDE = 800;
+
+/** Seletores de "Vincular outra comunidade": mesma cara dos campos do painel e alvo de toque de 44 px. */
+const linkSelectStyle: React.CSSProperties = {
+  flex: '1 1 180px',
+  minWidth: 0,
+  minHeight: 'var(--parish-touch-target)',
+  padding: '0.5rem 0.75rem',
+  border: '1px solid var(--parish-field-border)',
+  borderRadius: 8,
+  background: '#fff',
+  color: 'var(--parish-ink)',
+};
 
 /**
  * Foto do celular costuma ter de 3 a 8 MB: reduz no navegador (JPEG, lado
@@ -68,6 +80,7 @@ const MyAccountPage: React.FC = () => {
   const { user, refreshUser, updateUser } = useAuth();
   const [links, setLinks] = useState<CommunityLink[]>([]);
   const [memberMissing, setMemberMissing] = useState(false);
+  const [linksError, setLinksError] = useState('');
   const [dioceses, setDioceses] = useState<DioceseOption[]>([]);
   const [dioceseId, setDioceseId] = useState('');
   const [parishes, setParishes] = useState<ParishTree[]>([]);
@@ -246,14 +259,15 @@ const MyAccountPage: React.FC = () => {
       await axios.delete(`${API_URL}/users/me/avatar`, headers());
       announceAvatarUpdated();
       notify.success('Foto removida.');
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao remover a foto');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível remover a foto'));
     } finally {
       setAvatarBusy(false);
     }
   };
 
   const loadLinks = async () => {
+    setLinksError('');
     try {
       // Conta de gestão sem ficha de membro: nem pede os vínculos (a rota responde 404)
       const { data: me } = await axios.get(`${API_URL}/users/me`, headers());
@@ -265,11 +279,14 @@ const MyAccountPage: React.FC = () => {
       const response = await axios.get(`${API_URL}/members/me/communities`, headers());
       setLinks((response.data || []).filter((link: CommunityLink) => link.isActive !== false));
       setMemberMissing(false);
-    } catch (error: any) {
-      if (error.response?.status === 404) {
-        setMemberMissing(true);
-      }
+    } catch (error) {
       setLinks([]);
+      if (axios.isAxiosError(error) && error.response?.status === 404) {
+        setMemberMissing(true);
+        return;
+      }
+      // Falha ao carregar não vira "Nenhum vínculo encontrado"
+      setLinksError(getErrorMessage(error, 'Não foi possível carregar as suas comunidades.'));
     }
   };
 
@@ -311,7 +328,7 @@ const MyAccountPage: React.FC = () => {
       return;
     }
     if (!consent) {
-      notify.warning('Confirme o consentimento (LGPD) para criar o vínculo');
+      notify.warning('Marque a autorização abaixo para criar o vínculo');
       return;
     }
     setBusy(true);
@@ -325,8 +342,8 @@ const MyAccountPage: React.FC = () => {
       setCommunityId('');
       setConsent(false);
       await loadLinks();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao vincular comunidade');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível vincular a comunidade'));
     } finally {
       setBusy(false);
     }
@@ -335,7 +352,7 @@ const MyAccountPage: React.FC = () => {
   const handleRemove = async (link: CommunityLink) => {
     const ok = await confirm.action(
       'Remover vínculo',
-      `Remover seu vínculo com ${link.community.name}? Você deixa de ser visível/escalável nessa comunidade (as participações em pastorais de lá são encerradas).`,
+      `Remover seu vínculo com ${link.community.name}? Você deixa de aparecer para a coordenação e de ser escalado nessa comunidade, e as participações em pastorais de lá são encerradas.`,
       'Remover vínculo',
     );
     if (!ok) return;
@@ -344,8 +361,8 @@ const MyAccountPage: React.FC = () => {
       await axios.delete(`${API_URL}/members/me/communities/${link.communityId}`, headers());
       notify.success('Vínculo removido.');
       await loadLinks();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao remover vínculo');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível remover o vínculo'));
     } finally {
       setBusy(false);
     }
@@ -368,8 +385,8 @@ const MyAccountPage: React.FC = () => {
       notify.success(`${link.community.name} agora é sua comunidade principal.`);
       await refreshUser();
       await loadLinks();
-    } catch (error: any) {
-      notify.error(error.response?.data?.message || 'Erro ao trocar a comunidade principal');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível trocar a comunidade principal'));
     } finally {
       setBusy(false);
     }
@@ -379,7 +396,7 @@ const MyAccountPage: React.FC = () => {
     <div className="members-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}>
-          <TitleIcon name="membros" />Minha conta
+          <TitleIcon name="oracao" />Minha conta
         </h1>
       </div>
 
@@ -390,7 +407,7 @@ const MyAccountPage: React.FC = () => {
           borderRadius: 14,
           padding: '1.2rem 1.4rem',
           marginBottom: '1rem',
-          maxWidth: 760,
+          maxWidth: 'var(--parish-content-narrow)',
         }}
       >
         <h3 style={{ margin: '0 0 0.8rem' }}>Dados</h3>
@@ -409,17 +426,22 @@ const MyAccountPage: React.FC = () => {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.5rem' }}>
               <button
                 type="button"
-                className="btn-secondary"
+                className="ui-btn ui-btn--outline"
                 disabled={avatarBusy}
                 onClick={() => avatarInputRef.current?.click()}
               >
-                {avatarBusy ? 'Enviando…' : '📷 Trocar foto'}
+                {avatarBusy ? 'Enviando…' : 'Trocar foto'}
               </button>
-              <button type="button" className="btn-secondary" disabled={avatarBusy} onClick={() => void handleRemoveAvatar()}>
+              <button
+                type="button"
+                className="ui-btn ui-btn--outline"
+                disabled={avatarBusy}
+                onClick={() => void handleRemoveAvatar()}
+              >
                 Remover foto
               </button>
               {!editing && (
-                <button type="button" className="btn-secondary" onClick={openEdit}>
+                <button type="button" className="ui-btn ui-btn--outline" onClick={openEdit}>
                   Editar meus dados
                 </button>
               )}
@@ -614,22 +636,18 @@ const MyAccountPage: React.FC = () => {
           borderRadius: 14,
           padding: '1.2rem 1.4rem',
           marginBottom: '1rem',
-          maxWidth: 760,
+          maxWidth: 'var(--parish-content-narrow)',
         }}
       >
-        <h3 style={{ margin: '0 0 0.4rem' }}>🔐 Segurança</h3>
+        <h3 style={{ margin: '0 0 0.4rem' }}>Segurança</h3>
         <p style={{ margin: '0 0 0.8rem', color: '#66788c', fontSize: '0.9rem' }}>
-          Autenticação em duas etapas:{' '}
+          Verificação em duas etapas:{' '}
           <strong style={{ color: user?.twoFactorEnabled ? 'var(--parish-success-ink)' : 'var(--parish-gold-ink)' }}>
             {user?.twoFactorEnabled ? 'ativa' : 'inativa'}
           </strong>
-          . Gerencie o 2FA, os dispositivos conectados e veja a atividade recente da conta.
+          . Ative ou desative a verificação, veja os aparelhos conectados e a atividade recente da conta.
         </p>
-        <Link
-          to="/admin/security"
-          className="btn-small btn-surface"
-          style={{ display: 'inline-flex', alignItems: 'center', minHeight: 40, textDecoration: 'none' }}
-        >
+        <Link to="/admin/security" className="ui-btn ui-btn--outline">
           Abrir Segurança
         </Link>
       </div>
@@ -642,18 +660,14 @@ const MyAccountPage: React.FC = () => {
           borderRadius: 14,
           padding: '1.2rem 1.4rem',
           marginBottom: '1rem',
-          maxWidth: 760,
+          maxWidth: 'var(--parish-content-narrow)',
         }}
       >
-        <h3 style={{ margin: '0 0 0.4rem' }}>🛡️ Privacidade e meus dados</h3>
+        <h3 style={{ margin: '0 0 0.4rem' }}>Privacidade e meus dados</h3>
         <p style={{ margin: '0 0 0.8rem', color: '#66788c', fontSize: '0.9rem' }}>
           Revogue consentimentos, saia das comunicações, baixe os seus dados ou exclua a conta.
         </p>
-        <Link
-          to="/admin/my-data"
-          className="btn-small btn-surface"
-          style={{ display: 'inline-flex', alignItems: 'center', minHeight: 40, textDecoration: 'none' }}
-        >
+        <Link to="/admin/my-data" className="ui-btn ui-btn--outline">
           Abrir Privacidade
         </Link>
       </div>
@@ -664,10 +678,10 @@ const MyAccountPage: React.FC = () => {
           border: '1px solid #e4ebf4',
           borderRadius: 14,
           padding: '1.2rem 1.4rem',
-          maxWidth: 760,
+          maxWidth: 'var(--parish-content-narrow)',
         }}
       >
-        <h3 style={{ margin: '0 0 0.4rem' }}>⛪ Minhas comunidades</h3>
+        <h3 style={{ margin: '0 0 0.4rem' }}>Minhas comunidades</h3>
         {memberMissing ? (
           <p style={{ margin: 0, color: 'var(--parish-text-muted)', fontSize: '0.9rem' }}>
             Sua conta de gestão não está ligada a uma ficha de membro. Se você também serve em
@@ -698,7 +712,6 @@ const MyAccountPage: React.FC = () => {
                   }}
                 >
                   <span style={{ flex: 1, fontWeight: 600, minWidth: 200 }}>
-                    {link.isPrimary ? '⭐ ' : '🔗 '}
                     {link.community.name}
                     {link.community.parish?.name && (
                       <small style={{ color: '#66788c', fontWeight: 500 }}>
@@ -735,7 +748,8 @@ const MyAccountPage: React.FC = () => {
                   )}
                 </div>
               ))}
-              {links.length === 0 && (
+              {linksError && <ErrorState compact message={linksError} onRetry={() => void loadLinks()} />}
+              {!linksError && links.length === 0 && (
                 <p style={{ color: 'var(--parish-text-muted)', fontStyle: 'italic' }}>Nenhum vínculo encontrado.</p>
               )}
             </div>
@@ -746,7 +760,7 @@ const MyAccountPage: React.FC = () => {
                 aria-label="Diocese"
                 value={dioceseId}
                 onChange={(event) => setDioceseId(event.target.value)}
-                style={{ flex: 1, minWidth: 180 }}
+                style={linkSelectStyle}
               >
                 <option value="">Diocese</option>
                 {dioceses.map((diocese) => (
@@ -763,7 +777,7 @@ const MyAccountPage: React.FC = () => {
                   setCommunityId('');
                 }}
                 disabled={!dioceseId}
-                style={{ flex: 1, minWidth: 180 }}
+                style={linkSelectStyle}
               >
                 <option value="">Paróquia</option>
                 {parishes.map((parish) => (
@@ -777,7 +791,7 @@ const MyAccountPage: React.FC = () => {
                 value={communityId}
                 onChange={(event) => setCommunityId(event.target.value)}
                 disabled={!parishId}
-                style={{ flex: 1, minWidth: 180 }}
+                style={linkSelectStyle}
               >
                 <option value="">Comunidade</option>
                 {communities
@@ -791,10 +805,11 @@ const MyAccountPage: React.FC = () => {
               <button
                 type="button"
                 className="btn-small btn-submit"
+                style={{ minHeight: 'var(--parish-touch-target)' }}
                 disabled={busy || !communityId || !consent}
                 onClick={() => void handleAdd()}
               >
-                {busy ? 'Salvando...' : 'Vincular'}
+                {busy ? 'Salvando…' : 'Vincular'}
               </button>
             </div>
             <label
@@ -813,7 +828,7 @@ const MyAccountPage: React.FC = () => {
                 checked={consent}
                 onChange={(event) => setConsent(event.target.checked)}
               />
-              Autorizo que os coordenadores dessa comunidade vejam meus dados de membro (LGPD)
+              Autorizo que os coordenadores dessa comunidade vejam meus dados de membro, como prevê a Lei Geral de Proteção de Dados
             </label>
           </>
         )}

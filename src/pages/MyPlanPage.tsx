@@ -56,6 +56,9 @@ import './plan/plan.css';
 /** Regra de acesso da rota (usada no App.tsx e no menu). */
 export const MY_PLAN_ACCESS: AccessRule = { roles: ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN'] };
 
+/** "1 comunidade" / "3 comunidades" (selos da situação do plano). */
+const comunidades = (n: number) => `${num(n)} ${n === 1 ? 'comunidade' : 'comunidades'}`;
+
 interface ParishOption {
   id: string;
   name: string;
@@ -204,11 +207,13 @@ const MyPlanPage: React.FC = () => {
   // teste NÃO é oferecido (clicar gastaria o teste único sem liberar nada).
   const { entitlements } = usePlanEntitlements();
   const periodoLivre = !!entitlements && entitlements.enforcement !== 'on';
-  const podePedirTeste = canOfferTrial(entitlements?.enforcement, dados?.trial);
+  // Mesma regra das vitrines: o teste é pedido por quem administra a paróquia (a diocese só consulta)
+  const testeDisponivel = canOfferTrial(entitlements?.enforcement, dados?.trial);
+  const podePedirTeste = podeGerir && testeDisponivel;
   const resumo = useMemo(() => summarizePlans(dados?.communities ?? []), [dados]);
   // Mesmo corte do @media de MyPlanPage.css: no celular o comparativo (30 linhas) começa
   // recolhido para não empurrar a contratação para o fim da tela
-  const ehCelular = useMemo(() => window.matchMedia('(max-width: 760px)').matches, []);
+  const ehCelular = useMemo(() => window.matchMedia('(max-width: 768px)').matches, []);
   const comecarTeste = async () => {
     if (podePedirTeste) await iniciarTeste();
     setConfirmarTeste(false);
@@ -695,18 +700,13 @@ const MyPlanPage: React.FC = () => {
   return (
     <div className="module-page myplan-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="dizimo" /> Meu plano
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="calice" />
+          Meu plano
         </h1>
         <div className="header-actions">
           <button type="button" className="btn-secondary" onClick={() => void carregar()} disabled={carregando || !parishId}>
-            {carregando ? (
-              'Atualizando…'
-            ) : (
-              <>
-                <span aria-hidden="true">↻</span> Atualizar
-              </>
-            )}
+            {carregando ? 'Atualizando…' : 'Atualizar'}
           </button>
         </div>
       </div>
@@ -772,15 +772,15 @@ const MyPlanPage: React.FC = () => {
                 </h2>
                 {resumo.total > 0 && !periodoLivre && (
                   <ul className="planv-status__counts" aria-label="Situação das comunidades">
-                    {resumo.free > 0 && <li className="planv-badge planv-badge--free">{num(resumo.free)} no plano grátis</li>}
+                    {resumo.free > 0 && <li className="planv-badge planv-badge--free">{comunidades(resumo.free)} no plano grátis</li>}
                     {resumo.trial > 0 && (
                       <li className="planv-badge planv-badge--plan">
-                        {num(resumo.trial)} em teste{resumo.trialEndsAt ? ` até ${dataBR(resumo.trialEndsAt)}` : ''}
+                        {comunidades(resumo.trial)} em teste{resumo.trialEndsAt ? ` até ${dataBR(resumo.trialEndsAt)}` : ''}
                       </li>
                     )}
-                    {resumo.paid > 0 && <li className="planv-badge planv-badge--on">{num(resumo.paid)} com plano completo</li>}
-                    {resumo.expired > 0 && <li className="planv-badge planv-badge--plan">{num(resumo.expired)} com o plano vencido</li>}
-                    {resumo.pilot > 0 && <li className="planv-badge planv-badge--on">{num(resumo.pilot)} com acesso de piloto</li>}
+                    {resumo.paid > 0 && <li className="planv-badge planv-badge--on">{comunidades(resumo.paid)} com plano completo</li>}
+                    {resumo.expired > 0 && <li className="planv-badge planv-badge--plan">{comunidades(resumo.expired)} com o plano vencido</li>}
+                    {resumo.pilot > 0 && <li className="planv-badge planv-badge--on">{comunidades(resumo.pilot)} com acesso de piloto</li>}
                   </ul>
                 )}
                 <p className="planv-status__text">
@@ -819,6 +819,9 @@ const MyPlanPage: React.FC = () => {
                     </button>
                     <p className="planv-cta__hint">Sem cartão. Uma vez por paróquia; vale para todas as comunidades.</p>
                   </>
+                )}
+                {testeDisponivel && !podeGerir && (
+                  <p className="planv-cta__hint">O teste de {TRIAL_DAYS} dias é pedido pela administração da paróquia.</p>
                 )}
                 <Link to={PLAN_FEATURES_PATH} className="planv-btn planv-btn--ghost">
                   Conhecer os recursos
@@ -1117,6 +1120,7 @@ const MyPlanPage: React.FC = () => {
                       <tr key={c.id} className={marcado ? 'myplan-linha-on' : undefined}>
                         <td>
                           <input
+                            id={`myplan-incluir-${c.id}`}
                             type="checkbox"
                             aria-label={`Incluir ${c.name} na contratação`}
                             checked={marcado}
@@ -1125,7 +1129,10 @@ const MyPlanPage: React.FC = () => {
                           />
                         </td>
                         <td>
-                          <strong>{c.name}</strong>
+                          {/* O nome também marca a comunidade: área de toque maior que a caixa */}
+                          <label htmlFor={`myplan-incluir-${c.id}`} className="myplan-nome">
+                            <strong>{c.name}</strong>
+                          </label>
                           {p?.tierName && <span className="myplan-sub">Faixa atual: {p.tierName}</span>}
                         </td>
                         <td className="myplan-situacao">

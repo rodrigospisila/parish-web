@@ -167,6 +167,20 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
 
   const allCalendarEvents = [...calendarEvents, ...fixedCalendarEvents];
 
+  // Grade de Semana/Dia das 06h às 23h, ampliada quando há algo fora dela
+  // (Missa do Galo à meia-noite, vigília que entra na madrugada)
+  let firstHour = 6;
+  let lastHour = 23;
+  for (const item of allCalendarEvents) {
+    if ('allDay' in item && item.allDay) continue;
+    const start = new Date(item.start);
+    const end = item.end ? new Date(item.end) : new Date(start.getTime() + 60 * 60 * 1000);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) continue;
+    firstHour = Math.min(firstHour, start.getHours());
+    lastHour = toYmd(end) !== toYmd(start) ? 24 : Math.max(lastHour, Math.ceil(end.getHours() + end.getMinutes() / 60));
+  }
+  const hourText = (hour: number) => `${String(hour).padStart(2, '0')}:00:00`;
+
   const handleEventClick = (clickInfo: any) => {
     // Ocorrência fixa não abre o modal de evento (é virtual): só o detalhe
     if (clickInfo.event.extendedProps?.isFixed) {
@@ -326,8 +340,8 @@ const EventCalendar: React.FC<EventCalendarProps> = ({
         }}
         dayMaxEvents={3}
         moreLinkText={(num) => `+${num} ${num === 1 ? 'evento' : 'eventos'}`}
-        slotMinTime="06:00:00"
-        slotMaxTime="23:00:00"
+        slotMinTime={hourText(firstHour)}
+        slotMaxTime={hourText(lastHour)}
         nowIndicator
         weekends
         dayHeaderFormat={{ weekday: 'short' }}

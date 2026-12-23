@@ -4,7 +4,9 @@ import { MapContainer, Marker, Tooltip, useMap, useMapEvents } from 'react-leafl
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import BaseMapLayers from '../components/BaseMapLayers';
+import SearchSelect, { type SearchSelectOption } from '../components/SearchSelect';
 import api from '../services/api';
+import { isPagedResponse, useDebouncedValue } from '../utils/useDebouncedValue';
 import { useDialog, ModalCloseButton, useSubmitLock, confirmAction } from '../components/ui';
 import { UFS, dataBR, haQuanto, mensagemDeErro, num } from './platform/platformShared';
 import { SEMANAS_DO_MES, type MassRecurrence } from '../utils/recorrencia';
@@ -408,7 +410,7 @@ function montarPayload(p: Proposta, f: FormEdicao): { payload: Record<string, un
     case 'COMMUNITY_ADDRESS':
       return f.address?.trim() ? { payload: { address: f.address.trim() } } : { erro: 'Informe o endereço.' };
     case 'COMMUNITY_PARISH':
-      return f.parishId?.trim() ? { payload: { parishId: f.parishId.trim() } } : { erro: 'Informe o identificador da paróquia.' };
+      return f.parishId?.trim() ? { payload: { parishId: f.parishId.trim() } } : { erro: 'Escolha a paróquia.' };
     case 'COMMUNITY_CREATE': {
       if (!f.name?.trim()) return { erro: 'Informe o nome da comunidade.' };
       // O servidor exige endereço (3+ caracteres): avisa aqui, antes de enviar
@@ -432,6 +434,94 @@ function montarPayload(p: Proposta, f: FormEdicao): { payload: Record<string, un
       return { erro: 'Esta proposta não tem o que editar.' };
   }
 }
+
+interface ParoquiaOpcao {
+  id: string;
+  name: string;
+  city?: string | null;
+  state?: string | null;
+  diocese?: { name: string } | null;
+}
+
+/**
+ * Escolha da paróquia por nome ou cidade, com busca no servidor (são 12 mil):
+ * ninguém precisa conhecer o identificador interno para corrigir a proposta.
+ */
+const ParoquiaBusca: React.FC<{ id: string; value: string; selectedLabel: string; onChange: (parishId: string) => void }> = ({
+  id,
+  value,
+  selectedLabel,
+  onChange,
+}) => {
+  const [texto, setTexto] = useState('');
+  const busca = useDebouncedValue(texto.trim(), 350);
+  const [itens, setItens] = useState<ParoquiaOpcao[]>([]);
+  const [total, setTotal] = useState(0);
+  const [falhou, setFalhou] = useState(false);
+  const [tentativa, setTentativa] = useState(0);
+  const [escolhida, setEscolhida] = useState<SearchSelectOption | null>(null);
+
+  useEffect(() => {
+    let vivo = true;
+    api
+      .get('/parishes', { params: { page: 1, pageSize: 20, search: busca || undefined } })
+      .then(({ data }) => {
+        if (!vivo) return;
+        const lista: ParoquiaOpcao[] = isPagedResponse<ParoquiaOpcao>(data) ? data.items : Array.isArray(data) ? data.slice(0, 20) : [];
+        setItens(lista);
+        setTotal(isPagedResponse<ParoquiaOpcao>(data) ? data.total : lista.length);
+        setFalhou(false);
+      })
+      .catch(() => {
+        if (!vivo) return;
+        setItens([]);
+        setTotal(0);
+        setFalhou(true);
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [busca, tentativa]);
+
+  const opcoes = useMemo(() => {
+    const lista: SearchSelectOption[] = itens.map((p) => ({
+      value: p.id,
+      label: p.name,
+      sublabel: [[p.city, p.state].filter(Boolean).join('/'), p.diocese?.name].filter(Boolean).join(' · ') || undefined,
+    }));
+    if (value && !lista.some((o) => o.value === value)) {
+      if (escolhida?.value === value) return [escolhida, ...lista];
+      if (selectedLabel) return [{ value, label: selectedLabel }, ...lista];
+    }
+    return lista;
+  }, [itens, value, escolhida, selectedLabel]);
+
+  return (
+    <>
+      <SearchSelect
+        id={id}
+        options={opcoes}
+        value={value}
+        onChange={(novo) => {
+          setEscolhida(opcoes.find((o) => o.value === novo) ?? null);
+          onChange(novo);
+        }}
+        placeholder="Escolha a paróquia"
+        searchPlaceholder="Buscar paróquia pelo nome ou cidade"
+        onSearchChange={setTexto}
+        footer={total > itens.length ? `${itens.length} de ${total.toLocaleString('pt-BR')} — digite para refinar` : undefined}
+      />
+      {falhou && (
+        <span className="ui-field-error" role="alert">
+          Não foi possível carregar as paróquias.{' '}
+          <button type="button" className="ui-link-button" onClick={() => setTentativa((n) => n + 1)}>
+            Tentar de novo
+          </button>
+        </span>
+      )}
+    </>
+  );
+};
 
 // ---------------------------------------------------------------------------
 // Mapa
@@ -1087,7 +1177,12 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
             mudarFiltro(() => setCidadeAplicada(cidade.trim()));
           }}
         >
-          <input value={cidade} onChange={(e) => setCidade(e.target.value)} placeholder="Cidade" aria-label="Cidade" />
+          <input
+            value={cidade}
+            onChange={(e) => setCidade(e.target.value)}
+            placeholder="Cidade (nome completo)"
+            aria-label="Cidade (nome completo; acento e maiúsculas não importam)"
+          />
           <button type="submit">Filtrar</button>
         </form>
         {filtroAtivo && (
@@ -1190,6 +1285,7 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
                   ? 'Nenhuma proposta pendente nesta comunidade.'
                   : 'Nenhuma proposta pendente com esse filtro.'
                 : 'Nada por aqui com esse filtro.'}
+              {cidadeAplicada && !comunidade && ' A cidade precisa ser o nome completo, como "Ponta Grossa" (acento não importa).'}
             </p>
           )}
 
@@ -1447,10 +1543,15 @@ const TerritoryProposals: React.FC<Props> = ({ resumo, recarregarResumo }) => {
 
               {editando.p.kind === 'COMMUNITY_PARISH' && (
                 <div className="form-group">
-                  <label htmlFor="dp-par">Identificador da paróquia</label>
-                  <input id="dp-par" value={editando.form.parishId ?? ''} onChange={(e) => setForm({ parishId: e.target.value })} />
+                  <label htmlFor="dp-par">Paróquia</label>
+                  <ParoquiaBusca
+                    id="dp-par"
+                    value={editando.form.parishId ?? ''}
+                    selectedLabel={descrever(editando.p).para ?? ''}
+                    onChange={(parishId) => setForm({ parishId })}
+                  />
                   <small className="pf-mudo">
-                    Proposta: {descrever(editando.p).para}. Troque o identificador só se a paróquia certa for outra.
+                    Proposta: {descrever(editando.p).para}. Troque só se a paróquia certa for outra.
                   </small>
                 </div>
               )}

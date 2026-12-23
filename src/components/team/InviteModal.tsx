@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import axios from 'axios';
+import { Link } from 'react-router-dom';
 import api, { getErrorMessage } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import { ROUTE_ACCESS, roleAllows } from '../accessRules';
 import { scopeCommunityIdOf } from '../../utils/userScope';
 import { maskBrPhone, phoneForApi, phoneInputValue, whatsappNumber } from '../../utils/phone';
 import {
@@ -46,10 +49,12 @@ interface ShareViewProps {
   share: InviteShare;
   name?: string | null;
   phone?: string | null;
+  /** E-mail digitado no convite: sem ele, não saber do envio não é problema */
+  email?: string | null;
   roleLabel?: string;
 }
 
-export const InviteShareView: React.FC<ShareViewProps> = ({ share, name, phone, roleLabel }) => {
+export const InviteShareView: React.FC<ShareViewProps> = ({ share, name, phone, email, roleLabel }) => {
   const [copied, setCopied] = useState<'link' | 'text' | null>(null);
   const firstName = (name ?? '').trim().split(/\s+/)[0] || '';
   const expires = shortDate(share.expiresAt ?? share.invite?.expiresAt);
@@ -79,6 +84,15 @@ export const InviteShareView: React.FC<ShareViewProps> = ({ share, name, phone, 
         )}{' '}
         Envie o link abaixo: ele {expires ? `vale até ${expires} e ` : ''}só pode ser usado uma vez.
       </p>
+      {share.emailSent === false && email?.trim() ? (
+        <div className="team-error" role="alert">
+          Não foi possível enviar o e-mail. Copie o link e envie pelo WhatsApp.
+        </div>
+      ) : share.emailSent ? (
+        <p className="team-hint" style={{ margin: '0 0 0.6rem' }}>
+          O convite também foi enviado para o e-mail {email?.trim() || 'informado'}.
+        </p>
+      ) : null}
       <label htmlFor="invite-share-url" className="team-hint" style={{ display: 'block', marginBottom: 4 }}>
         Link do convite
       </label>
@@ -176,6 +190,8 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  // 409 "já é de uma conta com acesso de gestão": o caminho é ajustar o papel em Usuários
+  const [errorPointsToUsers, setErrorPointsToUsers] = useState(false);
   const [share, setShare] = useState<InviteShare | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -191,10 +207,12 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
     isDirty: dirty,
   });
 
+  const needsDioceseOnly = role === 'DIOCESAN_ADMIN';
   const needsParishOnly = role === 'PARISH_ADMIN';
-  const needsCommunity = !needsParishOnly;
+  const needsCommunity = !needsParishOnly && !needsDioceseOnly;
   const showCommunityPicker = needsCommunity && !lockedCommunity && actor?.role !== 'COMMUNITY_COORDINATOR';
-  const showParishPicker = wideScope && !lockedCommunity;
+  const showParishPicker = wideScope && !lockedCommunity && !needsDioceseOnly;
+  const showDiocesePicker = wideScope && !lockedCommunity && actor?.role === 'SYSTEM_ADMIN';
 
   // Escopo amplo: dioceses (só o administrador do sistema escolhe)
   useEffect(() => {
@@ -267,6 +285,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
     event.preventDefault();
     if (submitting) return;
     setError('');
+    setErrorPointsToUsers(false);
     if (!name.trim()) {
       setError('Informe o nome de quem você está convidando.');
       nameRef.current?.focus();
@@ -281,7 +300,11 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
       setError('Confira o celular: use o DDD e o número (ex.: (42) 99999-8888).');
       return;
     }
-    const effectiveParishId = parishId || actor?.parishId || preset?.parishId || '';
+    const effectiveParishId = needsDioceseOnly ? '' : parishId || actor?.parishId || preset?.parishId || '';
+    if (needsDioceseOnly && !dioceseId) {
+      setError('Escolha a diocese do novo administrador.');
+      return;
+    }
     if (needsParishOnly && !effectiveParishId) {
       setError('Escolha a paróquia do novo administrador.');
       return;
@@ -294,6 +317,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
     try {
       const result = await createInvite({
         role,
+        dioceseId: needsDioceseOnly ? dioceseId : undefined,
         parishId: effectiveParishId || undefined,
         communityId: needsCommunity ? communityId : undefined,
         memberId: preset?.memberId,
@@ -309,7 +333,11 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
       setShare(result);
       onCreated?.(result);
     } catch (err) {
-      setError(getErrorMessage(err, 'Não foi possível criar o convite'));
+      const message = getErrorMessage(err, 'Não foi possível criar o convite');
+      setError(message);
+      setErrorPointsToUsers(
+        axios.isAxiosError(err) && err.response?.status === 409 && message.includes('tela de Usuários'),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -347,7 +375,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
 
         {share ? (
           <>
-            <InviteShareView share={share} name={name} phone={phone} roleLabel={inviteRoleLabel(role)} />
+            <InviteShareView share={share} name={name} phone={phone} email={email} roleLabel={inviteRoleLabel(role)} />
             <div className="team-actions">
               <button type="button" className="team-btn is-primary" onClick={onClose} autoFocus>
                 Concluir
@@ -362,6 +390,14 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
             {error && (
               <div className="team-error" role="alert">
                 {error}
+                {errorPointsToUsers && roleAllows(actor, ROUTE_ACCESS.users) && (
+                  <>
+                    {' '}
+                    <Link to="/admin/users" onClick={onClose}>
+                      Abrir Usuários
+                    </Link>
+                  </>
+                )}
               </div>
             )}
 
@@ -438,7 +474,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ onClose, onCreated, preset, t
               </p>
             )}
 
-            {showParishPicker && actor?.role === 'SYSTEM_ADMIN' && (
+            {showDiocesePicker && (
               <div className="form-group">
                 <label htmlFor="invite-diocese">Diocese *</label>
                 <select

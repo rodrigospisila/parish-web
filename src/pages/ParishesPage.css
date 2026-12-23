@@ -22,7 +22,7 @@
 .search-input {
   width: 100%;
   padding: 0.75rem;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   font-size: 1rem;
 }
@@ -44,7 +44,7 @@
   text-align: center;
   padding: 3rem;
   font-size: 1.2rem;
-  color: #666;
+  color: var(--parish-text-muted);
 }
 
 @media (max-width: 768px) {
@@ -100,11 +100,11 @@
 
 .filter-select {
   padding: 0.75rem;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   font-size: 1rem;
   min-width: 180px;
-  background: white;
+  background: var(--parish-surface);
   cursor: pointer;
 }
 
@@ -141,7 +141,7 @@
 
 /* Container da Tabela */
 .table-container {
-  background: white;
+  background: var(--parish-surface);
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
   overflow: hidden;
@@ -224,12 +224,18 @@
   background: var(--parish-btn-success-hover);
 }
 
+.parishes-page .btn-export:disabled {
+  background: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: not-allowed;
+}
+
 .items-per-page {
   padding: 8px 12px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 6px;
   font-size: 0.85rem;
-  background: white;
+  background: var(--parish-surface);
   cursor: pointer;
 }
 
@@ -304,7 +310,7 @@
 }
 
 .pagination-btn {
-  background: white;
+  background: var(--parish-surface);
   border: 1px solid #ddd;
   padding: 8px 12px;
   border-radius: 6px;

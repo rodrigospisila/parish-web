@@ -5,13 +5,13 @@
   border: 1px solid #e4e9ef;
   border-radius: 14px;
   padding: 1.5rem;
-  max-width: 980px;
+  max-width: var(--parish-content-narrow);
 }
 
 .import-page .import-card h2 {
   margin: 0 0 0.75rem;
   font-size: 1.25rem;
-  color: #17324d;
+  color: var(--parish-navy);
 }
 
 .import-page .import-card h2:focus {
@@ -309,7 +309,7 @@
   border: 0;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   .import-page .import-card {
     padding: 1rem;
   }

@@ -7,7 +7,7 @@ import { notify } from '../services/notification.service';
 import { isPlanRequiredError } from '../services/planErrors';
 import { useAuth } from '../contexts/AuthContext';
 import { BASE_ROLES } from '../components/accessRules';
-import { useDialog, ModalCloseButton, confirmAction } from '../components/ui';
+import { useDialog, ModalCloseButton, confirmAction, EmptyState } from '../components/ui';
 
 interface MyAssignment {
   id: string;
@@ -100,6 +100,8 @@ const MySchedulePage: React.FC = () => {
   const { user } = useAuth();
   const [upcoming, setUpcoming] = useState<MyAssignment[]>([]);
   const [past, setPast] = useState<MyAssignment[]>([]);
+  // Login sem cadastro de membro ligado: nenhuma escala vai aparecer até a secretaria vincular
+  const [hasMember, setHasMember] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [swapFor, setSwapFor] = useState<MyAssignment | null>(null);
@@ -120,6 +122,8 @@ const MySchedulePage: React.FC = () => {
       const res = await api.get('/schedules/my-assignments');
       setUpcoming(res.data?.upcoming ?? []);
       setPast(res.data?.past ?? []);
+      // API antiga não manda hasMember: aí a falta de memberId indica o mesmo caso
+      setHasMember(res.data?.hasMember ?? Boolean(res.data?.memberId));
     } catch (error) {
       // Sem plano a vitrine do recurso já explica; o aviso de erro só confundiria
       if (!isPlanRequiredError(error)) {
@@ -148,7 +152,7 @@ const MySchedulePage: React.FC = () => {
     setBusyId(assignment.id);
     try {
       await api.patch(`/schedules/assignments/${assignment.id}/${action}`);
-      notify.success(action === 'confirm' ? 'Presença confirmada!' : 'Escala recusada — a coordenação foi avisada.');
+      notify.success(action === 'confirm' ? 'Presença confirmada.' : 'Escala recusada — a coordenação foi avisada.');
       await load();
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível responder'));
@@ -303,7 +307,7 @@ const MySchedulePage: React.FC = () => {
     );
   };
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  if (loading) return <div className="loading">Carregando…</div>;
 
   // Fiel sem nenhuma escala: explica que o lugar dele é o aplicativo
   const isBaseRole = (BASE_ROLES as readonly string[]).includes(user?.role ?? '');
@@ -342,7 +346,13 @@ const MySchedulePage: React.FC = () => {
       )}
 
       <h3 style={{ margin: '0 0 0.6rem' }}>Próximas ({upcoming.length})</h3>
-      {upcoming.length === 0 ? (
+      {!hasMember ? (
+        <EmptyState
+          title="Seu usuário ainda não está ligado a um cadastro de membro"
+          description="Peça à secretaria para fazer o vínculo. Depois disso, as escalas em que você for colocado aparecem aqui."
+          compact
+        />
+      ) : upcoming.length === 0 ? (
         <div className="empty-state">Nenhuma escala futura — quando a coordenação escalar você, aparece aqui.</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', maxWidth: 920 }}>
@@ -352,7 +362,9 @@ const MySchedulePage: React.FC = () => {
 
       {past.length > 0 && (
         <>
-          <h3 style={{ margin: '1.4rem 0 0.6rem' }}>Anteriores ({past.length})</h3>
+          <h3 style={{ margin: '1.4rem 0 0.6rem' }}>
+            {past.length >= 10 ? 'Anteriores (as 10 mais recentes)' : `Anteriores (${past.length})`}
+          </h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', maxWidth: 920, opacity: 0.75 }}>
             {past.slice(0, 10).map((assignment) => renderRow(assignment, false))}
           </div>

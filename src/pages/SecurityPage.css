@@ -6,7 +6,7 @@
      grid (B53) — ela rola dentro do próprio cartão */
   grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
-  max-width: 1000px;
+  max-width: var(--parish-content-narrow);
 }
 
 .security-grid > * {
@@ -23,6 +23,13 @@
 /* A largura mínima de 900px que outras folhas dão a .data-table não vale aqui */
 .security-page .security-devices-table {
   min-width: 0;
+}
+
+/* A célula de ações continua célula de tabela (com a linha divisória da
+   linha); o flex genérico de .module-page .actions-cell a desmontava */
+.security-page .security-card .security-devices-table td.actions-cell {
+  display: table-cell;
+  white-space: nowrap;
 }
 
 /* Rótulo do navegador (user agent) é longo: quebra em vez de esticar a coluna */
@@ -150,15 +157,15 @@
 
 .security-form input {
   padding: 0.6rem 0.75rem;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   font-size: 0.95rem;
   min-width: 180px;
 }
 
+/* Sem `outline: none`: o anel global de :focus-visible marca o campo do Tab */
 .security-form input:focus {
-  outline: none;
-  border-color: #075aa9;
+  border-color: var(--parish-primary-strong);
 }
 
 .security-form .btn-small,
@@ -172,13 +179,16 @@
   margin: 0;
 }
 
-/* Ação destrutiva do mesmo tamanho do botão principal ao lado */
-.security-page .btn-primary.security-btn-danger {
-  background: var(--parish-btn-danger-bg);
+/* Ação destrutiva do mesmo tamanho do botão principal ao lado, em contorno:
+   o vermelho cheio fica para o botão da confirmação */
+.security-page .btn-primary.security-btn-outline-danger {
+  background: #fff;
+  color: #b02a37;
+  box-shadow: inset 0 0 0 1px #f5c2c7;
 }
 
-.security-page .btn-primary.security-btn-danger:hover {
-  background: var(--parish-btn-danger-hover);
+.security-page .btn-primary.security-btn-outline-danger:hover {
+  background: var(--parish-error-soft);
 }
 
 /* Desabilitado legível (sem opacidade) */
@@ -337,6 +347,7 @@
   }
 
   .security-page .security-card .security-devices-table td.actions-cell {
+    display: flex;
     justify-content: flex-start;
     padding-top: 0.5rem;
   }

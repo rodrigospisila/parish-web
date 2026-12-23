@@ -2,9 +2,19 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import TitleIcon from '../../components/TitleIcon';
 import { DateInput } from '../../components/DateInput';
 import MemberPickerSelect from '../../components/team/MemberPickerSelect';
-import { CommunitySearchSelect, ErrorState, ModalCloseButton, SubmitButton, useDialog, useSubmitLock } from '../../components/ui';
+import {
+  CommunitySearchSelect,
+  EmptyState,
+  ErrorState,
+  ModalCloseButton,
+  SubmitButton,
+  confirmAction,
+  useDialog,
+  useSubmitLock,
+} from '../../components/ui';
 import { isPagedResponse } from '../../utils/useDebouncedValue';
 import api, { getErrorMessage } from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 import { notify, confirm } from '../../services/notification.service';
 import './ModulePages.css';
 
@@ -66,7 +76,10 @@ const ACTION_STATUS: Record<string, { label: string; color: string }> = {
   CANCELLED: { label: 'Cancelada', color: 'red' },
 };
 
+const EMPTY_GOAL_FORM = { description: '', indicator: '', targetValue: '' };
+
 const PlanningPage: React.FC = () => {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [plans, setPlans] = useState<PlanSummary[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -83,11 +96,15 @@ const PlanningPage: React.FC = () => {
 
   const [showPlanModal, setShowPlanModal] = useState(false);
   const [planForm, setPlanForm] = useState({ title: '', year: new Date().getFullYear(), communityId: '' });
+  // Modal do plano aberto para corrigir título/ano do plano aberto (a abrangência não muda)
+  const [editingPlan, setEditingPlan] = useState(false);
 
   const [objectiveText, setObjectiveText] = useState('');
 
   const [goalModalObjective, setGoalModalObjective] = useState<Objective | null>(null);
-  const [goalForm, setGoalForm] = useState({ description: '', indicator: '', targetValue: '' });
+  const [goalForm, setGoalForm] = useState(EMPTY_GOAL_FORM);
+  // Meta em edição (null = meta nova)
+  const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
 
   const [actionModalObjective, setActionModalObjective] = useState<Objective | null>(null);
   const [actionForm, setActionForm] = useState({ title: '', dueDate: '', responsibleMemberId: '' });
@@ -97,15 +114,37 @@ const PlanningPage: React.FC = () => {
   const salvarMeta = useSubmitLock();
   const salvarAcao = useSubmitLock();
 
+  // Fechar a edição descarta o formulário; o rascunho de um cadastro novo fica guardado
+  const closePlanModal = () => {
+    setShowPlanModal(false);
+    if (editingPlan) {
+      setEditingPlan(false);
+      setPlanForm({ title: '', year: new Date().getFullYear(), communityId: '' });
+    }
+  };
+  const closeGoalModal = () => {
+    setGoalModalObjective(null);
+    if (editingGoal) {
+      setEditingGoal(null);
+      setGoalForm(EMPTY_GOAL_FORM);
+    }
+  };
+
   const planDialog = useDialog({
     open: showPlanModal,
-    onClose: () => setShowPlanModal(false),
-    isDirty: !!planForm.title.trim() || !!planForm.communityId,
+    onClose: closePlanModal,
+    isDirty: editingPlan
+      ? planForm.title !== plan?.title || Number(planForm.year) !== plan?.year
+      : !!planForm.title.trim() || !!planForm.communityId,
   });
   const goalDialog = useDialog({
     open: !!goalModalObjective,
-    onClose: () => setGoalModalObjective(null),
-    isDirty: !!(goalForm.description || goalForm.indicator || goalForm.targetValue),
+    onClose: closeGoalModal,
+    isDirty: editingGoal
+      ? goalForm.description !== editingGoal.description ||
+        goalForm.indicator !== (editingGoal.indicator ?? '') ||
+        goalForm.targetValue !== (editingGoal.targetValue ?? '')
+      : !!(goalForm.description || goalForm.indicator || goalForm.targetValue),
   });
   const actionDialog = useDialog({
     open: !!actionModalObjective,
@@ -153,9 +192,37 @@ const PlanningPage: React.FC = () => {
     if (plan) await openPlan(plan.id);
   };
 
-  const handleCreatePlan = async (e: React.FormEvent) => {
+  // Mesma regra da API (403 em PATCH/DELETE de plano, objetivo e meta): a administração
+  // altera qualquer plano; a coordenação de comunidade, só plano de comunidade (o
+  // escopo exato a API confere); a coordenação de pastoral não corrige nem exclui
+  const canEditPlan = (target: { communityId?: string | null } | null) => {
+    const role = user?.role;
+    if (role === 'SYSTEM_ADMIN' || role === 'DIOCESAN_ADMIN' || role === 'PARISH_ADMIN') return true;
+    return role === 'COMMUNITY_COORDINATOR' && !!target?.communityId;
+  };
+
+  const openEditPlan = () => {
+    if (!plan) return;
+    setPlanForm({ title: plan.title, year: plan.year, communityId: plan.communityId ?? '' });
+    setEditingPlan(true);
+    setShowPlanModal(true);
+  };
+
+  const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     await salvarPlano.run(async () => {
+      if (editingPlan && plan) {
+        try {
+          await api.patch(`/planning/plans/${plan.id}`, { title: planForm.title.trim(), year: Number(planForm.year) });
+          notify.success('Plano atualizado.');
+          closePlanModal();
+          await refreshPlan();
+          fetchData();
+        } catch (error) {
+          notify.error(getErrorMessage(error, 'Erro ao salvar o plano'));
+        }
+        return;
+      }
       try {
         const res = await api.post('/planning/plans', {
           title: planForm.title,
@@ -177,11 +244,11 @@ const PlanningPage: React.FC = () => {
     if (!plan) return;
     try {
       await api.patch(`/planning/plans/${plan.id}/status`, { status });
-      notify.success('Status do plano atualizado!');
+      notify.success('Situação do plano atualizada.');
       refreshPlan();
       fetchData();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao atualizar status'));
+      notify.error(getErrorMessage(error, 'Erro ao atualizar a situação do plano'));
     }
   };
 
@@ -200,24 +267,103 @@ const PlanningPage: React.FC = () => {
     });
   };
 
-  const handleAddGoal = async (e: React.FormEvent) => {
+  const handleEditObjective = async (objective: Objective) => {
+    const value = await confirm.withTextarea('Editar objetivo', 'Objetivo', '', 'Salvar', {
+      initialValue: objective.description,
+    });
+    const description = value?.trim();
+    if (!description || description === objective.description) return;
+    try {
+      await api.patch(`/planning/objectives/${objective.id}`, { description });
+      notify.success('Objetivo atualizado.');
+      refreshPlan();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Erro ao salvar o objetivo'));
+    }
+  };
+
+  const handleDeleteObjective = async (objective: Objective) => {
+    // A ação guarda responsável, prazo e resultado: a API não exclui objetivo com ação
+    if (objective.actions.length > 0) {
+      notify.warning('Este objetivo tem ações cadastradas e não pode ser excluído. Corrija o texto ou cancele as ações.');
+      return;
+    }
+    const confirmed = await confirmAction({
+      title: 'Excluir este objetivo?',
+      text: `"${objective.description}". As metas dele saem junto e os eventos vinculados só perdem o vínculo.`,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/planning/objectives/${objective.id}`);
+      notify.success('Objetivo excluído.');
+      refreshPlan();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Erro ao excluir o objetivo'));
+    }
+  };
+
+  const openNewGoal = (objective: Objective) => {
+    if (editingGoal) {
+      setEditingGoal(null);
+      setGoalForm(EMPTY_GOAL_FORM);
+    }
+    setGoalModalObjective(objective);
+  };
+
+  const openEditGoal = (objective: Objective, goal: Goal) => {
+    setEditingGoal(goal);
+    setGoalForm({ description: goal.description, indicator: goal.indicator ?? '', targetValue: goal.targetValue ?? '' });
+    setGoalModalObjective(objective);
+  };
+
+  const handleSaveGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!goalModalObjective) return;
     await salvarMeta.run(async () => {
       try {
-        await api.post(`/planning/objectives/${goalModalObjective.id}/goals`, {
-          description: goalForm.description,
-          indicator: goalForm.indicator || undefined,
-          targetValue: goalForm.targetValue || undefined,
-        });
-        notify.success('Meta adicionada!');
+        if (editingGoal) {
+          // Indicador e alvo apagados vão como null (a API apaga)
+          await api.patch(`/planning/goals/${editingGoal.id}`, {
+            description: goalForm.description.trim(),
+            indicator: goalForm.indicator.trim() || null,
+            targetValue: goalForm.targetValue.trim() || null,
+          });
+          notify.success('Meta atualizada.');
+        } else {
+          await api.post(`/planning/objectives/${goalModalObjective.id}/goals`, {
+            description: goalForm.description,
+            indicator: goalForm.indicator || undefined,
+            targetValue: goalForm.targetValue || undefined,
+          });
+          notify.success('Meta adicionada!');
+        }
         setGoalModalObjective(null);
-        setGoalForm({ description: '', indicator: '', targetValue: '' });
+        setEditingGoal(null);
+        setGoalForm(EMPTY_GOAL_FORM);
         refreshPlan();
       } catch (error) {
-        notify.error(getErrorMessage(error, 'Erro ao adicionar meta'));
+        notify.error(getErrorMessage(error, editingGoal ? 'Erro ao salvar a meta' : 'Erro ao adicionar meta'));
       }
     });
+  };
+
+  const handleDeleteGoal = async (goal: Goal) => {
+    const confirmed = await confirmAction({
+      title: 'Excluir esta meta?',
+      text: `"${goal.description}". O progresso registrado sai junto.`,
+      confirmLabel: 'Excluir',
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/planning/goals/${goal.id}`);
+      notify.success('Meta excluída.');
+      refreshPlan();
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Erro ao excluir a meta'));
+    }
   };
 
   const handleGoalProgress = async (goal: Goal) => {
@@ -272,9 +418,9 @@ const PlanningPage: React.FC = () => {
   return (
     <div className="module-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="planejamento" /> Planejamento Pastoral</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="planejamento" /> Planejamento</h1>
         <div className="header-actions">
-          <button className="btn-primary" onClick={() => setShowPlanModal(true)}>+ Novo Plano</button>
+          <button className="btn-primary" onClick={() => setShowPlanModal(true)}>+ Novo plano</button>
         </div>
       </div>
 
@@ -296,7 +442,14 @@ const PlanningPage: React.FC = () => {
       {loadError && plans.length === 0 ? (
         <ErrorState message={loadError} onRetry={() => void fetchData()} />
       ) : (
-        plans.length === 0 && <div className="empty-state">Nenhum plano pastoral. Crie o plano do ano para organizar objetivos, metas e ações.</div>
+        plans.length === 0 && (
+          <EmptyState
+            compact
+            title="Nenhum plano pastoral"
+            description="Cadastre o plano do ano para organizar objetivos, metas e ações."
+            action={{ label: '+ Novo plano', onClick: () => setShowPlanModal(true) }}
+          />
+        )
       )}
 
       {plan && (
@@ -307,6 +460,9 @@ const PlanningPage: React.FC = () => {
               <select className="filter-select" aria-label="Situação do plano" value={plan.status} onChange={(e) => handlePlanStatus(e.target.value)}>
                 {Object.entries(PLAN_STATUS).map(([value, s]) => <option key={value} value={value}>{s.label}</option>)}
               </select>
+              {canEditPlan(plan) && (
+                <button type="button" className="btn-small" onClick={openEditPlan}>Editar plano</button>
+              )}
               <button className="btn-small" onClick={() => setPlan(null)}>Fechar</button>
             </div>
           </div>
@@ -332,8 +488,28 @@ const PlanningPage: React.FC = () => {
             <div key={objective.id} className="detail-section" style={{ border: '1px solid #eee', borderRadius: 10, padding: '1rem' }}>
               <h4>Objetivo {index + 1}: {objective.description}</h4>
               <div className="inline-form" style={{ marginBottom: '0.75rem' }}>
-                <button className="btn-small" onClick={() => setGoalModalObjective(objective)}>+ Meta</button>
+                <button className="btn-small" onClick={() => openNewGoal(objective)}>+ Meta</button>
                 <button className="btn-small" onClick={() => setActionModalObjective(objective)}>+ Ação</button>
+                {canEditPlan(plan) && (
+                  <>
+                  <button
+                    type="button"
+                    className="btn-small"
+                    onClick={() => void handleEditObjective(objective)}
+                    aria-label={`Editar o objetivo ${index + 1}`}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-small danger"
+                    onClick={() => void handleDeleteObjective(objective)}
+                    aria-label={`Excluir o objetivo ${index + 1}`}
+                  >
+                    Excluir
+                  </button>
+                  </>
+                )}
                 {objective._count && objective._count.events > 0 && (
                   <span className="status-badge blue">{objective._count.events} evento(s) vinculado(s)</span>
                 )}
@@ -352,7 +528,31 @@ const PlanningPage: React.FC = () => {
                           <td>{goal.indicator || '—'}</td>
                           <td>{goal.targetValue || '—'}</td>
                           <td>{goal.currentValue || '—'}</td>
-                          <td><button className="btn-small" onClick={() => handleGoalProgress(goal)}>Atualizar progresso</button></td>
+                          <td>
+                            <div className="actions-cell">
+                              <button className="btn-small" onClick={() => handleGoalProgress(goal)}>Atualizar progresso</button>
+                              {canEditPlan(plan) && (
+                                <>
+                                <button
+                                  type="button"
+                                  className="btn-small"
+                                  onClick={() => openEditGoal(objective, goal)}
+                                  aria-label={`Editar a meta ${goal.description}`}
+                                >
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-small danger"
+                                  onClick={() => void handleDeleteGoal(goal)}
+                                  aria-label={`Excluir a meta ${goal.description}`}
+                                >
+                                  Excluir
+                                </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -364,7 +564,7 @@ const PlanningPage: React.FC = () => {
                 <div className="table-container">
                   <table className="data-table">
                     <thead>
-                      <tr><th>Ação</th><th>Responsável</th><th>Prazo</th><th>Status</th></tr>
+                      <tr><th>Ação</th><th>Responsável</th><th>Prazo</th><th>Situação</th></tr>
                     </thead>
                     <tbody>
                       {objective.actions.map((action) => (
@@ -402,9 +602,9 @@ const PlanningPage: React.FC = () => {
       {showPlanModal && (
         <div className="module-modal-overlay" {...planDialog.overlayProps}>
           <div className="module-modal" {...planDialog.dialogProps}>
-            <ModalCloseButton onClick={() => setShowPlanModal(false)} />
-            <h2 {...planDialog.titleProps}>Novo Plano Pastoral</h2>
-            <form onSubmit={handleCreatePlan}>
+            <ModalCloseButton onClick={closePlanModal} />
+            <h2 {...planDialog.titleProps}>{editingPlan ? 'Editar plano pastoral' : 'Novo plano pastoral'}</h2>
+            <form onSubmit={handleSavePlan}>
               <div className="form-group">
                 <label htmlFor="plano-titulo">Título *</label>
                 <input id="plano-titulo" type="text" required value={planForm.title} onChange={(e) => setPlanForm({ ...planForm, title: e.target.value })} />
@@ -416,23 +616,37 @@ const PlanningPage: React.FC = () => {
                 </div>
                 <div className="form-group">
                   <label htmlFor="plano-comunidade">Comunidade (opcional)</label>
-                  <CommunitySearchSelect
-                    id="plano-comunidade"
-                    value={planForm.communityId}
-                    onChange={(communityId, community) => {
-                      setPlanForm({ ...planForm, communityId });
-                      if (community) setCommunityNames((names) => ({ ...names, [community.id]: community.name }));
-                    }}
-                    placeholder="Paróquia inteira"
-                    allOption
-                    searchPlaceholder="Buscar comunidade pelo nome ou cidade"
-                    selectedLabel={communityNames[planForm.communityId]}
-                  />
+                  {editingPlan && plan ? (
+                    // Na edição a abrangência não muda (a API só corrige título e ano)
+                    <input
+                      id="plano-comunidade"
+                      type="text"
+                      disabled
+                      value={
+                        plan.communityId
+                          ? plan.community?.name ?? communityNames[plan.communityId] ?? 'Comunidade'
+                          : 'Paróquia inteira'
+                      }
+                    />
+                  ) : (
+                    <CommunitySearchSelect
+                      id="plano-comunidade"
+                      value={planForm.communityId}
+                      onChange={(communityId, community) => {
+                        setPlanForm({ ...planForm, communityId });
+                        if (community) setCommunityNames((names) => ({ ...names, [community.id]: community.name }));
+                      }}
+                      placeholder="Paróquia inteira"
+                      allOption
+                      searchPlaceholder="Buscar comunidade pelo nome ou cidade"
+                      selectedLabel={communityNames[planForm.communityId]}
+                    />
+                  )}
                 </div>
               </div>
               <div className="modal-actions ui-modal-footer">
-                <button type="button" className="btn-cancel" onClick={() => setShowPlanModal(false)}>Cancelar</button>
-                <SubmitButton className="btn-submit" busy={salvarPlano.busy}>Criar</SubmitButton>
+                <button type="button" className="btn-cancel" onClick={closePlanModal}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={salvarPlano.busy}>{editingPlan ? 'Salvar' : 'Cadastrar'}</SubmitButton>
               </div>
             </form>
           </div>
@@ -442,10 +656,10 @@ const PlanningPage: React.FC = () => {
       {goalModalObjective && (
         <div className="module-modal-overlay" {...goalDialog.overlayProps}>
           <div className="module-modal" {...goalDialog.dialogProps}>
-            <ModalCloseButton onClick={() => setGoalModalObjective(null)} />
-            <h2 {...goalDialog.titleProps}>Nova meta</h2>
+            <ModalCloseButton onClick={closeGoalModal} />
+            <h2 {...goalDialog.titleProps}>{editingGoal ? 'Editar meta' : 'Nova meta'}</h2>
             <p style={{ color: '#666', marginTop: '-0.75rem', marginBottom: '1rem' }}>{goalModalObjective.description}</p>
-            <form onSubmit={handleAddGoal}>
+            <form onSubmit={handleSaveGoal}>
               <div className="form-group">
                 <label htmlFor="meta-descricao">Descrição *</label>
                 <input id="meta-descricao" type="text" required value={goalForm.description} onChange={(e) => setGoalForm({ ...goalForm, description: e.target.value })} />
@@ -461,8 +675,8 @@ const PlanningPage: React.FC = () => {
                 </div>
               </div>
               <div className="modal-actions ui-modal-footer">
-                <button type="button" className="btn-cancel" onClick={() => setGoalModalObjective(null)}>Cancelar</button>
-                <SubmitButton className="btn-submit" busy={salvarMeta.busy}>Adicionar</SubmitButton>
+                <button type="button" className="btn-cancel" onClick={closeGoalModal}>Cancelar</button>
+                <SubmitButton className="btn-submit" busy={salvarMeta.busy}>{editingGoal ? 'Salvar' : 'Adicionar'}</SubmitButton>
               </div>
             </form>
           </div>

@@ -74,14 +74,11 @@ interface Props {
 
 /** Moldura das páginas públicas da equipe (mesmo visual da doação pública). */
 const PublicFrame: React.FC<Props> = ({ kicker, title, subtitle, children }) => {
-  const initial = title.trim().charAt(0).toUpperCase() || 'P';
   return (
     <div className="donate-page">
       <header className="donate-hero">
         <div className="donate-hero-inner">
-          <div className="donate-logo donate-logo-fallback" aria-hidden="true">
-            {initial}
-          </div>
+          <img className="donate-logo" src="/brand/parish-simbolo-cor.svg" alt="Parish" />
           <div className="donate-hero-text">
             {kicker && <div className="donate-hero-kicker">{kicker}</div>}
             <h1 className="donate-hero-title">{title}</h1>

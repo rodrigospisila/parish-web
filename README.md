@@ -127,6 +127,16 @@ const API_URL = import.meta.env.VITE_API_URL;
 - **Desenvolvimento:** `.env` (local, não commitado)
 - **Produção:** Configure as variáveis no seu serviço de hospedagem
 
+### Troca de domínio da API
+
+O CSP de `vercel.json` (`connect-src`) lista o endereço da API por extenso. Ao
+trocar `VITE_API_URL` na Vercel, inclua o host novo no `connect-src` no MESMO
+deploy e mantenha o antigo durante a transição. Sem isso o navegador bloqueia
+todas as chamadas e todas as telas mostram erro de rede. O CI NÃO lê o valor
+configurado na Vercel: ele confere o `connect-src` só contra o `VITE_API_URL`
+fixo do próprio workflow (`.github/workflows/ci.yml`). Ao trocar a URL na
+Vercel, troque também esse valor no `ci.yml` no mesmo commit.
+
 ## 🎨 Funcionalidades
 
 ### Autenticação

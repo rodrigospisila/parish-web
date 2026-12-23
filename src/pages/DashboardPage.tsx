@@ -11,6 +11,7 @@ import {
   StackedColumns,
   StatTile,
   fmtInt,
+  plural,
 } from '../components/charts/Charts';
 import api, { getErrorMessage } from '../services/api';
 import { notify } from '../services/notification.service';
@@ -541,12 +542,12 @@ const CoordinatorDashboard: React.FC = () => {
     label: weekLabel(w.weekStart),
     values: { confirmed: w.confirmed, pending: w.pending, declined: w.declined, expired: w.expired },
     highlight: w.isCurrent,
-    note: `${fmtInt(w.schedules)} escala(s) na semana`,
+    note: `${plural(w.schedules, 'escala', 'escalas')} na semana`,
   }));
 
   const stageRows = (cat?.byStage ?? []).map((stage, index, all) => ({
     label: stage.name,
-    sub: `${fmtInt(stage.classes)} turma(s)`,
+    sub: plural(stage.classes, 'turma', 'turmas'),
     values: { active: stage.active },
     max: stage.capacity,
     valueText: stage.capacity ? `${fmtInt(stage.active)}/${fmtInt(stage.capacity)}` : fmtInt(stage.active),
@@ -586,7 +587,7 @@ const CoordinatorDashboard: React.FC = () => {
         ? `Todas as comunidades (${fmtInt(scopeCount)})`
         : scopeCount === 1
           ? communities.find((c) => c.id === overview.scope.communityIds[0])?.name ?? 'Sua comunidade'
-          : `${fmtInt(scopeCount)} comunidades no seu escopo`
+          : `${fmtInt(scopeCount)} comunidades que você acompanha`
       : '';
 
   return (
@@ -611,7 +612,7 @@ const CoordinatorDashboard: React.FC = () => {
                 options={communityOptions}
                 value={communityId}
                 onChange={pickCommunity}
-                placeholder="Todas as comunidades do meu escopo"
+                placeholder="Todas as minhas comunidades"
                 allOption
                 searchPlaceholder="Buscar comunidade ou cidade..."
                 onSearchChange={setCommunitySearch}
@@ -625,7 +626,7 @@ const CoordinatorDashboard: React.FC = () => {
             </span>
           )}
           <button type="button" className="btn-small dash-refresh" onClick={() => void load(communityId)} disabled={loading}>
-            ↻ Atualizar
+            Atualizar
           </button>
         </div>
       </header>
@@ -633,7 +634,7 @@ const CoordinatorDashboard: React.FC = () => {
       {/* Primeiros passos (Onda 1): só a administração paroquial, até dispensar ou concluir */}
       {isParishAdmin && user?.parishId && <OnboardingChecklistCard parishId={user.parishId} />}
 
-      {loading && !overview && <div className="loading">Carregando o painel...</div>}
+      {loading && !overview && <div className="loading">Carregando o painel…</div>}
       {!loading && !overview && (
         <p className="dash-alert" role="alert">
           Não foi possível carregar o painel.{' '}
@@ -652,7 +653,7 @@ const CoordinatorDashboard: React.FC = () => {
               <span className="dash-pending__caption">
                 {overview.total === 0 ? 'Tudo em dia' : overview.total === 1 ? 'pendência aguarda a coordenação' : 'pendências aguardam a coordenação'}
               </span>
-              {overview.total === 0 && <span className="dash-pending__note">Nenhuma pendência no seu escopo. 🙌</span>}
+              {overview.total === 0 && <span className="dash-pending__note">Nenhuma pendência nas comunidades que você acompanha.</span>}
             </div>
             {pendingItems.length > 0 && (
               <ul className="dash-pending__list">
@@ -691,7 +692,7 @@ const CoordinatorDashboard: React.FC = () => {
                   <span className="dash-locked__eyebrow">Recurso do plano completo</span>
                   <strong className="dash-locked__title">{PLAN_FEATURE_LABEL[feature]}</strong>
                   <p className="dash-locked__text">
-                    Não está ativo {communityId || scopeCount === 1 ? 'nesta comunidade' : 'em comunidades do seu escopo'}, que{' '}
+                    Não está ativo {communityId || scopeCount === 1 ? 'nesta comunidade' : 'nas comunidades que você acompanha'}, que{' '}
                     {communityId || scopeCount === 1 ? 'está' : 'estão'} no plano grátis.{' '}
                     <Link to={planFeaturePath(feature)} className="dash-link">
                       Conhecer este recurso
@@ -729,7 +730,7 @@ const CoordinatorDashboard: React.FC = () => {
                   label="Catequizandos ativos"
                   value={fmtInt(cat!.activeStudents)}
                   delta={cat!.newEnrollments30d > 0 ? { text: `+${fmtInt(cat!.newEnrollments30d)} em 30 dias`, tone: 'good' } : null}
-                  hint={`${fmtInt(cat!.classes)} turma(s) · ${fmtInt(cat!.catechists)} catequista(s)`}
+                  hint={`${plural(cat!.classes, 'turma', 'turmas')} · ${plural(cat!.catechists, 'catequista', 'catequistas')}`}
                   onClick={canGo('/admin/catechesis') ? () => navigate('/admin/catechesis') : undefined}
                 />
               )}
@@ -745,7 +746,13 @@ const CoordinatorDashboard: React.FC = () => {
                           tone: attendanceDelta > 0 ? 'good' : attendanceDelta < 0 ? 'bad' : 'neutral',
                         }
                   }
-                  hint={cat!.atRisk?.available && cat!.atRisk.count > 0 ? `${fmtInt(cat!.atRisk.count)} em risco de evasão` : undefined}
+                  hint={
+                    cat!.atRisk?.available && cat!.atRisk.count > 0
+                      ? `${fmtInt(cat!.atRisk.count)} em risco de evasão`
+                      : cat!.attendanceRate === null
+                        ? 'sem chamadas lançadas nas últimas 4 semanas'
+                        : undefined
+                  }
                   trend={cat!.weeklyAttendance.map((w) => w.rate)}
                 />
               )}
@@ -763,8 +770,7 @@ const CoordinatorDashboard: React.FC = () => {
                 label="Membros ativos"
                 value={fmtInt(com!.activeMembers)}
                 delta={com!.newMembers30d > 0 ? { text: `+${fmtInt(com!.newMembers30d)} em 30 dias`, tone: 'good' } : null}
-                hint={`${fmtInt(com!.pastorals.agents)} agentes em ${fmtInt(com!.pastorals.count)} pastoral(is)`}
-                trend={com!.monthlyNewMembers.map((m) => m.count)}
+                hint={`${plural(com!.pastorals.agents, 'agente', 'agentes')} em ${plural(com!.pastorals.count, 'pastoral', 'pastorais')}`}
                 onClick={canGo('/admin/members') ? () => navigate('/admin/members') : undefined}
               />
               <StatTile
@@ -832,7 +838,11 @@ const CoordinatorDashboard: React.FC = () => {
                   {hasCatechesis && (
                     <ChartCard
                       title="Catequizandos por etapa"
-                      subtitle="Matrículas ativas; a trilha cinza é o total de vagas"
+                      subtitle={
+                        cat!.byStage.some((s) => s.capacity)
+                          ? 'Matrículas ativas; a trilha cinza é o total de vagas'
+                          : 'Matrículas ativas por etapa'
+                      }
                       empty={stageRows.length ? null : 'Nenhuma turma ativa.'}
                       table={{
                         columns: ['Etapa', 'Ativos', 'Vagas', 'Turmas'],
@@ -1034,7 +1044,7 @@ const CoordinatorDashboard: React.FC = () => {
                       ))}
                     </ul>
                     {cat!.atRisk!.count > cat!.atRisk!.students.length && (
-                      <p className="dash-panel__foot">+ {fmtInt(cat!.atRisk!.count - cat!.atRisk!.students.length)} outro(s) — veja o painel da turma.</p>
+                      <p className="dash-panel__foot">+ {plural(cat!.atRisk!.count - cat!.atRisk!.students.length, 'outro', 'outros')} — veja o painel da turma.</p>
                     )}
                   </section>
                 )}
@@ -1107,7 +1117,7 @@ const CoordinatorDashboard: React.FC = () => {
                         </li>
                       ))}
                     </ol>
-                    <p className="dash-panel__foot">{fmtInt(com!.sacraments.celebrated90d)} celebrado(s) nos últimos 90 dias.</p>
+                    <p className="dash-panel__foot">{plural(com!.sacraments.celebrated90d, 'celebrado', 'celebrados')} nos últimos 90 dias.</p>
                   </section>
                 )}
 
@@ -1117,7 +1127,7 @@ const CoordinatorDashboard: React.FC = () => {
                       <h3 className="dash-panel__title">Uso de imagem</h3>
                     </header>
                     <p className="dash-panel__text">
-                      <strong>{fmtInt(cat!.imageConsentPending)}</strong> catequizando(s) ativo(s) ainda sem resposta sobre o uso de imagem — vale
+                      <strong>{fmtInt(cat!.imageConsentPending)}</strong> {cat!.imageConsentPending === 1 ? 'catequizando ativo' : 'catequizandos ativos'} ainda sem resposta sobre o uso de imagem — vale
                       confirmar com as famílias antes de fotos e vídeos.
                     </p>
                   </section>
@@ -1200,7 +1210,7 @@ const DashboardPage: React.FC = () => {
     return (
       <div className="module-page">
         <div className="loading" role="status">
-          Carregando o painel...
+          Carregando o painel…
         </div>
       </div>
     );

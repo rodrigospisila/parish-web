@@ -104,6 +104,12 @@ const normalizarHora = (time: string | null | undefined) => {
   return /^\d:\d{2}$/.test(valor) ? `0${valor}` : valor;
 };
 
+/** "Missa · Domingo às 19:00": diz QUAL horário, para não confundir os vários do mesmo tipo */
+const descreverHorario = (schedule: MassSchedule) => {
+  const dia =
+    schedule.isSpecial && schedule.specialDate ? formatCivilDate(schedule.specialDate) : descreverRecorrencia(schedule);
+  return `${TYPE_META[schedule.type].label} · ${dia} às ${normalizarHora(schedule.time)}`;
+};
 
 const FixedSchedulePage: React.FC = () => {
   const { user } = useAuth();
@@ -484,9 +490,7 @@ const FixedSchedulePage: React.FC = () => {
 
   const handleDelete = async (schedule: MassSchedule) => {
     const confirmed = await confirm.delete(
-      isConfession(schedule.type)
-        ? `o horário de atendimento de confissão das ${schedule.time}`
-        : `o horário fixo de ${TYPE_META[schedule.type].label}`,
+      `o horário fixo "${descreverHorario(schedule)}" de ${schedule.community.name}`,
     );
     if (!confirmed) return;
     try {
@@ -615,11 +619,16 @@ const FixedSchedulePage: React.FC = () => {
   const scopeCommunities = new Set(schedules.map((s) => s.community.id)).size;
   const weekPanelEnabled = !!communityFilter || scopeCommunities <= WEEK_PANEL_MAX_COMMUNITIES;
 
-  // Agrupa por comunidade para exibição
-  const grouped = schedules.reduce<Record<string, MassSchedule[]>>((acc, schedule) => {
-    (acc[schedule.community.name] ??= []).push(schedule);
-    return acc;
-  }, {});
+  // Agrupa por comunidade (pelo id: capelas de mesmo nome em paróquias diferentes não se misturam)
+  const grouped = schedules.reduce<Record<string, { community: MassSchedule['community']; list: MassSchedule[] }>>(
+    (acc, schedule) => {
+      (acc[schedule.community.id] ??= { community: schedule.community, list: [] }).list.push(schedule);
+      return acc;
+    },
+    {},
+  );
+  // Mais de uma paróquia na lista (diocese/plataforma): o título do grupo diz a paróquia
+  const severalParishes = new Set(schedules.map((s) => s.community.parish?.id ?? '')).size > 1;
 
   // Término preenchido e não posterior ao início (aviso no formulário)
   const endTimeInvalid = (() => {
@@ -710,9 +719,12 @@ const FixedSchedulePage: React.FC = () => {
           />
         )
       ) : (
-        Object.entries(grouped).map(([communityName, list]) => (
-          <div key={communityName} className="detail-section">
-            <h4 style={{ color: '#555', textTransform: 'uppercase', fontSize: '0.9rem' }}>{communityName}</h4>
+        Object.entries(grouped).map(([communityId, { community, list }]) => (
+          <div key={communityId} className="detail-section">
+            <h4 style={{ color: '#555', textTransform: 'uppercase', fontSize: '0.9rem' }}>
+              {community.name}
+              {severalParishes && community.parish?.name ? ` · ${community.parish.name}` : ''}
+            </h4>
             <div className="table-container entity-table">
               <table className="data-table fixed-table">
                 <thead>
@@ -844,7 +856,7 @@ const FixedSchedulePage: React.FC = () => {
                               return <span style={{ color: 'var(--parish-text-muted)' }}>—</span>;
                             }
                             if (pendingDates.length === 0) {
-                              return <span className="status-badge green">✓ Em dia (30d)</span>;
+                              return <span className="status-badge green">Em dia (30 dias)</span>;
                             }
                             const [year, month, day] = pendingDates[0].split('-');
                             return (
@@ -901,8 +913,24 @@ const FixedSchedulePage: React.FC = () => {
                           </div>
                           {canManage && (
                             <>
-                              <button className="entity-icon-btn" onClick={() => openEdit(schedule)} title="Editar" aria-label="Editar horário">✏️</button>
-                              <button className="entity-icon-btn danger" onClick={() => handleDelete(schedule)} title="Excluir" aria-label="Excluir horário">🗑️</button>
+                              <button
+                                type="button"
+                                className="entity-icon-btn"
+                                onClick={() => openEdit(schedule)}
+                                title="Editar"
+                                aria-label={`Editar ${descreverHorario(schedule)}`}
+                              >
+                                <span aria-hidden="true">✏️</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="entity-icon-btn danger"
+                                onClick={() => handleDelete(schedule)}
+                                title="Excluir"
+                                aria-label={`Excluir ${descreverHorario(schedule)}`}
+                              >
+                                <span aria-hidden="true">🗑️</span>
+                              </button>
                             </>
                           )}
                           </div>
@@ -1220,7 +1248,7 @@ const FixedSchedulePage: React.FC = () => {
 
               <div className="modal-actions ui-modal-footer">
                 <button type="button" className="btn-cancel" onClick={closeModal}>Cancelar</button>
-                <SubmitButton className="btn-submit" busy={salvar.busy}>{editing ? 'Salvar' : 'Criar'}</SubmitButton>
+                <SubmitButton className="btn-submit" busy={salvar.busy}>{editing ? 'Salvar' : 'Cadastrar'}</SubmitButton>
               </div>
             </form>
           </div>

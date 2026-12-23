@@ -11,22 +11,33 @@ import api from './api';
  *   keepalive; sendBeacon de reserva);
  * - falha de rede/servidor: descarta o lote (telemetria não pode atrapalhar).
  *
- * Nomes usados pelo painel web. A lista branca é do backend
+ * Nomes usados pelo painel web e pelo site. A lista branca é do backend
  * (parish-backend/src/modules/product-events/product-event-names.ts) — nome
  * fora dela é só ignorado (`ignored` na resposta), sem derrubar o lote.
- *   - na lista: web_login, web_dashboard, web_billing ("Meu plano"),
+ *   - painel: web_login; telas abertas (AdminLayout) web_dashboard,
+ *     web_members, web_schedules, web_catechesis, web_finance, web_pastorals;
+ *     web_onboarding ("Primeiros passos" à vista); web_billing ("Meu plano");
  *     checkout_started;
- *   - pendentes de entrar na lista (site de vendas): landing_view,
- *     demo_request_sent.
+ *   - site: landing_view, demo_request_sent, claim_started (tela de
+ *     reivindicar aberta).
+ * invite_sent, invite_accepted e claim_sent NÃO entram aqui: o próprio backend
+ * grava esses três (o cliente contaria duas vezes).
  */
 
 export type AnalyticsEventName =
   | 'web_login'
   | 'web_dashboard'
+  | 'web_members'
+  | 'web_schedules'
+  | 'web_catechesis'
+  | 'web_finance'
+  | 'web_pastorals'
+  | 'web_onboarding'
   | 'web_billing'
   | 'checkout_started'
   | 'landing_view'
-  | 'demo_request_sent';
+  | 'demo_request_sent'
+  | 'claim_started';
 
 export interface AnalyticsProps {
   /** Comunidade relacionada (opcional; nunca id de pessoa) */

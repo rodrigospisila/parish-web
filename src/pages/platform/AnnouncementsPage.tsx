@@ -169,8 +169,8 @@ const AnnouncementsPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="sino" /> Avisos aos clientes
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="adoracao" />Avisos aos clientes
         </h1>
         <div className="header-actions">
           <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando}>

@@ -1,13 +1,13 @@
 /* Gráficos do painel (SVG/HTML puro). Tokens locais para não depender da página. */
 .chart-card {
-  --ch-surface: #ffffff;
-  --ch-ink: #151a20;
-  --ch-text: #52606d;
+  --ch-surface: var(--parish-surface);
+  --ch-ink: var(--parish-ink);
+  --ch-text: var(--parish-slate);
   --ch-muted: var(--parish-text-muted);
   --ch-line: #e6ebf0;
-  --ch-border: #d8dee6;
-  --ch-accent: #0a84ff;
-  --ch-accent-soft: #eaf4ff;
+  --ch-border: var(--parish-border);
+  --ch-accent: var(--parish-primary);
+  --ch-accent-soft: var(--parish-primary-soft);
   background: var(--ch-surface);
   border: 1px solid var(--ch-border);
   border-radius: 14px;
@@ -18,16 +18,19 @@
   min-width: 0;
 }
 
+/* Cartão estreito (celular): os botões descem para baixo do título em vez de espremê-lo */
 .chart-card__head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 0.75rem;
+  gap: 0.5rem 0.75rem;
 }
 
 .chart-card__titles {
   display: flex;
   flex-direction: column;
+  flex: 1 1 14rem;
   gap: 0.15rem;
   min-width: 0;
 }

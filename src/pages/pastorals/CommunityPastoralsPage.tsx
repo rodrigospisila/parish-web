@@ -123,6 +123,33 @@ const CommunityPastoralsPage: React.FC = () => {
     fetchData();
   }, [filterCommunity]);
 
+  // Pastorais que a comunidade escolhida no cadastro já tem: aparecem desabilitadas
+  // no select (antes o erro "já existe" só vinha depois de salvar)
+  const [takenGlobalIds, setTakenGlobalIds] = useState<Set<string>>(new Set());
+  const newPastoralCommunityId = showModal && !editingPastoral ? formData.communityId : '';
+  useEffect(() => {
+    if (!newPastoralCommunityId) {
+      setTakenGlobalIds(new Set());
+      return;
+    }
+    let active = true;
+    axios
+      .get(`${API_URL}/pastorals/community`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        params: { communityId: newPastoralCommunityId },
+      })
+      .then((res) => {
+        if (active) setTakenGlobalIds(new Set((res.data as CommunityPastoral[]).map((p) => p.globalPastoral.id)));
+      })
+      // Sem a lista, o servidor continua barrando a repetida ao salvar
+      .catch(() => {
+        if (active) setTakenGlobalIds(new Set());
+      });
+    return () => {
+      active = false;
+    };
+  }, [newPastoralCommunityId]);
+
   const fetchData = async () => {
     try {
       const token = localStorage.getItem('token');
@@ -187,7 +214,7 @@ const CommunityPastoralsPage: React.FC = () => {
           headers: { Authorization: `Bearer ${token}` },
         });
 
-        notify.success(editingPastoral ? 'Pastoral atualizada!' : 'Pastoral criada!');
+        notify.success(editingPastoral ? 'Pastoral atualizada.' : 'Pastoral criada.');
         setShowModal(false);
         resetForm();
         fetchData();
@@ -221,7 +248,7 @@ const CommunityPastoralsPage: React.FC = () => {
       title: `Excluir a ${pastoral.globalPastoral.name} da comunidade ${pastoral.community.name}?`,
       text:
         'A pastoral sai das listas, das escalas e do aplicativo desta comunidade. ' +
-        'Para só pausar, edite e marque como Inativa.',
+        'Se for cadastrada de novo, a equipe volta junto. Para só pausar, edite e marque como Inativa.',
       confirmLabel: 'Excluir pastoral',
       danger: true,
     });
@@ -262,13 +289,13 @@ const CommunityPastoralsPage: React.FC = () => {
     p.community.name.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  if (loading) return <div className="loading">Carregando…</div>;
 
   if (!canManagePastorals) {
     return (
       <div className="pastorals-page">
         <div style={{ padding: '2rem', textAlign: 'center' }}>
-          <h2 style={{ color: '#e74c3c' }}>Acesso Negado</h2>
+          <h2 style={{ color: 'var(--parish-danger)' }}>Acesso negado</h2>
           <p>Você não tem permissão para acessar esta página.</p>
         </div>
       </div>
@@ -278,14 +305,14 @@ const CommunityPastoralsPage: React.FC = () => {
   return (
     <div className="pastorals-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="pastoral" /> Pastorais Comunitárias</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="pastoral" /> Pastorais comunitárias</h1>
         <p>Gestão de pastorais nas comunidades</p>
       </div>
 
       <div className="actions-bar">
         <input
           type="text"
-          placeholder="Buscar pastoral ou comunidade..."
+          placeholder="Buscar pastoral ou comunidade…"
           aria-label="Buscar pastoral ou comunidade"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
@@ -298,7 +325,7 @@ const CommunityPastoralsPage: React.FC = () => {
               onChange={(id) => setFilterCommunity(id)}
               placeholder="Todas as comunidades"
               allOption
-              searchPlaceholder="Buscar comunidade..."
+              searchPlaceholder="Buscar comunidade…"
               ariaLabel="Filtrar por comunidade"
             />
           </div>
@@ -311,7 +338,7 @@ const CommunityPastoralsPage: React.FC = () => {
             }}
             className="btn-primary"
           >
-            + Nova Pastoral
+            + Nova pastoral
           </button>
         )}
       </div>
@@ -350,7 +377,7 @@ const CommunityPastoralsPage: React.FC = () => {
                 <div className="entity-chips">
                   <span className="entity-chip soft-blue">{pastoral.community.name}</span>
                   <span className={`status-badge ${pastoral.status === 'ACTIVE' ? 'green' : 'gray'}`}>
-                    {pastoral.status === 'ACTIVE' ? 'Ativo' : 'Inativo'}
+                    {pastoral.status === 'ACTIVE' ? 'Ativa' : 'Inativa'}
                   </span>
                   {(pastoral._count?.joinRequests ?? 0) > 0 && (
                     <span
@@ -392,7 +419,7 @@ const CommunityPastoralsPage: React.FC = () => {
 
             <div className="entity-card-footer">
               <button onClick={() => navigate(`/admin/pastorals/community/${pastoral.id}`)} className="entity-btn accent">
-                Ver Detalhes
+                Ver detalhes
               </button>
               {canEditPastorals && (
                 <>
@@ -419,28 +446,42 @@ const CommunityPastoralsPage: React.FC = () => {
         <div className="modal-overlay" {...dialog.overlayProps}>
           <div className="modal-content" {...dialog.dialogProps}>
             <ModalCloseButton onClick={closeModal} />
-            <h2 {...dialog.titleProps}>{editingPastoral ? 'Editar Pastoral' : 'Nova Pastoral'}</h2>
+            <h2 {...dialog.titleProps}>{editingPastoral ? 'Editar pastoral' : 'Nova pastoral'}</h2>
 
             <form onSubmit={handleSubmit}>
               <div className="form-group">
-                <label htmlFor="pastoral-global">Pastoral Global *</label>
+                <label htmlFor="pastoral-global">Pastoral *</label>
                 <select
                   id="pastoral-global"
                   value={formData.globalPastoralId}
                   onChange={(e) => setFormData({ ...formData, globalPastoralId: e.target.value })}
                   required
                   disabled={!!editingPastoral}
+                  aria-describedby={editingPastoral ? undefined : 'pastoral-global-ajuda'}
                 >
-                  <option value="">Selecione...</option>
-                  {/* Pastoral global inativa não entra em pastoral nova; na edição continua aparecendo */}
+                  <option value="">Selecione…</option>
+                  {/* Só o catálogo ativo entra em pastoral nova; na edição a atual continua aparecendo */}
                   {globalPastorals
-                    .filter((gp) => gp.status !== 'INACTIVE' || gp.id === formData.globalPastoralId)
-                    .map((gp) => (
-                      <option key={gp.id} value={gp.id}>
-                        {gp.name}
-                      </option>
-                    ))}
+                    .filter((gp) => gp.status === 'ACTIVE' || gp.id === formData.globalPastoralId)
+                    .map((gp) => {
+                      const taken = !editingPastoral && takenGlobalIds.has(gp.id);
+                      return (
+                        <option key={gp.id} value={gp.id} disabled={taken}>
+                          {taken ? `${gp.name} (já cadastrada)` : gp.name}
+                        </option>
+                      );
+                    })}
                 </select>
+                {!editingPastoral && (
+                  <small id="pastoral-global-ajuda" style={{ display: 'block', color: 'var(--parish-text-muted)', marginTop: 4 }}>
+                    {/* Nova aba: navegar aqui desmontaria o modal e perderia o que já foi digitado */}
+                    Não encontrou a pastoral? Fale com o{' '}
+                    <a href="/suporte" target="_blank" rel="noopener noreferrer">
+                      suporte do Parish<span className="sr-only"> (abre em nova aba)</span>
+                    </a>{' '}
+                    para incluí-la no catálogo.
+                  </small>
+                )}
               </div>
 
               <div className="form-group">
@@ -459,7 +500,7 @@ const CommunityPastoralsPage: React.FC = () => {
                     value={formData.communityId}
                     onChange={(id) => setFormData({ ...formData, communityId: id })}
                     placeholder="Selecione a comunidade"
-                    searchPlaceholder="Buscar comunidade..."
+                    searchPlaceholder="Buscar comunidade…"
                   />
                 )}
               </div>
@@ -486,7 +527,7 @@ const CommunityPastoralsPage: React.FC = () => {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label htmlFor="pastoral-fundacao">Data de Fundação</label>
+                  <label htmlFor="pastoral-fundacao">Data de fundação</label>
                   <DateInput
                     id="pastoral-fundacao"
                     value={formData.foundedAt}
@@ -495,14 +536,14 @@ const CommunityPastoralsPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="pastoral-status">Status</label>
+                  <label htmlFor="pastoral-status">Situação</label>
                   <select
                     id="pastoral-status"
                     value={formData.status}
                     onChange={(e) => setFormData({ ...formData, status: e.target.value })}
                   >
-                    <option value="ACTIVE">Ativo</option>
-                    <option value="INACTIVE">Inativo</option>
+                    <option value="ACTIVE">Ativa</option>
+                    <option value="INACTIVE">Inativa</option>
                   </select>
                 </div>
               </div>
@@ -554,7 +595,7 @@ const CommunityPastoralsPage: React.FC = () => {
                   Cancelar
                 </button>
                 <SubmitButton className="btn-primary" busy={salvar.busy}>
-                  {editingPastoral ? 'Atualizar' : 'Criar'}
+                  {editingPastoral ? 'Salvar' : 'Cadastrar'}
                 </SubmitButton>
               </div>
             </form>

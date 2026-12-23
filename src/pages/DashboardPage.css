@@ -1,22 +1,22 @@
 /* Início do coordenador — tokens locais derivados da identidade Parish */
 .dash-root {
-  --dash-surface: #ffffff;
-  --dash-ink: #151a20;
-  --dash-text: #52606d;
+  --dash-surface: var(--parish-surface);
+  --dash-ink: var(--parish-ink);
+  --dash-text: var(--parish-slate);
   --dash-muted: var(--parish-text-muted);
   --dash-line: #e6ebf0;
-  --dash-border: #d8dee6;
-  --dash-accent: #0a84ff;
-  --dash-accent-strong: #075aa9;
-  --dash-accent-soft: #eaf4ff;
-  --dash-navy: #17324d;
-  --dash-navy-deep: #0b1c2c;
-  --dash-gold: #d8a83e;
+  --dash-border: var(--parish-border);
+  --dash-accent: var(--parish-primary);
+  --dash-accent-strong: var(--parish-primary-strong);
+  --dash-accent-soft: var(--parish-primary-soft);
+  --dash-navy: var(--parish-navy);
+  --dash-navy-deep: var(--parish-navy-deep);
+  --dash-gold: var(--parish-gold);
   --dash-good: #238a52;
   --dash-good-soft: #e3f4ea;
   --dash-warn: #b7780a;
   --dash-warn-soft: #fdf1d8;
-  --dash-bad: #c53b42;
+  --dash-bad: var(--parish-error);
   --dash-bad-soft: #fbe6e7;
   --dash-radius: 14px;
   display: flex;
@@ -53,7 +53,8 @@
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--dash-gold);
+  /* Dourado para texto em fundo claro (o --dash-gold fica abaixo de 4,5:1) */
+  color: var(--parish-gold-ink);
 }
 
 .dash-root .dash-head__title {
@@ -242,7 +243,7 @@
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--dash-gold);
+  color: var(--parish-gold-ink);
 }
 
 .dash-locked__title {
@@ -671,6 +672,24 @@
 @media (max-width: 768px) {
   .module-page.dash-root {
     padding: var(--parish-page-padding-mobile);
+  }
+
+  /* Indicadores em duas colunas: o resumo cabe na primeira tela do celular */
+  .dash-root .dash-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Número ímpar de cartões (Início grátis tem 3): o último ocupa a linha inteira */
+  .dash-root .dash-kpis > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .dash-root .dash-kpis .stat__row {
+    flex-wrap: wrap;
+  }
+
+  .dash-root .dash-kpis .stat__value {
+    font-size: 1.5rem;
   }
 }
 

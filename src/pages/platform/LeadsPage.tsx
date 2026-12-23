@@ -81,6 +81,9 @@ const LeadsPage: React.FC = () => {
   const [editando, setEditando] = useState<{ lead: Lead; status: LeadStatus; notes: string } | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [apagando, setApagando] = useState<string | null>(null);
+  // Última troca rápida de situação na linha (o lead pode ter saído do filtro): permite desfazer
+  const [ultimaTroca, setUltimaTroca] = useState<{ lead: Lead; de: LeadStatus; para: LeadStatus } | null>(null);
+  const [desfazendo, setDesfazendo] = useState(false);
   const fecharEdicao = () => setEditando(null);
   const edicaoAlterada =
     !!editando && (editando.status !== editando.lead.status || editando.notes.trim() !== (editando.lead.notes ?? '').trim());
@@ -128,11 +131,31 @@ const LeadsPage: React.FC = () => {
   }, [carregar]);
 
   const filtrar = (s: LeadStatus | '') => {
+    setUltimaTroca(null);
     setStatus(s);
     const next = new URLSearchParams(searchParams);
     if (s) next.set('status', s);
     else next.delete('status');
     setSearchParams(next, { replace: true });
+  };
+
+  /** Depois de gravar: a linha (sai da lista se deixou o filtro), as contagens dos filtros e o total. */
+  const aplicarTroca = (atualizado: Lead, de: LeadStatus) => {
+    const para = atualizado.status;
+    setLista((prev) =>
+      prev
+        .map((l) => (l.id === atualizado.id ? { ...l, ...atualizado } : l))
+        // Saiu do filtro atual: some da lista
+        .filter((l) => !status || l.status === status),
+    );
+    if (de === para) return;
+    setContagens((c) => {
+      const novo = { ...c };
+      if (typeof novo[de] === 'number') novo[de] = Math.max(0, (novo[de] as number) - 1);
+      if (typeof novo[para] === 'number') novo[para] = (novo[para] as number) + 1;
+      return novo;
+    });
+    if (status === de) setTotal((t) => (t !== null ? Math.max(0, t - 1) : t));
   };
 
   const salvar = async (e: React.FormEvent) => {
@@ -149,12 +172,8 @@ const LeadsPage: React.FC = () => {
       }
       const { data } = await api.patch(`/platform/leads/${encodeURIComponent(editando.lead.id)}`, body);
       const atualizado: Lead = data && typeof data === 'object' && typeof data.id === 'string' ? data : { ...editando.lead, ...body };
-      setLista((prev) =>
-        prev
-          .map((l) => (l.id === atualizado.id ? { ...l, ...atualizado } : l))
-          // Saiu do filtro atual: some da lista
-          .filter((l) => !status || l.status === status),
-      );
+      aplicarTroca(atualizado, editando.lead.status);
+      if (ultimaTroca?.lead.id === atualizado.id) setUltimaTroca(null);
       notify.success('Lead atualizado.');
       setEditando(null);
     } catch (err) {
@@ -169,9 +188,27 @@ const LeadsPage: React.FC = () => {
     if (s === lead.status) return;
     try {
       await api.patch(`/platform/leads/${encodeURIComponent(lead.id)}`, { status: s });
-      setLista((prev) => prev.map((l) => (l.id === lead.id ? { ...l, status: s } : l)).filter((l) => !status || l.status === status));
+      aplicarTroca({ ...lead, status: s }, lead.status);
+      setUltimaTroca({ lead, de: lead.status, para: s });
     } catch (err) {
       notify.error(mensagemDeErro(err, 'Não foi possível mudar a situação.'));
+    }
+  };
+
+  /** Volta o lead da última troca rápida para a situação anterior. */
+  const desfazerTroca = async () => {
+    if (!ultimaTroca || desfazendo) return;
+    setDesfazendo(true);
+    try {
+      await api.patch(`/platform/leads/${encodeURIComponent(ultimaTroca.lead.id)}`, { status: ultimaTroca.de });
+      notify.success(`${ultimaTroca.lead.name} voltou para “${STATUS_LABEL[ultimaTroca.de]}”.`);
+      setUltimaTroca(null);
+      // A linha pode voltar ao filtro atual: recarrega lista, contagens e total
+      void carregar();
+    } catch (err) {
+      notify.error(mensagemDeErro(err, 'Não foi possível desfazer a troca.'));
+    } finally {
+      setDesfazendo(false);
     }
   };
 
@@ -200,8 +237,8 @@ const LeadsPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="membros" /> Leads
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="usuarios" />Leads
         </h1>
         <div className="header-actions">
           <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando}>
@@ -243,6 +280,18 @@ const LeadsPage: React.FC = () => {
           </button>
         </p>
       )}
+
+      <div role="status">
+        {ultimaTroca && (
+          <p className="pf-alerta">
+            {ultimaTroca.lead.name} foi para “{STATUS_LABEL[ultimaTroca.para]}”
+            {status && status !== ultimaTroca.para ? ' e saiu deste filtro' : ''}.{' '}
+            <button type="button" className="pf-link" onClick={() => void desfazerTroca()} disabled={desfazendo}>
+              {desfazendo ? 'Desfazendo…' : 'Desfazer'}
+            </button>
+          </p>
+        )}
+      </div>
 
       <div className="table-container">
         <table className="data-table">

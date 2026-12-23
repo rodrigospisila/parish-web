@@ -4,7 +4,10 @@ import axios from 'axios';
 import { notify, confirm } from '../services/notification.service';
 import PatronSaintsManager, { usePatronSaints, PatronSaintsBadge } from '../components/PatronSaintsManager';
 import { avatarColor, initials } from '../components/SaintAvatar';
-import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton } from '../components/ui';
+import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton, LoadingState, ErrorState } from '../components/ui';
+import { getErrorMessage } from '../services/api';
+import { UFS } from './platform/platformShared';
+import { maskCep } from './MyPlanPage.billing';
 import './DiocesesPage.css';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -38,10 +41,18 @@ const dioceseToForm = (diocese: Diocese) => ({
   city: diocese.city,
   state: diocese.state,
   address: diocese.address,
-  zipCode: diocese.zipCode,
+  zipCode: maskCep(diocese.zipCode),
   phone: diocese.phone || '',
   email: diocese.email || '',
 });
+
+/** Busca sem acento e sem caixa ("sao jose" acha "São José"). */
+const normalizeText = (text: string | null | undefined) =>
+  (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** A carga do território gravou a cidade como endereço quando não havia: não repete no cartão. */
+const enderecoProprio = (address: string | null | undefined, city: string | null | undefined) =>
+  address && normalizeText(address.trim()) !== normalizeText((city ?? '').trim()) ? address : '';
 
 const DiocesesPage: React.FC = () => {
   const { user: currentUser } = useAuth();
@@ -49,6 +60,7 @@ const DiocesesPage: React.FC = () => {
   const isSystemAdmin = currentUser?.role === 'SYSTEM_ADMIN';
   const [dioceses, setDioceses] = useState<Diocese[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editingDiocese, setEditingDiocese] = useState<Diocese | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -65,6 +77,7 @@ const DiocesesPage: React.FC = () => {
   }, []);
 
   const fetchDioceses = async () => {
+    setLoadError(null);
     try {
       const token = localStorage.getItem('token');
       const response = await axios.get(`${API_URL}/dioceses`, {
@@ -72,8 +85,8 @@ const DiocesesPage: React.FC = () => {
       });
       setDioceses(response.data);
     } catch (error) {
-      console.error('Erro ao carregar dioceses:', error);
-      notify.error('Erro ao carregar dioceses');
+      // Falha ao carregar não pode virar "Nenhuma diocese encontrada"
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar as dioceses.'));
     } finally {
       setLoading(false);
     }
@@ -92,20 +105,19 @@ const DiocesesPage: React.FC = () => {
             formData,
             { headers: { Authorization: `Bearer ${token}` } }
           );
-          notify.success('Diocese atualizada com sucesso!');
+          notify.success('Diocese salva.');
         } else {
           await axios.post(`${API_URL}/dioceses`, formData, {
             headers: { Authorization: `Bearer ${token}` },
           });
-          notify.success('Diocese criada com sucesso!');
+          notify.success('Diocese cadastrada.');
         }
 
         setShowModal(false);
         resetForm();
         fetchDioceses();
-      } catch (error: any) {
-        console.error('Erro ao salvar diocese:', error);
-        notify.error(error.response?.data?.message || 'Erro ao salvar diocese');
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar a diocese.'));
       }
     });
   };
@@ -138,11 +150,10 @@ const DiocesesPage: React.FC = () => {
       await axios.delete(`${API_URL}/dioceses/${diocese.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      notify.success('Diocese excluída com sucesso!');
+      notify.success('Diocese excluída.');
       fetchDioceses();
-    } catch (error: any) {
-      console.error('Erro ao excluir diocese:', error);
-      notify.error(error.response?.data?.message || 'Erro ao excluir diocese');
+    } catch (error) {
+      notify.error(getErrorMessage(error, 'Não foi possível excluir a diocese.'));
     }
   };
 
@@ -159,21 +170,23 @@ const DiocesesPage: React.FC = () => {
     JSON.stringify(formData) !== JSON.stringify(editingDiocese ? dioceseToForm(editingDiocese) : EMPTY_FORM);
   const dialog = useDialog({ open: showModal, onClose: closeModal, isDirty: formDirty });
 
+  const term = normalizeText(searchTerm.trim());
   const filteredDioceses = dioceses.filter((diocese) =>
-    diocese.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    diocese.city.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    diocese.state.toLowerCase().includes(searchTerm.toLowerCase())
+    !term ||
+    normalizeText(diocese.name).includes(term) ||
+    normalizeText(diocese.city).includes(term) ||
+    normalizeText(diocese.state).includes(term)
   );
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  if (loading) return <LoadingState label="Carregando dioceses…" />;
 
   return (
     <div className="dioceses-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="diocese" /> Dioceses</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="diocese" />Dioceses</h1>
         {isSystemAdmin && (
           <button className="btn-primary" onClick={() => setShowModal(true)}>
-            + Nova Diocese
+            + Nova diocese
           </button>
         )}
       </div>
@@ -181,7 +194,7 @@ const DiocesesPage: React.FC = () => {
       <div className="filters">
         <input
           type="text"
-          placeholder="Buscar por nome, cidade ou estado..."
+          placeholder="Buscar por nome, cidade ou estado…"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="search-input"
@@ -189,9 +202,12 @@ const DiocesesPage: React.FC = () => {
         />
       </div>
 
+      {loadError && dioceses.length === 0 ? (
+        <ErrorState message={loadError} onRetry={fetchDioceses} />
+      ) : (
       <div className="dioceses-grid">
         {filteredDioceses.length === 0 ? (
-          <p className="no-results">Nenhuma diocese encontrada.</p>
+          <p className="no-results">{term ? 'Nenhuma diocese para essa busca.' : 'Nenhuma diocese cadastrada.'}</p>
         ) : (
           filteredDioceses.map((diocese) => (
             <div key={diocese.id} className="entity-card">
@@ -207,14 +223,18 @@ const DiocesesPage: React.FC = () => {
                 </div>
               </div>
               <div className="entity-card-body">
-                <div className="entity-field">
-                  <span className="entity-field-label">Endereço</span>
-                  <span className="entity-field-value">{diocese.address}</span>
-                </div>
-                <div className="entity-field">
-                  <span className="entity-field-label">CEP</span>
-                  <span className="entity-field-value">{diocese.zipCode}</span>
-                </div>
+                {enderecoProprio(diocese.address, diocese.city) && (
+                  <div className="entity-field">
+                    <span className="entity-field-label">Endereço</span>
+                    <span className="entity-field-value">{diocese.address}</span>
+                  </div>
+                )}
+                {diocese.zipCode && (
+                  <div className="entity-field">
+                    <span className="entity-field-label">CEP</span>
+                    <span className="entity-field-value">{diocese.zipCode}</span>
+                  </div>
+                )}
                 {diocese.phone && (
                   <div className="entity-field">
                     <span className="entity-field-label">Telefone</span>
@@ -234,7 +254,7 @@ const DiocesesPage: React.FC = () => {
                   Editar
                 </button>
                 <button className="entity-btn accent" onClick={() => setPatronTarget(diocese)}>
-                  🕊️ Padroeiro
+                  Padroeiro
                 </button>
                 {isSystemAdmin && (
                   <button className="entity-btn danger" onClick={() => handleDelete(diocese)}>
@@ -246,12 +266,13 @@ const DiocesesPage: React.FC = () => {
           ))
         )}
       </div>
+      )}
 
       {showModal && (
         <div className="modal-overlay" {...dialog.overlayProps}>
           <div className="modal-content" {...dialog.dialogProps}>
             <ModalCloseButton onClick={closeModal} />
-            <h2 {...dialog.titleProps}>{editingDiocese ? 'Editar Diocese' : 'Nova Diocese'}</h2>
+            <h2 {...dialog.titleProps}>{editingDiocese ? 'Editar diocese' : 'Nova diocese'}</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
                 <label htmlFor="diocese-nome">Nome *</label>
@@ -278,14 +299,19 @@ const DiocesesPage: React.FC = () => {
 
                 <div className="form-group">
                   <label htmlFor="diocese-estado">Estado *</label>
-                  <input
+                  <select
                     id="diocese-estado"
-                    type="text"
                     required
-                    maxLength={2}
-                    value={formData.state}
-                    onChange={(e) => setFormData({ ...formData, state: e.target.value.toUpperCase() })}
-                  />
+                    value={UFS.includes(formData.state) ? formData.state : ''}
+                    onChange={(e) => setFormData({ ...formData, state: e.target.value })}
+                  >
+                    <option value="">Selecione a UF</option>
+                    {UFS.map((uf) => (
+                      <option key={uf} value={uf}>
+                        {uf}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -301,13 +327,19 @@ const DiocesesPage: React.FC = () => {
               </div>
 
               <div className="form-group">
-                <label htmlFor="diocese-cep">CEP *</label>
+                {/* Na edição o CEP é opcional: a carga do território trouxe dioceses sem CEP */}
+                <label htmlFor="diocese-cep">{editingDiocese ? 'CEP' : 'CEP *'}</label>
                 <input
                   id="diocese-cep"
                   type="text"
-                  required
+                  inputMode="numeric"
+                  autoComplete="postal-code"
+                  required={!editingDiocese}
+                  pattern="\d{5}-\d{3}"
+                  title="Use o formato 00000-000"
+                  placeholder="00000-000"
                   value={formData.zipCode}
-                  onChange={(e) => setFormData({ ...formData, zipCode: e.target.value })}
+                  onChange={(e) => setFormData({ ...formData, zipCode: maskCep(e.target.value) })}
                 />
               </div>
 
@@ -336,7 +368,7 @@ const DiocesesPage: React.FC = () => {
                   Cancelar
                 </button>
                 <SubmitButton className="btn-submit" busy={salvar.busy}>
-                  {editingDiocese ? 'Atualizar' : 'Criar'}
+                  {editingDiocese ? 'Salvar' : 'Cadastrar'}
                 </SubmitButton>
               </div>
             </form>

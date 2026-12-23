@@ -461,7 +461,7 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
         <>
           {wideScope && (
             <p style={{ ...hintStyle, color: '#b45309' }}>
-              Os números abrangem todas as paróquias do seu escopo; o seletor de paróquia acima só restringe a lista de comunidades —
+              Os números abrangem todas as paróquias que você acompanha; o seletor de paróquia acima só restringe a lista de comunidades —
               escolha uma comunidade para ver só ela.
             </p>
           )}
@@ -541,7 +541,7 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
               </div>
               <p style={{ ...hintStyle, fontSize: '0.78rem', color: '#888' }}>
                 Novo = começou há até 3 meses · Em dia = contribuiu neste mês ou no anterior · Esfriando = 2 a 3 meses sem contribuir ·
-                Afastado = 4 a 12 meses · Inativo = mais de um ano · Nunca contribuiu = cadastrado sem contribuição. Clique num card
+                Afastado = 4 a 12 meses · Inativo = mais de um ano · Nunca contribuiu = cadastrado sem contribuição. Clique num cartão
                 para filtrar a lista.
               </p>
 
@@ -623,7 +623,7 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
           {rowsLoading && rows.length === 0 && !rowsError && <div className="loading">Carregando os dizimistas...</div>}
           {!rowsLoading && !rowsError && visibleRows.length === 0 && (
             <div className="empty-state">
-              {hasFilters ? 'Nenhum dizimista com esses filtros.' : 'Nenhum dizimista cadastrado neste escopo.'}
+              {hasFilters ? 'Nenhum dizimista com esses filtros.' : 'Nenhum dizimista cadastrado nestas comunidades.'}
             </div>
           )}
           {rows.length >= LIST_CAP && (
@@ -644,7 +644,7 @@ const RetentionTab: React.FC<RetentionTabProps> = ({ communities, parishIdParam,
                     <th title="Meses desde a última contribuição">Sem contribuir</th>
                     <th title="Meses com contribuição no histórico">Contribuindo</th>
                     <th>Último valor</th>
-                    <th title="Média dos últimos 6 meses com contribuição">Média 6m</th>
+                    <th title="Média dos últimos 6 meses com contribuição">Média de 6 meses</th>
                     <th title="3 últimos meses de referência comparados aos 3 anteriores">Tendência</th>
                     <th>Ação sugerida</th>
                     <th>Última ação</th>

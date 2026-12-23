@@ -3,7 +3,7 @@ import api from '../../../services/api';
 import { notify } from '../../../services/notification.service';
 import { DateInput } from '../../../components/DateInput';
 import { confirmAction } from '../../../components/ui';
-import { downloadBlob, formatBRL, friendlyError } from './financeShared';
+import { currentMonthBR, downloadBlob, formatBRL, friendlyError, monthLabel, todayBR } from './financeShared';
 import type { Campaign } from './CampaignsTab';
 
 /**
@@ -95,8 +95,6 @@ const TITHER_BADGE: Record<string, { label: string; color: string }> = {
 
 const TZ = 'America/Sao_Paulo';
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const todayIso = () => new Date().toLocaleDateString('sv-SE', { timeZone: TZ });
-const currentMonth = () => todayIso().slice(0, 7);
 
 /** ISO/datetime → 'AAAA-MM-DD' no fuso de Brasília; data-only passa direto (não perde um dia) */
 const isoDay = (value: string): string => (DATE_ONLY.test(value) ? value : new Date(value).toLocaleDateString('sv-SE', { timeZone: TZ }));
@@ -116,18 +114,9 @@ const formatDateTime = (value: string | null | undefined): string => {
   return parsed.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ });
 };
 
-/** 'AAAA-MM' → 'Agosto de 2026' */
-const monthLabel = (month: string | null | undefined): string => {
-  if (!month) return '—';
-  const [year, index] = month.split('-').map(Number);
-  if (!year || !index) return month;
-  const text = new Date(Date.UTC(year, index - 1, 15)).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  return text.charAt(0).toUpperCase() + text.slice(1);
-};
-
 /** Próximo mês, o atual e os 12 anteriores (do mais recente para o mais antigo) */
 const buildMonthOptions = (): Array<{ value: string; label: string }> => {
-  const [year, month] = currentMonth().split('-').map(Number);
+  const [year, month] = currentMonthBR().split('-').map(Number);
   const options: Array<{ value: string; label: string }> = [];
   for (let offset = 1; offset >= -12; offset -= 1) {
     const value = new Date(Date.UTC(year, month - 1 + offset, 1)).toISOString().slice(0, 7);
@@ -140,9 +129,9 @@ const buildMonthOptions = (): Array<{ value: string; label: string }> => {
 const emptyForm = (): PresentialForm => ({
   kind: 'TITHE',
   amount: '',
-  referenceMonth: currentMonth(),
+  referenceMonth: currentMonthBR(),
   method: 'CASH',
-  date: todayIso(),
+  date: todayBR(),
   campaignId: '',
   receiptNumber: '',
   note: '',
@@ -257,7 +246,7 @@ const PresentialTab: React.FC<PresentialTabProps> = ({ parishIdParam, onDataChan
     if (!selected) return [];
     const communityId = selected.community?.id ?? null;
     const memberParishId = selected.parishId ?? null;
-    const today = todayIso();
+    const today = todayBR();
     return campaigns.filter((campaign) => {
       if (campaign.expired) return false;
       if (campaign.startsAt && isoDay(campaign.startsAt) > today) return false;
@@ -523,7 +512,7 @@ const PresentialTab: React.FC<PresentialTabProps> = ({ parishIdParam, onDataChan
                 </select>
               </label>
               <label style={fieldStyle}>
-                Meio *
+                Forma de pagamento *
                 <select style={inputStyle} value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value as PresentialMethod })}>
                   {PRESENTIAL_METHODS.map((method) => (
                     <option key={method.value} value={method.value}>{method.label}</option>
@@ -532,7 +521,7 @@ const PresentialTab: React.FC<PresentialTabProps> = ({ parishIdParam, onDataChan
               </label>
               <label style={fieldStyle}>
                 Data *
-                <DateInput style={inputStyle} required max={todayIso()} value={form.date} onChange={(value) => setForm({ ...form, date: value })} />
+                <DateInput style={inputStyle} required max={todayBR()} value={form.date} onChange={(value) => setForm({ ...form, date: value })} />
               </label>
               <label style={fieldStyle}>
                 Campanha (opcional)
@@ -592,7 +581,7 @@ const PresentialTab: React.FC<PresentialTabProps> = ({ parishIdParam, onDataChan
                   <th>Tipo</th>
                   <th>Referência</th>
                   <th>Valor</th>
-                  <th>Meio</th>
+                  <th>Forma</th>
                   <th>Situação</th>
                   <th>Ações</th>
                 </tr>

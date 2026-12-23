@@ -68,6 +68,12 @@
   --parish-btn-warning-hover: #92400e;
   --parish-btn-muted-bg: #5f6b76;
   --parish-btn-muted-hover: #4a5563;
+  /* Ação secundária de cabeçalho/barra (Exportar, Importar, Atualizar):
+     contorno com texto azul (6,9:1). O cinza cheio parecia botão desabilitado. */
+  --parish-btn-outline-bg: #ffffff;
+  --parish-btn-outline-text: var(--parish-primary-strong);
+  --parish-btn-outline-border: #cfd8e3;
+  --parish-btn-outline-hover-bg: var(--parish-primary-soft);
 
   /* Texto de apoio (5,7:1 sobre branco) */
   --parish-text-muted: #5b6878;
@@ -86,6 +92,20 @@
   --parish-neutral-soft: #eef1f4;
   --parish-neutral-ink: #4a5563;
 
+  /* Superfícies, sombras e perigo: nomes para CSS novo no lugar de literais
+     (#fff, #e74c3c, #dc3545, box-shadow escrito à mão) */
+  --parish-surface: #ffffff;
+  --parish-danger: var(--parish-error);
+  --parish-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.08);
+  --parish-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.06);
+  /* Borda de campo (input, select, textarea): 3,3:1 sobre branco e 3,1:1 sobre
+     o fundo da página. #ddd/#e0e0e0 davam 1,4:1 e o campo some para quem enxerga pouco */
+  --parish-field-border: #838f9c;
+
+  /* Larguras de quebra (@media não aceita variável; use só estes dois números):
+     max-width: 768px = celular e tablet em pé; max-width: 1024px = tablet
+     deitado e notebook pequeno. */
+
   /* Foco de teclado e área mínima de toque */
   --parish-focus-ring: #0a84ff;
   --parish-touch-target: 44px;
@@ -103,6 +123,9 @@
   --parish-page-padding-mobile: 1rem;
   --parish-page-title-size: 2rem;
   --parish-page-title-size-mobile: 1.5rem;
+  /* Largura máxima das telas de formulário/configuração (Minha conta,
+     Minha paróquia, Segurança...). Telas de lista usam a largura toda. */
+  --parish-content-narrow: 960px;
 
   /* Camadas */
   --parish-z-modal: 1000;
@@ -143,6 +166,17 @@ select,
 textarea,
 optgroup {
   font-family: inherit;
+}
+
+/* Links no azul da marca, não no azul/roxo do navegador. :where() deixa a
+   especificidade em zero: qualquer regra de tela (menu, landing, botão-link)
+   continua vencendo. Só <a> com href (sem href o navegador já herda a cor). */
+:where(a[href]) {
+  color: var(--parish-primary-strong);
+}
+
+:where(a[href]:hover) {
+  color: var(--parish-navy);
 }
 
 /* Anel de foco para quem navega pelo teclado (não aparece no clique do mouse
@@ -206,6 +240,21 @@ code {
   box-shadow: none !important;
   transform: none !important;
   filter: none !important;
+}
+
+/* "×" dentro de etiquetas de filtro: no computador, ao menos 24×24 px (o
+   mínimo do critério 2.5.8); a margem negativa mantém a altura da etiqueta. */
+.remove-filter,
+.filter-remove,
+.side-group-remove,
+.cate-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  margin-top: -4px;
+  margin-bottom: -4px;
 }
 
 /* Área de toque dos botões de ícone no celular e no tablet (WDS-08): no

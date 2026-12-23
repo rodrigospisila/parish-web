@@ -399,8 +399,9 @@ export const SupportPage: React.FC = () => {
           quem convidou você.
         </li>
         <li>
-          <strong>Como excluo a minha conta?</strong> No aplicativo, em Perfil › Privacidade › Excluir minha
-          conta. Sem o aplicativo, veja <Link to="/excluir-conta">como pedir a exclusão</Link>.
+          <strong>Como baixo os meus dados ou excluo a minha conta?</strong> No aplicativo, em Perfil ›
+          Privacidade, você baixa os seus dados e exclui a conta (Excluir minha conta). No painel, use o menu
+          Privacidade. Sem o aplicativo, veja <Link to="/excluir-conta">como pedir a exclusão</Link>.
         </li>
       </ul>
     </Layout>

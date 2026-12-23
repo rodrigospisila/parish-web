@@ -21,6 +21,7 @@ const ChangePasswordPage: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -75,8 +76,9 @@ const ChangePasswordPage: React.FC = () => {
             <label htmlFor="cp-current">{forced ? 'Senha recebida da secretaria' : 'Senha atual'}</label>
             <input
               id="cp-current"
-              type="password"
+              type={showPasswords ? 'text' : 'password'}
               autoComplete="current-password"
+              autoFocus
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               required
@@ -87,7 +89,7 @@ const ChangePasswordPage: React.FC = () => {
             <label htmlFor="cp-new">Nova senha</label>
             <input
               id="cp-new"
-              type="password"
+              type={showPasswords ? 'text' : 'password'}
               autoComplete="new-password"
               minLength={MIN_LENGTH}
               value={newPassword}
@@ -104,7 +106,7 @@ const ChangePasswordPage: React.FC = () => {
             <label htmlFor="cp-confirm">Repita a nova senha</label>
             <input
               id="cp-confirm"
-              type="password"
+              type={showPasswords ? 'text' : 'password'}
               autoComplete="new-password"
               value={confirmation}
               onChange={(e) => setConfirmation(e.target.value)}
@@ -112,8 +114,17 @@ const ChangePasswordPage: React.FC = () => {
             />
           </div>
 
+          <button
+            type="button"
+            className="login-link-btn login-show-passwords"
+            aria-controls="cp-current cp-new cp-confirm"
+            onClick={() => setShowPasswords((value) => !value)}
+          >
+            {showPasswords ? 'Ocultar as senhas' : 'Mostrar as senhas'}
+          </button>
+
           <button type="submit" className="login-btn" disabled={saving} aria-busy={saving}>
-            {saving ? 'Salvando...' : 'Trocar a senha'}
+            {saving ? 'Salvando…' : 'Trocar a senha'}
           </button>
         </form>
 

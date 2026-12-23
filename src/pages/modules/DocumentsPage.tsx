@@ -10,6 +10,7 @@ import {
   useSubmitLock,
   SubmitButton,
   ErrorState,
+  EmptyState,
   CommunitySearchSelect,
 } from '../../components/ui';
 import './ModulePages.css';
@@ -158,7 +159,7 @@ const DocumentsPage: React.FC = () => {
             validUntil: civilDateToIso(form.validUntil),
           });
         }
-        notify.success(editingDoc ? 'Documento atualizado.' : 'Documento cadastrado!');
+        notify.success(editingDoc ? 'Documento atualizado.' : 'Documento cadastrado.');
         setShowModal(false);
         if (editingDoc && detail?.id === editingDoc.id) openDetail(editingDoc.id);
         fetchData();
@@ -181,7 +182,7 @@ const DocumentsPage: React.FC = () => {
           fileUrl: versionForm.fileUrl || undefined,
           notes: versionForm.notes || undefined,
         });
-        notify.success('Nova versão registrada!');
+        notify.success('Nova versão registrada.');
         setShowVersionModal(false);
         setVersionForm({ fileUrl: '', notes: '' });
         openDetail(detail.id);
@@ -195,7 +196,7 @@ const DocumentsPage: React.FC = () => {
   const handleArchive = async (doc: PastoralDocument, isArchived: boolean) => {
     try {
       await api.patch(`/documents/${doc.id}/archive`, { isArchived });
-      notify.success(isArchived ? 'Documento arquivado!' : 'Documento restaurado!');
+      notify.success(isArchived ? 'Documento arquivado.' : 'Documento restaurado.');
       if (detail?.id === doc.id) openDetail(doc.id);
       fetchData();
     } catch (error) {
@@ -208,7 +209,7 @@ const DocumentsPage: React.FC = () => {
     if (!confirmed) return;
     try {
       await api.delete(`/documents/${doc.id}`);
-      notify.success('Documento excluído!');
+      notify.success('Documento excluído.');
       if (detail?.id === doc.id) setDetail(null);
       fetchData();
     } catch (error) {
@@ -221,7 +222,7 @@ const DocumentsPage: React.FC = () => {
   const isExpired = (doc: PastoralDocument) =>
     !!doc.validUntil && civilDateInputValue(doc.validUntil) < civilDateInputValue(new Date());
 
-  if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
+  if (loading) return <div className="module-page"><div className="loading">Carregando…</div></div>;
 
   return (
     <div className="module-page">
@@ -264,7 +265,7 @@ const DocumentsPage: React.FC = () => {
               <th>Categoria</th>
               <th>Versão</th>
               <th>Validade</th>
-              <th>Status</th>
+              <th>Situação</th>
             </tr>
           </thead>
           <tbody>
@@ -299,7 +300,22 @@ const DocumentsPage: React.FC = () => {
             ))}
           </tbody>
         </table>
-        {documents.length === 0 && <div className="empty-state">Nenhum documento encontrado.</div>}
+        {documents.length === 0 && (
+          categoryFilter ? (
+            <EmptyState
+              title="Nenhum documento nesta categoria"
+              action={{ label: 'Ver todas as categorias', onClick: () => setCategoryFilter('') }}
+              compact
+            />
+          ) : (
+            <EmptyState
+              title="Nenhum documento cadastrado"
+              description="Guarde aqui atas, regimentos, ofícios e outros documentos, com a validade de cada um."
+              action={{ label: '+ Novo documento', onClick: () => openForm(null) }}
+              compact
+            />
+          )
+        )}
       </div>
       )}
 
@@ -369,7 +385,7 @@ const DocumentsPage: React.FC = () => {
                     onChange={(communityId) => setForm({ ...form, communityId })}
                     placeholder="Paróquia inteira"
                     allOption
-                    searchPlaceholder="Buscar comunidade..."
+                    searchPlaceholder="Buscar comunidade…"
                     selectedLabel={editingDoc?.communityId ? 'Comunidade atual' : undefined}
                   />
                 </div>

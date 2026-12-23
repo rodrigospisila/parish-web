@@ -259,6 +259,8 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       }
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível responder o pedido'));
+      // O pedido pode ter sido encerrado pelo servidor ou respondido por outra pessoa
+      void loadJoinRequests();
     } finally {
       setJoinBusy(null);
     }
@@ -411,7 +413,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         },
         { headers: { Authorization: `Bearer ${token}` } },
       );
-      notify.success('Integrante adicionado ao grupo!');
+      notify.success('Integrante adicionado ao grupo.');
       setGroupMemberToAdd('');
       setGroupMemberRole('Membro');
       fetchGroups();
@@ -477,7 +479,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      notify.success('Grupo criado!');
+      notify.success('Grupo criado.');
       setShowAddGroupModal(false);
       setGroupFormData({ name: '', description: '' });
       fetchGroups();
@@ -509,7 +511,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      notify.success('Grupo atualizado!');
+      notify.success('Grupo atualizado.');
       setShowEditGroupModal(false);
       setEditingGroup(null);
       setGroupFormData({ name: '', description: '' });
@@ -610,7 +612,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
       await linkEventToPastoral(eventResponse.data.id);
 
-      notify.success('Reunião criada com sucesso!');
+      notify.success('Reunião criada.');
       setShowAddMeetingModal(false);
       setMeetingFormData({ title: '', description: '', date: '', location: '' });
       fetchMeetings(pastoral.community.id);
@@ -658,7 +660,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
       await linkEventToPastoral(eventResponse.data.id);
 
-      notify.success('Atividade criada com sucesso!');
+      notify.success('Atividade criada.');
       setShowAddActivityModal(false);
       setActivityFormData({
         title: '',
@@ -716,7 +718,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
       await fetchPastoralDetails();
       setShowEditPastoralModal(false);
-      notify.success('Pastoral atualizada com sucesso!');
+      notify.success('Pastoral atualizada.');
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível atualizar a pastoral'));
     }
@@ -752,7 +754,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
       );
 
       await fetchPastoralDetails();
-      notify.success(`Pastoral ${isCurrentlyActive ? 'desativada' : 'ativada'} com sucesso!`);
+      notify.success(`Pastoral ${isCurrentlyActive ? 'desativada' : 'ativada'}.`);
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível mudar a situação da pastoral'));
     }
@@ -808,7 +810,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
 
       setShowEditRoleModal(false);
       setEditingMember(null);
-      notify.success('Função atualizada com sucesso!');
+      notify.success('Função atualizada.');
       await fetchPastoralDetails();
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível atualizar a função'));
@@ -843,7 +845,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
-      notify.success('Membro adicionado com sucesso!');
+      notify.success('Membro adicionado.');
       setShowAddMemberModal(false);
       setSelectedMemberId('');
       setMemberRole('Membro');
@@ -876,7 +878,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
       });
 
-      notify.success('Membro removido com sucesso!');
+      notify.success('Membro removido.');
       fetchPastoralDetails();
       fetchAllMembers();
       // A API também tira a pessoa dos grupos desta pastoral
@@ -945,7 +947,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
   if (loading) {
     return (
       <div className="pastorals-page community-pastoral-page">
-        <p>Carregando...</p>
+        <p>Carregando…</p>
       </div>
     );
   }
@@ -1222,7 +1224,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   aria-pressed={memberViewMode === 'cards'}
                   onClick={() => setMemberViewMode('cards')}
                 >
-                  Cards
+                  Cartões
                 </button>
                 <button
                   type="button"
@@ -1777,7 +1779,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 onChange={(event) =>
                   setMeetingFormData({ ...meetingFormData, title: event.target.value })
                 }
-                placeholder="Ex: Reunião mensal"
+                placeholder="Ex.: Reunião mensal"
                 required
               />
             </div>
@@ -1800,7 +1802,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 communityId={pastoral?.community.id}
                 value={meetingFormData.location}
                 onChange={(location) => setMeetingFormData({ ...meetingFormData, location })}
-                placeholder="Ex: Salão paroquial"
+                placeholder="Ex.: Salão paroquial"
               />
             </div>
             <div className="form-group">
@@ -1812,7 +1814,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   setMeetingFormData({ ...meetingFormData, description: event.target.value })
                 }
                 rows={3}
-                placeholder="Descreva a pauta da reunião..."
+                placeholder="Descreva a pauta da reunião…"
               />
             </div>
             <div className="modal-actions ui-modal-footer">
@@ -1846,7 +1848,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 onChange={(event) =>
                   setActivityFormData({ ...activityFormData, title: event.target.value })
                 }
-                placeholder="Ex: Visita aos enfermos"
+                placeholder="Ex.: Visita aos enfermos"
                 required
               />
             </div>
@@ -1878,7 +1880,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 communityId={pastoral?.community.id}
                 value={activityFormData.location}
                 onChange={(location) => setActivityFormData({ ...activityFormData, location })}
-                placeholder="Ex: Hospital Regional"
+                placeholder="Ex.: Hospital Regional"
               />
             </div>
             <div className="form-group">
@@ -1890,7 +1892,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   setActivityFormData({ ...activityFormData, description: event.target.value })
                 }
                 rows={3}
-                placeholder="Descreva a atividade..."
+                placeholder="Descreva a atividade…"
               />
             </div>
             <div className="modal-actions ui-modal-footer">
@@ -1924,7 +1926,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 onChange={(event) =>
                   setGroupFormData({ ...groupFormData, name: event.target.value })
                 }
-                placeholder="Ex: Coral, Ministros da Eucaristia"
+                placeholder="Ex.: Coral, Ministros da Eucaristia"
                 required
               />
             </div>
@@ -1937,7 +1939,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   setGroupFormData({ ...groupFormData, description: event.target.value })
                 }
                 rows={3}
-                placeholder="Descreva o grupo..."
+                placeholder="Descreva o grupo…"
               />
             </div>
             <div className="modal-actions ui-modal-footer">
@@ -2016,7 +2018,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                   setEditFormData({ ...editFormData, description: event.target.value })
                 }
                 rows={3}
-                placeholder="Descreva a pastoral..."
+                placeholder="Descreva a pastoral…"
               />
             </div>
             <div className="form-group">
@@ -2038,7 +2040,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 value={editFormData.notes}
                 onChange={(event) => setEditFormData({ ...editFormData, notes: event.target.value })}
                 rows={2}
-                placeholder="Informações adicionais..."
+                placeholder="Informações adicionais…"
               />
             </div>
             <div className="modal-actions ui-modal-footer">
@@ -2124,7 +2126,7 @@ const CommunityPastoralDetailsPage: React.FC = () => {
                 value={selectedMemberId}
                 onChange={setSelectedMemberId}
                 placeholder="Selecione um membro"
-                searchPlaceholder="Buscar membro pelo nome..."
+                searchPlaceholder="Buscar membro pelo nome…"
               />
               {allMembersError ? (
                 <ErrorState

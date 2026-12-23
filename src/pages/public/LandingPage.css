@@ -24,7 +24,12 @@
 }
 
 .lp a { color: var(--lp-blue); }
-.lp :focus-visible { outline: 3px solid var(--lp-gold); outline-offset: 2px; }
+.lp :focus-visible { outline: 3px solid var(--lp-blue); outline-offset: 2px; }
+/* Azul some no fundo escuro: ali o anel fica dourado */
+.lp-skip:focus-visible,
+.lp-header :focus-visible,
+.lp-hero :focus-visible,
+.lp-footer :focus-visible { outline-color: var(--lp-gold); }
 .lp-sr {
   position: absolute !important;
   width: 1px;
@@ -118,7 +123,7 @@
 .lp-btn-ghost:hover:not(:disabled) { border-color: #fff; background: rgba(255, 255, 255, 0.08); }
 .lp-btn-outline { background: #fff; color: var(--lp-blue); border-color: var(--lp-blue); }
 .lp-btn-outline:hover:not(:disabled) { background: #eef5fd; }
-.lp-btn-mini { min-height: 38px; padding: 6px 12px; font-size: 0.9rem; border-radius: 10px; }
+.lp-btn-mini { min-height: 44px; padding: 6px 12px; font-size: 0.9rem; border-radius: 10px; }
 .lp-btn-largo { width: 100%; }
 
 /* ── Herói ── */
@@ -210,7 +215,7 @@
   padding: 8px 18px;
   border-radius: 999px;
   cursor: pointer;
-  min-height: 40px;
+  min-height: 44px;
 }
 .lp-ciclo button.on { background: var(--lp-navy); color: #fff; }
 .lp-ciclo-selo {
@@ -277,12 +282,12 @@
   min-width: 0;
   min-height: 48px;
   padding: 10px 14px;
-  border: 2px solid var(--lp-border);
+  border: 2px solid var(--parish-field-border);
   border-radius: 12px;
   font: inherit;
   font-size: 1rem;
 }
-.lp-find-form input:focus { border-color: var(--lp-blue); outline: none; }
+.lp-find-form input:focus { border-color: var(--lp-blue); }
 .lp-find-lugares ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .lp-find-lugar {
   width: 100%;
@@ -315,12 +320,12 @@
 .lp-find-filtro input {
   min-height: 44px;
   padding: 8px 12px;
-  border: 2px solid var(--lp-border);
+  border: 2px solid var(--parish-field-border);
   border-radius: 12px;
   font: inherit;
   font-size: 1rem;
 }
-.lp-find-filtro input:focus { border-color: var(--lp-blue); outline: none; }
+.lp-find-filtro input:focus { border-color: var(--lp-blue); }
 /* Lista longa (cidade grande) rola dentro da seção, sem empurrar o resto da página */
 .lp-find-lista--longa { max-height: min(70vh, 560px); overflow-y: auto; padding-right: 4px; }
 .lp-find-limpar {
@@ -353,7 +358,7 @@
   font-weight: 400;
   font-size: 1rem;
   color: var(--lp-ink);
-  border: 1px solid #c9d2db;
+  border: 1px solid var(--parish-field-border);
   border-radius: 10px;
   padding: 10px 12px;
   min-height: 44px;
@@ -363,7 +368,7 @@
 .lp-field textarea { resize: vertical; }
 .lp-field input:focus,
 .lp-field select:focus,
-.lp-field textarea:focus { border-color: var(--lp-blue); outline: 2px solid rgba(7, 90, 169, 0.2); }
+.lp-field textarea:focus { border-color: var(--lp-blue); }
 .lp-hp { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
 .lp-consent { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 12px; font-size: 0.92rem; color: #3e4c59; }
 .lp-consent input { margin-top: 4px; width: 18px; height: 18px; flex: 0 0 auto; }
@@ -541,7 +546,7 @@
 .lp .lp-grupos-nav a {
   display: inline-flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 44px;
   padding: 6px 14px;
   border-radius: 999px;
   background: #fff;
@@ -569,7 +574,8 @@
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  /* 300 px: no máximo 3 colunas legíveis no computador; min() evita estourar no celular estreito */
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 14px;
 }
 .lp-recurso { background: #f8fafc; border: 1px solid #e3e8ef; border-radius: 14px; padding: 16px; }

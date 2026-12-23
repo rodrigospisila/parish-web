@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import api, { getErrorMessage } from '../services/api';
 import { notify } from '../services/notification.service';
-import { useDialog } from './ui';
+import { saveBlob, useDialog } from './ui';
 
 /** Com responseType 'blob' o erro do backend também vem como Blob — recupera a mensagem real. */
 export const blobErrorMessage = async (error: any, fallback: string): Promise<string> => {
@@ -80,14 +80,10 @@ const SacramentCertificateDialog: React.FC<Props> = ({ path, personName, sacrame
         header === 'CERTIDAO' || header === 'DECLARACAO' ? (header as DocumentKind) : hasNumbering ? 'CERTIDAO' : 'DECLARACAO';
       const disposition = String(res.headers?.['content-disposition'] ?? '');
       const serverName = disposition.match(/filename="?([^";]+)"?/i)?.[1];
-      const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = serverName || `${kind === 'CERTIDAO' ? 'certidao' : 'declaracao'}_${slug(personName)}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(
+        new Blob([res.data], { type: 'application/pdf' }),
+        serverName || `${kind === 'CERTIDAO' ? 'certidao' : 'declaracao'}_${slug(personName)}.pdf`,
+      );
       if (kind === 'CERTIDAO') {
         notify.success('Certidão emitida.');
         onClose();

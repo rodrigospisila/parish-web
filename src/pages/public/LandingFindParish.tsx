@@ -88,6 +88,37 @@ function juntarLugaresIguais(hits: GeoHit[]): GeoHit[] {
   return hits.filter((h) => porRotulo.get(semAcento(h.label.trim())) === h);
 }
 
+/** Última busca desta aba: quem vai para /reivindicar e volta pelo navegador reencontra a lista. */
+const CHAVE_BUSCA = 'parish:landing-busca';
+
+interface BuscaSalva {
+  q: string;
+  lugar: GeoHit;
+  paroquias: ParishGroup[];
+  truncado: boolean;
+}
+
+function lerBuscaSalva(): BuscaSalva | null {
+  try {
+    const raw = sessionStorage.getItem(CHAVE_BUSCA);
+    const b: unknown = raw ? JSON.parse(raw) : null;
+    if (!b || typeof b !== 'object') return null;
+    const s = b as Partial<BuscaSalva>;
+    if (typeof s.q !== 'string' || !s.lugar || typeof s.lugar.label !== 'string' || !Array.isArray(s.paroquias)) return null;
+    return { q: s.q, lugar: s.lugar, paroquias: s.paroquias, truncado: s.truncado === true };
+  } catch {
+    return null;
+  }
+}
+
+function salvarBusca(busca: BuscaSalva) {
+  try {
+    sessionStorage.setItem(CHAVE_BUSCA, JSON.stringify(busca));
+  } catch {
+    // Sem sessionStorage (ou cheio): a busca só não volta ao retornar à página
+  }
+}
+
 const km = (v: number | null) => (v === null ? '' : v < 1 ? 'menos de 1 km' : `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} km`);
 
 interface Props {
@@ -96,11 +127,12 @@ interface Props {
 }
 
 const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
-  const [q, setQ] = useState('');
+  const [salva] = useState(lerBuscaSalva);
+  const [q, setQ] = useState(salva?.q ?? '');
   const [lugares, setLugares] = useState<GeoHit[] | null>(null);
-  const [lugar, setLugar] = useState<GeoHit | null>(null);
-  const [paroquias, setParoquias] = useState<ParishGroup[] | null>(null);
-  const [truncado, setTruncado] = useState(false);
+  const [lugar, setLugar] = useState<GeoHit | null>(salva?.lugar ?? null);
+  const [paroquias, setParoquias] = useState<ParishGroup[] | null>(salva?.paroquias ?? null);
+  const [truncado, setTruncado] = useState(salva?.truncado ?? false);
   const [filtro, setFiltro] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
@@ -123,8 +155,10 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
         timeout: 15_000,
       });
       const rows: NearbyCommunity[] = Array.isArray(data?.communities) ? data.communities : [];
-      setParoquias(agrupar(rows));
+      const grupos = agrupar(rows);
+      setParoquias(grupos);
       setTruncado(data?.truncated === true);
+      salvarBusca({ q: q.trim() || hit.label, lugar: hit, paroquias: grupos, truncado: data?.truncated === true });
     } catch (e) {
       setParoquias(null);
       setTruncado(false);
@@ -171,6 +205,13 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
     }
   };
 
+  /** Lugar sem igreja cadastrada (ou não encontrado): leva ao pedido de demonstração já com a cidade */
+  const pedirInclusao = (onde: string) =>
+    onPick({
+      city: onde.split(',')[0].trim() || undefined,
+      message: `Não achei a minha paróquia na busca por "${onde}". Quero incluí-la no Parish.`,
+    });
+
   const termo = semAcento(filtro.trim());
   const paroquiasVisiveis = paroquias
     ? termo
@@ -205,7 +246,12 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
 
       <div aria-live="polite">
         {lugares && lugares.length === 0 && (
-          <p className="lp-muted">Não achamos esse lugar. Tente só o nome da cidade e a UF.</p>
+          <>
+            <p className="lp-muted">Não achamos esse lugar. Tente só o nome da cidade e a UF.</p>
+            <button type="button" className="lp-btn lp-btn-outline lp-btn-mini" onClick={() => pedirInclusao(q.trim())}>
+              Pedir para incluir minha paróquia
+            </button>
+          </>
         )}
         {lugares && lugares.length > 1 && (
           <div className="lp-find-lugares">
@@ -227,8 +273,13 @@ const LandingFindParish: React.FC<Props> = ({ onPick, appLinks }) => {
             <p className="lp-muted">
               {paroquias.length
                 ? `${paroquias.length} ${paroquias.length === 1 ? 'paróquia' : 'paróquias'} com igrejas a até ${RAIO_KM} km de ${lugar.label.split(',')[0]}:`
-                : `Nenhuma igreja cadastrada a até ${RAIO_KM} km deste ponto. Peça uma demonstração que nós incluímos a sua paróquia.`}
+                : `Nenhuma igreja cadastrada a até ${RAIO_KM} km deste ponto. Peça e nós incluímos a sua paróquia.`}
             </p>
+            {paroquias.length === 0 && (
+              <button type="button" className="lp-btn lp-btn-primary lp-btn-mini" onClick={() => pedirInclusao(lugar.label)}>
+                Pedir para incluir minha paróquia
+              </button>
+            )}
             {truncado && (
               <p className="lp-muted">Há mais igrejas nesta região. Se não achar a sua paróquia, busque pelo bairro.</p>
             )}

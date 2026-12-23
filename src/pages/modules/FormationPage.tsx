@@ -14,6 +14,8 @@ import {
   SubmitButton,
   confirmAction,
   ErrorState,
+  EmptyState,
+  saveBlob,
 } from '../../components/ui';
 import './ModulePages.css';
 
@@ -187,7 +189,7 @@ const FormationPage: React.FC = () => {
             description: trackForm.description.trim() || undefined,
           });
         }
-        notify.success(editingTrack ? 'Trilha atualizada.' : 'Trilha criada!');
+        notify.success(editingTrack ? 'Trilha atualizada.' : 'Trilha criada.');
         setShowTrackModal(false);
         fetchData();
       } catch (error) {
@@ -251,7 +253,7 @@ const FormationPage: React.FC = () => {
             requiredForRole: courseForm.requiredForRole.trim() || undefined,
           });
         }
-        notify.success(editingCourse ? 'Curso atualizado.' : 'Curso criado!');
+        notify.success(editingCourse ? 'Curso atualizado.' : 'Curso criado.');
         setShowCourseModal(false);
         if (editingCourse && selectedCourse?.id === editingCourse.id) {
           setSelectedCourse({ ...selectedCourse, name: courseForm.name.trim() });
@@ -291,7 +293,7 @@ const FormationPage: React.FC = () => {
     await enrollLock.run(async () => {
       try {
         await api.post(`/formation/courses/${selectedCourse.id}/enroll`, { memberId: enrollMemberId });
-        notify.success('Participante inscrito!');
+        notify.success('Participante inscrito.');
         setShowEnrollModal(false);
         setEnrollMemberId('');
         refreshDetail();
@@ -316,7 +318,7 @@ const FormationPage: React.FC = () => {
     await completeLock.run(async () => {
       try {
         await api.patch(`/formation/enrollments/${completeTarget.enrollmentId}/complete`, { date: completeDate });
-        notify.success('Formação concluída!');
+        notify.success('Formação concluída.');
         setCompleteTarget(null);
         refreshDetail();
       } catch (error) {
@@ -365,12 +367,10 @@ const FormationPage: React.FC = () => {
         responseType: 'blob',
         timeout: 120_000,
       });
-      const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `certificado_${memberName.replace(/\s+/g, '_').toLowerCase()}.pdf`;
-      link.click();
-      URL.revokeObjectURL(url);
+      saveBlob(
+        new Blob([res.data], { type: 'application/pdf' }),
+        `certificado_${memberName.replace(/\s+/g, '_').toLowerCase()}.pdf`,
+      );
       // Emitir o certificado trava "Desfazer conclusão": atualiza a tabela
       if (selectedCourse) void openCourse(selectedCourse);
     } catch (error) {
@@ -380,12 +380,12 @@ const FormationPage: React.FC = () => {
 
   const formatDate = (value?: string | null) => (value ? new Date(value).toLocaleDateString('pt-BR') : '—');
 
-  if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
+  if (loading) return <div className="module-page"><div className="loading">Carregando…</div></div>;
 
   return (
     <div className="module-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="biblia" /> Formação de Agentes</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="ministro" /> Formação de Agentes</h1>
         {(canManageTracks || canManageCourses) && (
           <div className="header-actions">
             {canManageTracks && (
@@ -437,7 +437,7 @@ const FormationPage: React.FC = () => {
                   <strong>Validade:</strong>{' '}
                   {course.validityMonths ? `${course.validityMonths} meses (renovável)` : 'não expira'}
                 </p>
-                <p><span className="status-badge blue">{course._count.enrollments} inscritos</span></p>
+                <p><span className="status-badge blue">{course._count.enrollments} {course._count.enrollments === 1 ? 'inscrito' : 'inscritos'}</span></p>
                 <div className="card-footer">
                   <button className="btn-small" onClick={() => openCourse(course)}>Abrir curso</button>
                   {canManageCourses && (
@@ -450,7 +450,14 @@ const FormationPage: React.FC = () => {
               </div>
             ))}
           </div>
-          {courses.length === 0 && <div className="empty-state">Nenhum curso de formação cadastrado.</div>}
+          {courses.length === 0 && (
+            <EmptyState
+              title="Nenhum curso de formação cadastrado"
+              description="Cadastre os cursos que os agentes de pastoral precisam fazer e acompanhe quem já concluiu."
+              action={canManageCourses ? { label: '+ Curso', onClick: () => openCourseModal(null) } : undefined}
+              compact
+            />
+          )}
 
           {selectedCourse && (
             <div ref={coursePanelRef} className="detail-panel">
@@ -466,7 +473,7 @@ const FormationPage: React.FC = () => {
                   <thead>
                     <tr>
                       <th>Participante</th>
-                      <th>Status</th>
+                      <th>Situação</th>
                       <th>Conclusão</th>
                       <th>Validade</th>
                       <th>Ações</th>
@@ -548,7 +555,14 @@ const FormationPage: React.FC = () => {
               ))}
             </tbody>
           </table>
-          {tracks.length === 0 && <div className="empty-state">Nenhuma trilha de formação cadastrada.</div>}
+          {tracks.length === 0 && (
+            <EmptyState
+              title="Nenhuma trilha de formação cadastrada"
+              description="A trilha reúne os cursos de um mesmo caminho de formação (ex.: ministros da Eucaristia)."
+              action={canManageTracks ? { label: '+ Trilha', onClick: () => openTrackModal(null) } : undefined}
+              compact
+            />
+          )}
         </div>
       )}
 
@@ -586,7 +600,7 @@ const FormationPage: React.FC = () => {
               ))}
             </tbody>
           </table>
-          {pending.length === 0 && <div className="empty-state">Nenhuma pendência — todos os agentes com formação em dia. 🎉</div>}
+          {pending.length === 0 && <EmptyState title="Nenhuma pendência" description="Todos os agentes estão com a formação em dia." compact />}
         </div>
       )}
 

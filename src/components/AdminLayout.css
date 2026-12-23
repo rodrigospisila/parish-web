@@ -1,12 +1,12 @@
 .admin-layout {
   display: flex;
   min-height: 100vh;
-  background-color: #f5f6f8;
+  background-color: var(--parish-canvas);
 }
 
 .sidebar {
   width: 264px;
-  background: linear-gradient(180deg, #17324d 0%, #0b1c2c 100%);
+  background: linear-gradient(180deg, var(--parish-navy) 0%, var(--parish-navy-deep) 100%);
   color: white;
   display: flex;
   flex-direction: column;
@@ -134,16 +134,15 @@
 /* ===== Navegação ===== */
 .sidebar-nav {
   flex: 1;
-  padding: 0.75rem 0.6rem 1rem;
+  /* Folga no pé do tamanho do esmaecido do rodapé (.sidebar-footer::before): no fim da
+     rolagem ele cai sobre espaço vazio, e não sobre o último item */
+  padding: 0.75rem 0.6rem 2.75rem;
   overflow-y: auto;
+  /* O item ativo trazido à vista (scrollIntoView) para longe do esmaecido do pé do menu */
+  scroll-padding-block: 3rem;
   /* Barra de rolagem fina no tema escuro (Firefox) */
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.32) transparent;
-  /* Sombra no pé do menu enquanto há itens abaixo: a primeira camada acompanha o
-     conteúdo e cobre a sombra quando a rolagem chega ao fim */
-  background:
-    linear-gradient(to top, #0c1e2f 30%, rgba(12, 30, 47, 0)) bottom / 100% 32px no-repeat local,
-    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0)) bottom / 100% 14px no-repeat scroll;
 }
 
 /* Barra de rolagem fina no tema escuro (Chrome/Edge) */
@@ -408,8 +407,22 @@
 
 /* ===== Rodapé / sair ===== */
 .sidebar-footer {
+  position: relative;
   padding: 0.9rem 1.1rem;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Itens que continuam abaixo esmaecem ao chegar no rodapé: mostra que o menu rola
+   (a sombra escura antiga sumia no azul do menu) */
+.sidebar-footer::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 2.5rem;
+  background: linear-gradient(to bottom, rgba(12, 30, 47, 0), #0c1e2f);
+  pointer-events: none;
 }
 
 .logout-btn {
@@ -430,8 +443,8 @@
 }
 
 .logout-btn:hover {
-  background-color: #e74c3c;
-  border-color: #e74c3c;
+  background-color: var(--parish-danger);
+  border-color: var(--parish-danger);
   color: white;
 }
 
@@ -532,12 +545,19 @@
   .sidebar.is-open .sidebar-nav {
     max-height: none;
     overflow: visible;
-    /* Sem rolagem própria no celular: sem a sombra de "há mais itens" */
-    background: none;
+    padding-bottom: 1rem;
   }
 
-  .nav-link {
-    min-height: 44px;
+  /* Sem rolagem própria no celular: sem o esmaecido de "há mais itens" */
+  .sidebar-footer::before {
+    display: none;
+  }
+
+  /* Área de toque de 44 px também no "Recursos do plano" e no "Sair da conta" */
+  .nav-link,
+  .nav-plan-group > summary.nav-section-label--plan,
+  .logout-btn {
+    min-height: var(--parish-touch-target);
   }
 
   .main-content {

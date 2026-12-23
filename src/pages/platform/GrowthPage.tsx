@@ -96,8 +96,8 @@ const GrowthPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="membros" /> Crescimento
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="membros" />Crescimento
         </h1>
         <div className="header-actions">
           <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando}>

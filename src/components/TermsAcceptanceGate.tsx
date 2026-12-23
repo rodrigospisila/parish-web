@@ -21,7 +21,7 @@ const secondaryButton: React.CSSProperties = {
 const fieldStyle: React.CSSProperties = {
   width: '100%',
   padding: '0.55rem 0.7rem',
-  border: '1px solid #c5d0dc',
+  border: '1px solid var(--parish-field-border)',
   borderRadius: 8,
   marginTop: 4,
 };
@@ -185,7 +185,7 @@ const TermsAcceptanceGate: React.FC = () => {
                   cursor: checked && !busy ? 'pointer' : 'not-allowed',
                 }}
               >
-                {busy ? 'Registrando...' : 'Aceitar e continuar'}
+                {busy ? 'Registrando…' : 'Aceitar e continuar'}
               </button>
             </div>
             {!checked && (
@@ -256,7 +256,7 @@ const TermsAcceptanceGate: React.FC = () => {
                   cursor: confirmed && !busy ? 'pointer' : 'not-allowed',
                 }}
               >
-                {busy ? 'Excluindo...' : 'Excluir definitivamente'}
+                {busy ? 'Excluindo…' : 'Excluir definitivamente'}
               </button>
             </div>
           </form>

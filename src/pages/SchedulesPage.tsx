@@ -17,6 +17,7 @@ import {
   LoadingState,
   ErrorState,
   CommunitySearchSelect,
+  saveBlob,
 } from '../components/ui';
 import { getEventTypeLabel } from '../constants/eventOptions';
 import './SchedulesPage.css';
@@ -566,6 +567,20 @@ const scheduleUpcomingUntilMs = (schedule: ScheduleWhen) => {
   return scheduleStartMs(schedule);
 };
 
+/**
+ * Por que a equipe da escala não pode mudar agora (a API recusa escalar, convocar e
+ * substituir em escala que não está aberta ou que já começou). `null` = pode.
+ */
+const teamLockedReason = (schedule: ScheduleWhen & { status: ScheduleStatus }) => {
+  if (schedule.status !== 'OPEN') {
+    return `Esta escala está ${scheduleStatusMap[schedule.status].label.toLowerCase()}: mude a situação para "Aberta" para alterar a equipe.`;
+  }
+  if (scheduleUpcomingUntilMs(schedule) < Date.now()) {
+    return 'Esta escala já começou: a equipe não pode mais ser alterada.';
+  }
+  return null;
+};
+
 const toShortDate = (value: string) =>
   new Date(value).toLocaleDateString('pt-BR', {
     // Date-only fica em UTC; timestamp real (ex.: createdAt de troca) no local
@@ -822,6 +837,8 @@ const SchedulesPage: React.FC = () => {
   const [rotationLoading, setRotationLoading] = useState(false);
   // Vagas definidas na geração do rodízio: scheduleId -> (communityPastoralId -> vagas)
   const [rotationSlots, setRotationSlots] = useState<Record<string, Record<string, number>>>({});
+  // Vagas mexidas depois da prévia: publicar agora gravaria nomes que a pessoa não viu
+  const [rotationPreviewStale, setRotationPreviewStale] = useState(false);
   // Casais juntos (aplica nas pastorais com a regra ativa)
   const [rotationCouples, setRotationCouples] = useState(true);
 
@@ -839,6 +856,8 @@ const SchedulesPage: React.FC = () => {
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
   // Travas contra clique duplo: criar escala e ações na linha do escalado
   const createScheduleLock = useSubmitLock();
+  // Criação em vários dias: quantas já foram, para o botão mostrar "Cadastrando 3 de 9…"
+  const [createProgress, setCreateProgress] = useState<{ done: number; total: number } | null>(null);
   const assignmentActionLock = useSubmitLock();
   // Respostas fora de ordem (troca rápida de mês/período): só a última grava
   const latestOverview = useLatestRequest();
@@ -1025,14 +1044,7 @@ const SchedulesPage: React.FC = () => {
         timeout: 120_000,
       });
 
-      const url = window.URL.createObjectURL(response.data);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `escala-${params.from?.slice(0, 10) || 'periodo'}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
+      saveBlob(response.data, `escala-${params.from?.slice(0, 10) || 'periodo'}.pdf`);
     } catch (error: any) {
       notify.error(getErrorMessage(error, 'Não foi possível gerar o PDF da escala'));
     } finally {
@@ -1177,6 +1189,9 @@ const SchedulesPage: React.FC = () => {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     return events
+      // Só é pendência o evento com pastoral vinculada (reunião, festa ou retiro sem pastoral
+      // não terá escala); os demais continuam disponíveis em "Nova escala"
+      .filter((event) => (event.eventPastorals?.length ?? 0) > 0)
       // Permanece pendente enquanto houver DIA do evento sem escala
       .filter((event) => {
         const done = scheduledDaysByEvent.get(event.id);
@@ -1245,7 +1260,7 @@ const SchedulesPage: React.FC = () => {
         { date: item.date },
         { headers },
       );
-      notify.success('Escala criada! Agora escale os membros.');
+      notify.success('Escala criada. Agora escale os membros.');
       setFixedPendingMonth((prev) =>
         prev.filter(
           (pending) =>
@@ -1305,7 +1320,7 @@ const SchedulesPage: React.FC = () => {
       if (failed > 0) {
         notify.warning(`${created} escala(s) criada(s); ${failed} falharam.`);
       } else {
-        notify.success(`${created} escala(s) criada(s)! Agora escale os membros de cada uma.`);
+        notify.success(`${created} escala(s) criada(s). Agora escale os membros de cada uma.`);
       }
       await fetchData();
     } catch (error: any) {
@@ -1393,7 +1408,7 @@ const SchedulesPage: React.FC = () => {
         },
         { headers },
       );
-      notify.success('Escala de serviço contínuo criada!');
+      notify.success('Escala de serviço contínuo criada.');
       setShowStandaloneModal(false);
       resetStandaloneForm();
       fetchData();
@@ -1443,6 +1458,7 @@ const SchedulesPage: React.FC = () => {
       .filter((override) => override.settings.length > 0);
 
   const setRotationSlot = (scheduleId: string, communityPastoralId: string, value: number) => {
+    setRotationPreviewStale(true);
     setRotationSlots((prev) => ({
       ...prev,
       [scheduleId]: { ...(prev[scheduleId] || {}), [communityPastoralId]: Math.max(0, value) },
@@ -1477,7 +1493,7 @@ const SchedulesPage: React.FC = () => {
         },
         { headers },
       );
-      notify.success('Vagas atualizadas!');
+      notify.success('Vagas atualizadas.');
       setSlotsEdit(null);
       await fetchScheduleById(slotsEdit.scheduleId, true);
       fetchData();
@@ -1514,6 +1530,7 @@ const SchedulesPage: React.FC = () => {
         { headers, timeout: 120_000 },
       );
       setRotationPreview(response.data);
+      setRotationPreviewStale(false);
       if (!dryRun) {
         notify.success(`Rodízio publicado: ${response.data.created ?? 0} atribuição(ões) criada(s) como pendentes.`);
         const allCoupleWarnings = response.data.preview.flatMap((item) => item.coupleWarnings ?? []);
@@ -1872,11 +1889,14 @@ const SchedulesPage: React.FC = () => {
   // A lista só traz o passado a partir desta data: os números e avisos dizem o período
   const pastWindowLabel = addDays(new Date(), -schedulesPastDays).toLocaleDateString('pt-BR');
   const completedSchedulesCount = schedules.filter((schedule) => schedule.status === 'COMPLETED').length;
-  const confirmedAssignmentsCount = schedules.reduce(
-    (acc, schedule) =>
-      acc + schedule.assignments.filter((assignment) => assignment.status === 'CONFIRMED').length,
-    0,
-  );
+  // Como "Escalas abertas": só as escalas de hoje em diante
+  const confirmedAssignmentsCount = schedules
+    .filter((schedule) => toDayKey(schedule.date, schedule.isStandalone) >= todayKeyForCounts)
+    .reduce(
+      (acc, schedule) =>
+        acc + schedule.assignments.filter((assignment) => assignment.status === 'CONFIRMED').length,
+      0,
+    );
   const pendingEventsPreview = eventsWithoutSchedule.slice(0, 5);
   // B2: próxima = a primeira que ainda não começou (sem horário, vale o dia
   // todo). Sem nenhuma futura, NÃO cai na mais antiga: o aviso diz isso.
@@ -1944,8 +1964,9 @@ const SchedulesPage: React.FC = () => {
       const time = createForm.date.slice(11) || '00:00';
       let created = 0;
       const failures: string[] = [];
-      for (const day of pendingDays) {
+      for (const [index, day] of pendingDays.entries()) {
         const label = `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+        setCreateProgress({ done: index + 1, total: pendingDays.length });
         try {
           await axios.post(
             `${API_URL}/schedules`,
@@ -1958,11 +1979,12 @@ const SchedulesPage: React.FC = () => {
           );
           created++;
         } catch (error: any) {
-          failures.push(`${label}: ${error.response?.data?.message || 'erro'}`);
+          failures.push(`${label}: ${getErrorMessage(error, 'erro')}`);
         }
       }
-      if (created > 0) notify.success(`${created} escala(s) criada(s) para "${selectedEvent.title}"`);
-      if (failures.length > 0) notify.error(`Falhas: ${failures.join(' | ')}`);
+      setCreateProgress(null);
+      if (created > 0) notify.success(`${created} escala(s) criada(s) para "${selectedEvent.title}".`);
+      if (failures.length > 0) notify.error(`Não foram criadas: ${failures.join(' | ')}`);
       if (created > 0) {
         setShowCreateModal(false);
         resetCreateForm();
@@ -1981,7 +2003,7 @@ const SchedulesPage: React.FC = () => {
         },
         { headers },
       );
-      notify.success('Escala criada com sucesso');
+      notify.success('Escala criada.');
 
       setShowCreateModal(false);
       resetCreateForm();
@@ -2033,7 +2055,7 @@ const SchedulesPage: React.FC = () => {
 
     try {
       await axios.delete(`${API_URL}/schedules/${schedule.id}`, { headers });
-      notify.success('Escala excluída');
+      notify.success('Escala excluída.');
       setShowDetailModal(false);
       await fetchData();
     } catch (error: any) {
@@ -2063,7 +2085,7 @@ const SchedulesPage: React.FC = () => {
     }
     try {
       await axios.patch(`${API_URL}/schedules/${scheduleId}/status`, { status }, { headers });
-      notify.success('Status atualizado');
+      notify.success('Situação atualizada.');
       await fetchData();
       await fetchScheduleById(scheduleId);
     } catch (error: any) {
@@ -2079,7 +2101,7 @@ const SchedulesPage: React.FC = () => {
       isPastoralCoordinator
         ? 'Mensagem para os membros das suas pastorais escalados nesta escala'
         : 'Mensagem para todos os membros escalados nesta escala',
-      'Ex: Missa adiantada 15 minutos hoje',
+      'Ex.: Missa adiantada 15 minutos hoje',
       'Enviar aviso'
     );
 
@@ -2540,7 +2562,7 @@ const SchedulesPage: React.FC = () => {
           role: role.trim(),
           communityPastoralId: assignmentForm.communityPastoralId || undefined,
         });
-        notify.success('Membro escalado');
+        notify.success('Membro escalado.');
       }
 
       // 💍 Casais juntos: oferece escalar o cônjuge quando a regra da pastoral está ativa
@@ -2669,7 +2691,7 @@ const SchedulesPage: React.FC = () => {
             ? `Presença de ${assignment.member.fullName} removida.`
             : confirmFirst
               ? `${assignment.member.fullName} confirmado(a) e com presença registrada.`
-              : `Check-in de ${assignment.member.fullName} registrado.`,
+              : `Presença de ${assignment.member.fullName} registrada.`,
         );
       } catch (error: any) {
         console.error('Erro ao atualizar presença', error);
@@ -2746,6 +2768,8 @@ const SchedulesPage: React.FC = () => {
   });
   const slotsDialog = useDialog({ open: !!slotsEdit, onClose: () => setSlotsEdit(null) });
   const rotationDialog = useDialog({ open: showRotationModal, onClose: () => setShowRotationModal(false) });
+  // Escala fechada, cancelada ou já começada: as ações de equipe ficam desabilitadas com o motivo
+  const activeTeamLock = activeSchedule ? teamLockedReason(activeSchedule) : null;
 
   if (loading && !hasLoaded) {
     return <LoadingState label="Carregando escalas…" />;
@@ -2765,7 +2789,7 @@ const SchedulesPage: React.FC = () => {
       <header className="schedules-hero">
         <div className="schedules-hero-copy">
           <span className="schedules-eyebrow">Coordenação de escalas</span>
-          <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="escala" /> Escalas</h1>
+          <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="escala" />Escalas</h1>
           <p>
             Organize os eventos da comunidade, acompanhe vagas abertas e centralize confirmações e
             presenças em um único painel.
@@ -2814,7 +2838,7 @@ const SchedulesPage: React.FC = () => {
           <div className="schedule-summary-card is-green">
             <span>Membros confirmados</span>
             <strong>{confirmedAssignmentsCount}</strong>
-            <small>desde {pastWindowLabel}</small>
+            <small>de hoje em diante</small>
           </div>
           <div className="schedule-summary-card is-slate">
             <span>Escalas concluídas</span>
@@ -2842,7 +2866,7 @@ const SchedulesPage: React.FC = () => {
                   aria-pressed={overviewView === 'cards'}
                   onClick={() => changeOverviewView('cards')}
                 >
-                  ▦ Cards
+                  Cartões
                 </button>
                 <button
                   type="button"
@@ -2850,7 +2874,7 @@ const SchedulesPage: React.FC = () => {
                   aria-pressed={overviewView === 'list'}
                   onClick={() => changeOverviewView('list')}
                 >
-                  ☰ Lista
+                  Lista
                 </button>
                 <button
                   type="button"
@@ -2858,11 +2882,11 @@ const SchedulesPage: React.FC = () => {
                   aria-pressed={overviewView === 'calendar'}
                   onClick={() => changeOverviewView('calendar')}
                 >
-                  🗓 Calendário
+                  Calendário
                 </button>
               </div>
               <button className="overview-action-button is-secondary" onClick={fetchOverview}>
-                {overviewLoading ? 'Carregando...' : 'Atualizar'}
+                {overviewLoading ? 'Carregando…' : 'Atualizar'}
               </button>
             </div>
           </div>
@@ -2968,7 +2992,7 @@ const SchedulesPage: React.FC = () => {
                       title="Cria de uma vez todas as escalas pendentes da agenda fixa deste mês"
                     >
                       {generatingAllFixed
-                        ? 'Gerando...'
+                        ? 'Gerando…'
                         : `⚡ Gerar todas (${visibleFixedPendingMonth.length})`}
                     </button>
                   )}
@@ -2979,7 +3003,7 @@ const SchedulesPage: React.FC = () => {
                     onClick={toggleCalMembers}
                     title="Exibir os membros escalados dentro dos dias"
                   >
-                    👥 Membros
+                    Membros
                   </button>
                   <button
                     type="button"
@@ -2994,162 +3018,164 @@ const SchedulesPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="cal-grid cal-grid-head">
-                {['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'].map((weekday) => (
-                  <span key={weekday} className="cal-weekday">
-                    {weekday}
-                  </span>
-                ))}
-              </div>
-              <div className="cal-grid">
-                {calCells.map((cell) => {
-                  const daySchedules = overviewByDay.get(cell.key) ?? [];
-                  const isToday = cell.key === toDayKey(new Date(), false);
-                  return (
-                    <div
-                      key={cell.key}
-                      className={`cal-cell${cell.inMonth ? '' : ' is-out'}${isToday ? ' is-today' : ''}`}
-                    >
-                      <span className="cal-day-num">{cell.date.getDate()}</span>
-                      {daySchedules.map((item) => {
-                        const time = isDateOnly(item.date, item.isStandalone)
-                          ? item.startTime ?? '00:00'
-                          : new Date(item.date).toLocaleTimeString('pt-BR', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            });
-                        const statusOf = (assignment: OverviewAssignment) =>
-                          assignment.checkedIn
-                            ? { label: 'Presente', cls: 'st-present' }
-                            : assignment.status === 'CONFIRMED'
-                              ? { label: 'Confirmado', cls: 'st-confirmed' }
-                              : assignment.status === 'DECLINED'
-                                ? { label: 'Recusado', cls: 'st-declined' }
-                                : { label: 'Pendente', cls: 'st-pending' };
-                        return (
-                          <div key={item.scheduleId} className="cal-entry">
-                            <button
-                              type="button"
-                              className={`cal-pill${item.counts.total === 0 ? ' is-empty' : ''}${
-                                calSelectedId === item.scheduleId ? ' is-active' : ''
-                              }${item.status === 'CANCELLED' ? ' is-cancelled' : ''}`}
-                              onClick={() => {
-                                setCalSelectedId(item.scheduleId);
-                                void openManageFromOverview(item.scheduleId);
-                              }}
-                              title={`${item.status === 'CANCELLED' ? 'Cancelada — ' : ''}${item.title} — ${item.counts.total} escalado(s) · clique para gerenciar`}
-                            >
-                              {time !== '00:00' && <span className="cal-pill-time">{time}</span>}
-                              {item.status === 'CANCELLED' && <span className="sr-only">Cancelada: </span>}
-                              <span className="cal-pill-title">{item.title.replace(/^Escala - /, '')}</span>
-                              {(item.counts.swapsPending ?? 0) > 0 && (
-                                <span
-                                  className="cal-pill-swap"
-                                  title={`Pedido(s) de troca em aberto:\n${swapSummaryTooltip(item.assignments)}`}
-                                >
-                                  🔁
-                                </span>
-                              )}
-                              <span className="cal-pill-count">
-                                {item.counts.total === 0 ? '⚠' : item.counts.total}
-                              </span>
-                            </button>
-                            {calShowMembers && (
-                              <div className="cal-members">
-                                {item.assignments.length === 0 ? (
-                                  <span className="cal-member-empty">Sem membros</span>
-                                ) : (
-                                  item.assignments.map((assignment) => {
-                                    const status = statusOf(assignment);
-                                    return (
-                                      <span
-                                        key={assignment.id}
-                                        className="cal-member-row"
-                                        title={`${assignment.memberName} — ${assignment.role}${
-                                          assignment.hasPendingSwap ? ` · ${swapTooltip(assignment)}` : ''
-                                        }`}
-                                      >
-                                        <span className="cal-member-name">{assignment.memberName}</span>
-                                        {coupleIn(
-                                          assignment.spouseId,
-                                          item.assignments,
-                                          (a) => a.memberId,
-                                          (a) => a.memberName,
-                                        ) && (
-                                          <span
-                                            className="cal-member-badge st-couple"
-                                            title={`Casal escalado junto: ${assignment.memberName} e ${coupleIn(
-                                              assignment.spouseId,
-                                              item.assignments,
-                                              (a) => a.memberId,
-                                              (a) => a.memberName,
-                                            )}`}
-                                          >
-                                            💍
-                                          </span>
-                                        )}
-                                        {assignment.hasPendingSwap && (
-                                          <span className="cal-member-badge st-swap" title={swapTooltip(assignment)}>
-                                            🔁
-                                          </span>
-                                        )}
-                                        <span className={`cal-member-badge ${status.cls}`}>{status.label}</span>
-                                      </span>
-                                    );
-                                  })
+              <div className="cal-grid-scroll">
+                <div className="cal-grid cal-grid-head">
+                  {['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'].map((weekday) => (
+                    <span key={weekday} className="cal-weekday">
+                      {weekday}
+                    </span>
+                  ))}
+                </div>
+                <div className="cal-grid">
+                  {calCells.map((cell) => {
+                    const daySchedules = overviewByDay.get(cell.key) ?? [];
+                    const isToday = cell.key === toDayKey(new Date(), false);
+                    return (
+                      <div
+                        key={cell.key}
+                        className={`cal-cell${cell.inMonth ? '' : ' is-out'}${isToday ? ' is-today' : ''}`}
+                      >
+                        <span className="cal-day-num">{cell.date.getDate()}</span>
+                        {daySchedules.map((item) => {
+                          const time = isDateOnly(item.date, item.isStandalone)
+                            ? item.startTime ?? '00:00'
+                            : new Date(item.date).toLocaleTimeString('pt-BR', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              });
+                          const statusOf = (assignment: OverviewAssignment) =>
+                            assignment.checkedIn
+                              ? { label: 'Presente', cls: 'st-present' }
+                              : assignment.status === 'CONFIRMED'
+                                ? { label: 'Confirmado', cls: 'st-confirmed' }
+                                : assignment.status === 'DECLINED'
+                                  ? { label: 'Recusado', cls: 'st-declined' }
+                                  : { label: 'Pendente', cls: 'st-pending' };
+                          return (
+                            <div key={item.scheduleId} className="cal-entry">
+                              <button
+                                type="button"
+                                className={`cal-pill${item.counts.total === 0 ? ' is-empty' : ''}${
+                                  calSelectedId === item.scheduleId ? ' is-active' : ''
+                                }${item.status === 'CANCELLED' ? ' is-cancelled' : ''}`}
+                                onClick={() => {
+                                  setCalSelectedId(item.scheduleId);
+                                  void openManageFromOverview(item.scheduleId);
+                                }}
+                                title={`${item.status === 'CANCELLED' ? 'Cancelada — ' : ''}${item.title} — ${item.counts.total} escalado(s) · clique para gerenciar`}
+                              >
+                                {time !== '00:00' && <span className="cal-pill-time">{time}</span>}
+                                {item.status === 'CANCELLED' && <span className="sr-only">Cancelada: </span>}
+                                <span className="cal-pill-title">{item.title.replace(/^Escala - /, '')}</span>
+                                {(item.counts.swapsPending ?? 0) > 0 && (
+                                  <span
+                                    className="cal-pill-swap"
+                                    title={`Pedido(s) de troca em aberto:\n${swapSummaryTooltip(item.assignments)}`}
+                                  >
+                                    🔁
+                                  </span>
                                 )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                      {(fixedPendingByDay.get(cell.key) ?? []).map((item) => {
-                        const itemKey = `${item.massScheduleId}-${item.date}`;
-                        const label = FIXED_TYPE_LABELS[item.type] ?? item.type;
-                        return (
-                          <button
-                            key={itemKey}
-                            type="button"
-                            className="cal-pill is-fixed-pending"
-                            disabled={generatingFixedKey === itemKey}
-                            onClick={() => handleGenerateFixed(item)}
-                            title={`${label} das ${item.time} sem escala — ${item.pastorals
-                              .map((pastoral) => pastoral.name)
-                              .join(', ')} · clique para gerar a escala`}
-                          >
-                            <span className="cal-pill-time">{item.time}</span>
-                            <span className="cal-pill-title">
-                              {generatingFixedKey === itemKey ? 'Gerando...' : `${label} sem escala`}
-                            </span>
-                            <span className="cal-pill-count">⚠</span>
-                          </button>
-                        );
-                      })}
-                      {(eventsPendingByDay.get(cell.key) ?? []).map((eventItem) => {
-                        const time = toDateTimeInput(eventItem.startDate).slice(11) || '';
-                        const pastoralNames = (eventItem.eventPastorals ?? [])
-                          .map((ep) => ep.communityPastoral?.globalPastoral?.name)
-                          .filter(Boolean)
-                          .join(', ');
-                        return (
-                          <button
-                            key={`ev-${eventItem.id}-${cell.key}`}
-                            type="button"
-                            className="cal-pill is-event-pending"
-                            onClick={() => openCreate(eventItem, cell.key)}
-                            title={`${getEventTypeLabel(eventItem.type)} "${eventItem.title}" sem escala${
-                              pastoralNames ? ` — ${pastoralNames}` : ''
-                            } · clique para criar a escala`}
-                          >
-                            {time && time !== '00:00' && <span className="cal-pill-time">{time}</span>}
-                            <span className="cal-pill-title">{eventItem.title} · sem escala</span>
-                            <span className="cal-pill-count">⚠</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
+                                <span className="cal-pill-count">
+                                  {item.counts.total === 0 ? '⚠' : item.counts.total}
+                                </span>
+                              </button>
+                              {calShowMembers && (
+                                <div className="cal-members">
+                                  {item.assignments.length === 0 ? (
+                                    <span className="cal-member-empty">Sem membros</span>
+                                  ) : (
+                                    item.assignments.map((assignment) => {
+                                      const status = statusOf(assignment);
+                                      return (
+                                        <span
+                                          key={assignment.id}
+                                          className="cal-member-row"
+                                          title={`${assignment.memberName} — ${assignment.role}${
+                                            assignment.hasPendingSwap ? ` · ${swapTooltip(assignment)}` : ''
+                                          }`}
+                                        >
+                                          <span className="cal-member-name">{assignment.memberName}</span>
+                                          {coupleIn(
+                                            assignment.spouseId,
+                                            item.assignments,
+                                            (a) => a.memberId,
+                                            (a) => a.memberName,
+                                          ) && (
+                                            <span
+                                              className="cal-member-badge st-couple"
+                                              title={`Casal escalado junto: ${assignment.memberName} e ${coupleIn(
+                                                assignment.spouseId,
+                                                item.assignments,
+                                                (a) => a.memberId,
+                                                (a) => a.memberName,
+                                              )}`}
+                                            >
+                                              💍
+                                            </span>
+                                          )}
+                                          {assignment.hasPendingSwap && (
+                                            <span className="cal-member-badge st-swap" title={swapTooltip(assignment)}>
+                                              🔁
+                                            </span>
+                                          )}
+                                          <span className={`cal-member-badge ${status.cls}`}>{status.label}</span>
+                                        </span>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {(fixedPendingByDay.get(cell.key) ?? []).map((item) => {
+                          const itemKey = `${item.massScheduleId}-${item.date}`;
+                          const label = FIXED_TYPE_LABELS[item.type] ?? item.type;
+                          return (
+                            <button
+                              key={itemKey}
+                              type="button"
+                              className="cal-pill is-fixed-pending"
+                              disabled={generatingFixedKey === itemKey}
+                              onClick={() => handleGenerateFixed(item)}
+                              title={`${label} das ${item.time} sem escala — ${item.pastorals
+                                .map((pastoral) => pastoral.name)
+                                .join(', ')} · clique para gerar a escala`}
+                            >
+                              <span className="cal-pill-time">{item.time}</span>
+                              <span className="cal-pill-title">
+                                {generatingFixedKey === itemKey ? 'Gerando…' : `${label} sem escala`}
+                              </span>
+                              <span className="cal-pill-count">⚠</span>
+                            </button>
+                          );
+                        })}
+                        {(eventsPendingByDay.get(cell.key) ?? []).map((eventItem) => {
+                          const time = toDateTimeInput(eventItem.startDate).slice(11) || '';
+                          const pastoralNames = (eventItem.eventPastorals ?? [])
+                            .map((ep) => ep.communityPastoral?.globalPastoral?.name)
+                            .filter(Boolean)
+                            .join(', ');
+                          return (
+                            <button
+                              key={`ev-${eventItem.id}-${cell.key}`}
+                              type="button"
+                              className="cal-pill is-event-pending"
+                              onClick={() => openCreate(eventItem, cell.key)}
+                              title={`${getEventTypeLabel(eventItem.type)} "${eventItem.title}" sem escala${
+                                pastoralNames ? ` — ${pastoralNames}` : ''
+                              } · clique para criar a escala`}
+                            >
+                              {time && time !== '00:00' && <span className="cal-pill-time">{time}</span>}
+                              <span className="cal-pill-title">{eventItem.title} · sem escala</span>
+                              <span className="cal-pill-count">⚠</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {calShowMembers && !calSelected ? null : calSelected ? (
@@ -3218,10 +3244,10 @@ const SchedulesPage: React.FC = () => {
                   <tr>
                     <th>Escala</th>
                     <th>Data</th>
-                    <th className="num">Pend.</th>
-                    <th className="num">Conf.</th>
-                    <th className="num">Recus.</th>
-                    <th className="num">Pres.</th>
+                    <th className="num">Pendentes</th>
+                    <th className="num">Confirmados</th>
+                    <th className="num">Recusados</th>
+                    <th className="num">Presentes</th>
                     <th className="num">Presença</th>
                   </tr>
                 </thead>
@@ -3404,14 +3430,14 @@ const SchedulesPage: React.FC = () => {
           )}
 
           <div className="schedule-print-view">
-            <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="escala" /> Escala de Serviço</h1>
+            <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="escala" />Escala de serviço</h1>
             <p className="schedule-print-period">
               {overviewView === 'calendar' ? (
                 <>Mês de {calMonth.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</>
               ) : (
                 <>
-                  Período de {overviewFrom ? toHumanDate(`${overviewFrom}T00:00:00`) : '—'} até{' '}
-                  {overviewTo ? toHumanDate(`${overviewTo}T23:59:59`) : '—'}
+                  Período de {overviewFrom ? new Date(`${overviewFrom}T12:00:00`).toLocaleDateString('pt-BR') : '—'} até{' '}
+                  {overviewTo ? new Date(`${overviewTo}T12:00:00`).toLocaleDateString('pt-BR') : '—'}
                 </>
               )}
             </p>
@@ -3487,7 +3513,7 @@ const SchedulesPage: React.FC = () => {
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value as 'all' | ScheduleStatus)}
           >
-            <option value="all">Todos os status</option>
+            <option value="all">Todas as situações</option>
             <option value="OPEN">Aberta</option>
             <option value="CLOSED">Fechada</option>
             <option value="COMPLETED">Concluída</option>
@@ -3514,7 +3540,7 @@ const SchedulesPage: React.FC = () => {
           <div className="active-filters-info">
             <span className="filter-count">{getFilteredSchedules.length} escalas</span>
             <div className="active-filter-tags">
-              {statusFilter !== 'all' && <span className="filter-tag">Status: {scheduleStatusMap[statusFilter].label}</span>}
+              {statusFilter !== 'all' && <span className="filter-tag">Situação: {scheduleStatusMap[statusFilter].label}</span>}
               {eventFilter && <span className="filter-tag">Evento filtrado</span>}
               {searchText && <span className="filter-tag">Busca: {searchText}</span>}
             </div>
@@ -3560,7 +3586,7 @@ const SchedulesPage: React.FC = () => {
                     )
                   }
                 >
-                  {generatingAllFixed ? 'Gerando...' : `⚡ Gerar todas (${visibleFixedPending.length})`}
+                  {generatingAllFixed ? 'Gerando…' : `⚡ Gerar todas (${visibleFixedPending.length})`}
                 </button>
               )}
               {myPastoralIds.size > 0 && (
@@ -3625,7 +3651,7 @@ const SchedulesPage: React.FC = () => {
                         disabled={generatingFixedKey === itemKey}
                         onClick={() => handleGenerateFixed(item)}
                       >
-                        {generatingFixedKey === itemKey ? 'Gerando...' : 'Gerar escala'}
+                        {generatingFixedKey === itemKey ? 'Gerando…' : 'Gerar escala'}
                       </button>
                     </div>
                   </div>
@@ -3649,7 +3675,7 @@ const SchedulesPage: React.FC = () => {
             <p className="section-description">
               {eventsWithoutSchedule.length > 0
                 ? `Mostrando os ${pendingEventsPreview.length} próximos eventos que ainda não receberam escala.`
-                : 'Todos os eventos do recorte atual já possuem escala.'}
+                : 'Todos os eventos com pastoral vinculada já possuem escala.'}
             </p>
           </div>
           <span className="section-count-pill">{eventsWithoutSchedule.length}</span>
@@ -3722,7 +3748,9 @@ const SchedulesPage: React.FC = () => {
             <div className="schedule-group" key={group.date}>
               <div className="schedule-group-header">
                 <h3 className="group-date">{toDateTag(group.list[0]?.date || group.date, group.list[0]?.isStandalone)}</h3>
-                <span className="schedule-group-count">{group.list.length} escala(s)</span>
+                <span className="schedule-group-count">
+                  {group.list.length} {group.list.length === 1 ? 'escala' : 'escalas'}
+                </span>
               </div>
               <div className="schedules-grid">
                 {group.list.map((schedule) => {
@@ -3808,7 +3836,12 @@ const SchedulesPage: React.FC = () => {
                         <button className="btn-small btn-surface" onClick={() => openDetail(schedule)}>
                           Detalhes
                         </button>
-                        <button className="btn-small btn-add" onClick={() => void openAssign(schedule)}>
+                        <button
+                          className="btn-small btn-add"
+                          disabled={!!teamLockedReason(schedule)}
+                          title={teamLockedReason(schedule) ?? undefined}
+                          onClick={() => void openAssign(schedule)}
+                        >
                           Preencher vagas
                         </button>
                         {canManageWholeSchedule(schedule) && (
@@ -3968,8 +4001,12 @@ const SchedulesPage: React.FC = () => {
                 <button className="btn-cancel" type="button" onClick={closeCreateModal}>
                   Cancelar
                 </button>
-                <SubmitButton className="btn-submit" busy={createScheduleLock.busy} busyLabel="Criando…">
-                  Criar
+                <SubmitButton
+                  className="btn-submit"
+                  busy={createScheduleLock.busy}
+                  busyLabel={createProgress ? `Cadastrando ${createProgress.done} de ${createProgress.total}…` : 'Cadastrando…'}
+                >
+                  Cadastrar
                 </SubmitButton>
               </div>
             </form>
@@ -4019,8 +4056,9 @@ const SchedulesPage: React.FC = () => {
                 </select>
                 <button
                   className="manage-action highlight"
+                  disabled={!!activeTeamLock}
                   onClick={() => openRotationForSchedule(activeSchedule.id)}
-                  title="Sugere e escala membros para as vagas em aberto usando as regras do rodízio"
+                  title={activeTeamLock ?? 'Sugere e escala membros para as vagas em aberto usando as regras do rodízio'}
                 >
                   ⚡ Preencher automático
                 </button>
@@ -4071,7 +4109,7 @@ const SchedulesPage: React.FC = () => {
 
             <div className="manage-body">
               <aside className="manage-side">
-                {detailLoading ? <p className="loading">Atualizando detalhes...</p> : null}
+                {detailLoading ? <p className="loading">Atualizando detalhes…</p> : null}
 
                 <div className="manage-side-head">
                   <h3>Pastorais & vagas</h3>
@@ -4081,7 +4119,9 @@ const SchedulesPage: React.FC = () => {
                     </button>
                   )}
                 </div>
-                <p className="manage-side-hint">Clique numa pastoral para preencher as vagas dela.</p>
+                <p className={`manage-side-hint${activeTeamLock ? ' is-locked' : ''}`}>
+                  {activeTeamLock ?? 'Clique numa pastoral para preencher as vagas dela.'}
+                </p>
               <div className="pastoral-progress-grid">
                 {detailPastoralProgress.length > 0 ? (
                   detailPastoralProgress.map((pastoral) => {
@@ -4096,17 +4136,20 @@ const SchedulesPage: React.FC = () => {
                         <button
                           type="button"
                           className={`pastoral-progress-card${hasOpenSlots ? ' has-open' : ''}${isFull ? ' is-full' : ''}`}
+                          disabled={!!activeTeamLock}
                           onClick={() =>
                             pastoral.byGroup
                               ? void openGroupPicker(pastoral.communityPastoralId)
                               : void openAssign(activeSchedule, pastoral.communityPastoralId)
                           }
                           title={
-                            pastoral.byGroup
-                              ? `Escalar um grupo em ${pastoral.name}`
-                              : hasOpenSlots
-                                ? `Preencher as vagas de ${pastoral.name}`
-                                : `Escalar pessoas em ${pastoral.name}`
+                            activeTeamLock
+                              ? activeTeamLock
+                              : pastoral.byGroup
+                                ? `Escalar um grupo em ${pastoral.name}`
+                                : hasOpenSlots
+                                  ? `Preencher as vagas de ${pastoral.name}`
+                                  : `Escalar pessoas em ${pastoral.name}`
                           }
                         >
                           <strong>
@@ -4128,7 +4171,11 @@ const SchedulesPage: React.FC = () => {
                                 ? `${pastoral.assignedCount} grupo(s) escalado(s)`
                                 : `${pastoral.assignedCount} membro(s) escalado(s)`}
                           </span>
-                          {hasOpenSlots ? (
+                          {hasOpenSlots && activeTeamLock ? (
+                            <small>
+                              {pastoral.remainingPeople} vaga{(pastoral.remainingPeople ?? 0) > 1 ? 's' : ''} em aberto
+                            </small>
+                          ) : hasOpenSlots ? (
                             <small className="pastoral-open-cta">
                               {pastoral.byGroup
                                 ? `➕ Escalar grupo (${pastoral.remainingPeople} vaga${(pastoral.remainingPeople ?? 0) > 1 ? 's' : ''})`
@@ -4140,7 +4187,7 @@ const SchedulesPage: React.FC = () => {
                             <small>{pastoral.role || 'Sem limite de vagas definido'}</small>
                           )}
                         </button>
-                        {!pastoral.byGroup && !isFull && activeSchedule.status === 'OPEN' && (
+                        {!pastoral.byGroup && !isFull && !activeTeamLock && (
                           <button
                             type="button"
                             className="pastoral-bulk-btn"
@@ -4188,6 +4235,8 @@ const SchedulesPage: React.FC = () => {
                   <button
                     className="manage-add-people"
                     type="button"
+                    disabled={!!activeTeamLock}
+                    title={activeTeamLock ?? undefined}
                     onClick={() => void openAssign(activeSchedule)}
                   >
                     {detailPastoralProgress.length === 0 ? '➕ Adicionar pessoas' : '➕ Adicionar mais pessoas'}
@@ -4322,7 +4371,7 @@ const SchedulesPage: React.FC = () => {
                               const ruleOn = activeSchedule.pastorals?.find(
                                 (p) => p.communityPastoralId === assignment.communityPastoral?.id,
                               )?.communityPastoral?.scheduleCouplesTogether;
-                              if (assignment.member.spouseId && ruleOn && assignment.spouseInSamePastoral) {
+                              if (assignment.member.spouseId && ruleOn && assignment.spouseInSamePastoral && !activeTeamLock) {
                                 const spouseName = assignment.member.spouse?.fullName || 'cônjuge';
                                 return (
                                   <button
@@ -4411,7 +4460,7 @@ const SchedulesPage: React.FC = () => {
                               ? 'Desfazer presença'
                               : assignment.status === 'PENDING'
                                 ? 'Confirmar e marcar presença'
-                                : 'Check-in'}
+                                : 'Marcar presença'}
                           </button>
                         )}
                         {activeSchedule.status !== 'CANCELLED' && assignment.status !== 'DECLINED' && !assignment.checkedIn && (
@@ -4428,7 +4477,8 @@ const SchedulesPage: React.FC = () => {
                         <button
                           className="btn-small btn-surface"
                           type="button"
-                          title="Escolher outro membro para esta vaga (o atual será removido)"
+                          disabled={!!activeTeamLock}
+                          title={activeTeamLock ?? 'Escolher outro membro para esta vaga (o atual será removido)'}
                           onClick={() => {
                             setReplaceTarget(assignment);
                             void openAssign(activeSchedule, assignment.communityPastoral?.id || '');
@@ -4488,7 +4538,7 @@ const SchedulesPage: React.FC = () => {
               )}
             </div>
 
-            {eligibleLoading && <p className="loading">Carregando candidatos...</p>}
+            {eligibleLoading && <p className="loading">Carregando candidatos…</p>}
 
             {!eligibleLoading && !candidates && (
               <p className="no-members-warning">Não foi possível carregar os dados de candidatos.</p>
@@ -4669,8 +4719,8 @@ const SchedulesPage: React.FC = () => {
                             <th>Pastoral</th>
                             <th className="num">Presença</th>
                             <th className="num">Faltas</th>
-                            <th className="num">30d</th>
-                            <th className="num">Score</th>
+                            <th className="num">Próximos 30 dias</th>
+                            <th className="num">Pontuação</th>
                             <th aria-label="Ação" />
                           </tr>
                         </thead>
@@ -4829,7 +4879,7 @@ const SchedulesPage: React.FC = () => {
                                 <span className={`status-pill ${member.history.noShowCount > 0 ? 'status-declined' : 'status-ok'}`}>
                                   Faltas {member.history.noShowCount}
                                 </span>
-                                <span className="status-pill status-rate">30d {member.load.upcoming30DaysCount}</span>
+                                <span className="status-pill status-rate">Próximos 30 dias: {member.load.upcoming30DaysCount}</span>
                                 {spouseInCurrentPastoral(member) && (
                                   <span
                                     className="couple-chip"
@@ -4846,7 +4896,7 @@ const SchedulesPage: React.FC = () => {
                                 <div className="candidate-expanded-details">
                                   <div className="candidate-metrics">
                                     <span className="status-pill status-confirmed">Resposta: {member.history.responseRate}%</span>
-                                    <span className="status-pill status-rate">Check-ins: {member.history.checkedInCount}</span>
+                                    <span className="status-pill status-rate">Presenças: {member.history.checkedInCount}</span>
                                     <span className="status-pill status-rate">Recusas: {member.history.declinedCount}</span>
                                   </div>
 
@@ -4924,7 +4974,7 @@ const SchedulesPage: React.FC = () => {
             <ModalCloseButton onClick={closeStandaloneModal} />
             <h2 {...standaloneDialog.titleProps}>Nova escala avulsa (serviço contínuo)</h2>
             <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.9rem', marginTop: '-0.5rem' }}>
-              Para serviços sem evento: limpeza, secretaria, plantão do dízimo, adoração...
+              Para serviços sem evento: limpeza, secretaria, plantão do dízimo, adoração…
             </p>
             <form onSubmit={handleCreateStandalone}>
               <div className="form-group">
@@ -5051,7 +5101,7 @@ const SchedulesPage: React.FC = () => {
                   Cancelar
                 </button>
                 <button type="submit" className="btn-submit" disabled={standaloneSubmitting}>
-                  {standaloneSubmitting ? 'Criando...' : 'Criar escala'}
+                  {standaloneSubmitting ? 'Cadastrando…' : 'Cadastrar'}
                 </button>
               </div>
             </form>
@@ -5072,7 +5122,7 @@ const SchedulesPage: React.FC = () => {
               • {activeSchedule.title}
             </p>
             {!candidates ? (
-              <p className="loading">Carregando grupos...</p>
+              <p className="loading">Carregando grupos…</p>
             ) : (
               (() => {
                 const pastoralGroups = (candidates.groups ?? []).filter(
@@ -5135,7 +5185,7 @@ const SchedulesPage: React.FC = () => {
                               onClick={() => void handleSwapGroup(group, swapSource)}
                               title={`Substituir ${swapSource.name} por ${group.name}`}
                             >
-                              {assigningGroupId === group.id ? 'Trocando...' : '🔁 Trocar'}
+                              {assigningGroupId === group.id ? 'Trocando…' : '🔁 Trocar'}
                             </button>
                           ) : isFull ? (
                             <button
@@ -5153,7 +5203,7 @@ const SchedulesPage: React.FC = () => {
                               disabled={assigningGroupId === group.id || group.membersCount === 0}
                               onClick={() => void handleAssignGroup(group)}
                             >
-                              {assigningGroupId === group.id ? 'Escalando...' : 'Escalar grupo'}
+                              {assigningGroupId === group.id ? 'Escalando…' : 'Escalar grupo'}
                             </button>
                           )}
                         </div>
@@ -5234,7 +5284,7 @@ const SchedulesPage: React.FC = () => {
                 list="assign-target-roles"
                 value={assignTargetRole}
                 onChange={(event) => setAssignTargetRole(event.target.value)}
-                placeholder="Ex: Leitor, Cantor, Slide"
+                placeholder="Ex.: Leitor, Cantor, Projeção"
                 readOnly={Boolean(replaceTarget)}
                 aria-describedby={replaceTarget ? 'assign-target-role-hint' : undefined}
                 autoFocus
@@ -5262,7 +5312,7 @@ const SchedulesPage: React.FC = () => {
                 onClick={() => void confirmAssignTarget()}
               >
                 {assignSubmitting
-                  ? 'Salvando...'
+                  ? 'Salvando…'
                   : replaceTarget
                     ? '🔁 Substituir'
                     : assignWithSpouse && spouseInCurrentPastoral(assignTarget)
@@ -5297,7 +5347,7 @@ const SchedulesPage: React.FC = () => {
                 list="bulk-roles"
                 value={bulkRole}
                 onChange={(event) => setBulkRole(event.target.value)}
-                placeholder="Ex: Participante, Catequista"
+                placeholder="Ex.: Participante, Catequista"
                 autoFocus
               />
               <datalist id="bulk-roles">
@@ -5316,7 +5366,7 @@ const SchedulesPage: React.FC = () => {
                 disabled={bulkSubmitting || !bulkRole.trim()}
                 onClick={() => void confirmBulkAssign()}
               >
-                {bulkSubmitting ? 'Convocando...' : '👥 Convocar todos'}
+                {bulkSubmitting ? 'Convocando…' : '👥 Convocar todos'}
               </button>
             </div>
           </div>
@@ -5378,7 +5428,7 @@ const SchedulesPage: React.FC = () => {
                 Cancelar
               </button>
               <button type="button" className="btn-submit" disabled={slotsSaving} onClick={handleSaveSlots}>
-                {slotsSaving ? 'Salvando...' : 'Salvar vagas'}
+                {slotsSaving ? 'Salvando…' : 'Salvar vagas'}
               </button>
             </div>
           </div>
@@ -5527,8 +5577,7 @@ const SchedulesPage: React.FC = () => {
                     ) : item.noSlots ? (
                       <p style={{ margin: '0.35rem 0 0 0', color: '#b26a00', fontSize: '0.9rem' }}>
                         ⚠️ As pastorais desta escala estão com <strong>0 vagas</strong> — o rodízio não tem o que
-                        preencher. Recrie a escala definindo as vagas por pastoral (ou defina as vagas no evento
-                        para as próximas herdarem).
+                        preencher. Defina as vagas acima e clique em “Gerar prévia” de novo.
                       </p>
                     ) : (
                       <p style={{ margin: '0.35rem 0 0 0', color: 'var(--parish-text-muted)', fontSize: '0.9rem' }}>
@@ -5563,6 +5612,12 @@ const SchedulesPage: React.FC = () => {
               </div>
             )}
 
+            {rotationPreview && rotationPreviewStale && (
+              <p role="status" style={{ margin: '0 0 0.75rem', color: 'var(--parish-warning-ink)', fontSize: '0.88rem', fontWeight: 600 }}>
+                As vagas mudaram depois da prévia. Clique em “Gerar prévia” de novo para conferir os nomes antes de
+                publicar.
+              </p>
+            )}
             <div className="modal-actions">
               <button type="button" className="btn-cancel" onClick={() => setShowRotationModal(false)}>
                 Fechar
@@ -5573,12 +5628,17 @@ const SchedulesPage: React.FC = () => {
                 disabled={rotationLoading || rotationSelection.length === 0}
                 onClick={() => void handleGenerateRotation(true)}
               >
-                {rotationLoading ? 'Gerando...' : 'Gerar prévia'}
+                {rotationLoading ? 'Gerando…' : 'Gerar prévia'}
               </button>
               <button
                 type="button"
                 className="btn-submit"
-                disabled={rotationLoading || !rotationPreview || rotationPreview.preview.every((item) => item.suggestions.length === 0)}
+                disabled={
+                  rotationLoading ||
+                  !rotationPreview ||
+                  rotationPreviewStale ||
+                  rotationPreview.preview.every((item) => item.suggestions.length === 0)
+                }
                 onClick={() => void handleGenerateRotation(false)}
               >
                 Publicar atribuições

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import axios from 'axios';
 import PublicFrame, {
   publicApi,
@@ -11,7 +11,7 @@ import PublicFrame, {
 import { httpStatus, shortDate } from '../../components/team/teamApi';
 import { maskBrPhone, phoneForApi, whatsappNumber } from '../../utils/phone';
 import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_LABEL, supportWhatsappUrl } from './LandingSupport';
-import { SESSION_ENDED_EVENT } from '../../services/api';
+import { api, SESSION_ENDED_EVENT } from '../../services/api';
 
 /**
  * Aceitar convite de equipe (Onda 1 — contrato C2; ux-acesso-05/29).
@@ -34,6 +34,7 @@ interface InviteInfo {
   roleLabel?: string | null;
   parishName?: string | null;
   communityName?: string | null;
+  dioceseName?: string | null;
   name?: string | null;
   emailMasked?: string | null;
   phoneMasked?: string | null;
@@ -50,6 +51,9 @@ interface LoginBody {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD = 8;
+
+const SESSION_EXPIRED_MESSAGE =
+  'Sua sessão neste navegador expirou. Entre de novo e abra este link outra vez para usar a sua conta — ou crie um acesso novo abaixo.';
 
 /** Só o que vale também no plano grátis (toda paróquia nova entra nele): escalas, dízimo etc. dependem do plano. */
 const ROLE_WELCOME: Record<string, string> = {
@@ -112,7 +116,6 @@ function storeSession(data: LoginBody): boolean {
 
 const InviteAcceptPage: React.FC = () => {
   const { token = '' } = useParams<{ token: string }>();
-  const navigate = useNavigate();
   const [info, setInfo] = useState<InviteInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [gone, setGone] = useState('');
@@ -139,6 +142,8 @@ const InviteAcceptPage: React.FC = () => {
   /** 409 INVITE_ACCOUNT_EXISTS ou sessão vencida: oferece entrar e voltar ao convite */
   const [offerLoginBack, setOfferLoginBack] = useState(false);
   const [done, setDone] = useState(false);
+  /** Convite aceito numa conta com verificação em duas etapas: a entrada termina no login */
+  const [needsLogin, setNeedsLogin] = useState(false);
   /** Voluntário ou fiel: depois do aceite, a orientação para usar o app */
   const [showAppStep, setShowAppStep] = useState(false);
   const [appLinks, setAppLinks] = useState<AppLinks | null>(null);
@@ -179,7 +184,7 @@ const InviteAcceptPage: React.FC = () => {
           setGone(publicMessage(error, 'Este convite não vale mais.'));
           setGoneHolderEmail(holderSupportEmail(error));
         } else {
-          setLoadError(publicMessage(error, 'Não foi possível abrir o convite. Tente novamente em instantes.'));
+          setLoadError(publicMessage(error, 'Não foi possível abrir o convite. Tente de novo em instantes.'));
         }
       })
       .finally(() => {
@@ -192,7 +197,8 @@ const InviteAcceptPage: React.FC = () => {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = info?.parishName ? `Convite — ${info.parishName}` : 'Convite — Parish';
+    const lugar = info?.parishName || info?.dioceseName;
+    document.title = lugar ? `Convite — ${lugar}` : 'Convite — Parish';
     return () => {
       document.title = previous;
     };
@@ -235,21 +241,29 @@ const InviteAcceptPage: React.FC = () => {
     if (!withSession) {
       if (phone.trim() && !whatsappNumber(phone)) return showFormError('Confira o celular: DDD + número.');
       if (email.trim() && !EMAIL_RE.test(email.trim())) return showFormError('Confira o e-mail digitado.');
-      if (!phoneValue && !email.trim()) {
+      // Em branco, o servidor usa o celular ou o e-mail do próprio convite
+      if (!phoneValue && !email.trim() && !info?.phoneMasked && !info?.emailMasked) {
         return showFormError('Informe o celular (ou um e-mail): é com ele que você vai entrar.');
       }
       if (password.length < MIN_PASSWORD) return showFormError(`A senha precisa ter pelo menos ${MIN_PASSWORD} caracteres.`);
       if (password !== confirmPassword) return showFormError('As duas senhas não são iguais.');
     }
     if (!acceptTerms) return showFormError('Para continuar, aceite os Termos de Uso e a Política de Privacidade.');
+    if (withSession && !sessionAuthHeader().Authorization) {
+      // A sessão foi encerrada (em outra aba) depois que a página abriu
+      setUseOwnAccount(false);
+      setOfferLoginBack(true);
+      return showFormError(SESSION_EXPIRED_MESSAGE);
+    }
 
     setSubmitting(true);
     try {
       const url = `/public/invites/${encodeURIComponent(token)}/accept`;
       let data: LoginBody;
       if (withSession) {
-        // Conta conectada: o servidor aplica o papel nela e ignora senha/celular/e-mail — nada disso vai
-        ({ data } = await publicApi.post<LoginBody>(url, { name: name.trim(), acceptTerms: true }, { headers: sessionAuthHeader() }));
+        // Conta conectada (fiel, voluntário, coordenação ou administração): o servidor aplica o papel nela e
+        // ignora senha/celular/e-mail. Vai pelo `api`: com o token vencido ele renova a sessão e repete.
+        ({ data } = await api.post<LoginBody>(url, { name: name.trim(), acceptTerms: true }));
       } else {
         const body: Record<string, unknown> = { name: name.trim(), password, acceptTerms: true };
         if (phoneValue) body.phone = phoneValue;
@@ -258,8 +272,9 @@ const InviteAcceptPage: React.FC = () => {
         ({ data } = await publicApi.post<LoginBody>(url, body));
       }
       if (data?.requiresTwoFactor) {
-        // Conta existente com verificação em duas etapas: conclui pelo login normal
-        navigate('/login', { replace: true });
+        // Conta existente com verificação em duas etapas: o convite já valeu, a entrada termina no login
+        setDone(true);
+        setNeedsLogin(true);
         return;
       }
       const stored = storeSession(data);
@@ -285,18 +300,17 @@ const InviteAcceptPage: React.FC = () => {
         // Sessão deste navegador venceu: não dá para usar a conta sem entrar de novo
         setUseOwnAccount(false);
         setOfferLoginBack(true);
-        showFormError(
-          'Sua sessão neste navegador expirou. Entre de novo e abra este link outra vez para usar a sua conta — ou crie um acesso novo abaixo.',
-        );
+        showFormError(SESSION_EXPIRED_MESSAGE);
         return;
       }
-      showFormError(publicMessage(error, 'Não foi possível criar o seu acesso. Tente novamente em instantes.'));
+      showFormError(publicMessage(error, 'Não foi possível criar o seu acesso. Tente de novo em instantes.'));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const where = info ? [info.communityName, info.parishName].filter(Boolean).join(' · ') : '';
+  const where = info ? [info.communityName, info.parishName || info.dioceseName].filter(Boolean).join(' · ') : '';
+  const placeName = info?.parishName || info?.dioceseName || 'Parish';
   const strength = passwordStrength(password);
   const withSession = useOwnAccount && !!account;
 
@@ -370,7 +384,7 @@ const InviteAcceptPage: React.FC = () => {
   if (showAppStep) {
     const hasStore = !!(appLinks?.iosUrl || appLinks?.androidUrl);
     return (
-      <PublicFrame kicker="Convite" title={info.parishName || 'Parish'} subtitle={info.communityName}>
+      <PublicFrame kicker="Convite" title={placeName} subtitle={info.communityName}>
         <section className="donate-card">
           <div className="donate-status">
             <span className="donate-status-badge tone-declared">{withSession ? 'Convite aceito' : 'Acesso criado'}</span>
@@ -414,7 +428,7 @@ const InviteAcceptPage: React.FC = () => {
   }
 
   return (
-    <PublicFrame kicker="Você recebeu um convite" title={info.parishName || 'Parish'} subtitle={info.communityName}>
+    <PublicFrame kicker="Você recebeu um convite" title={placeName} subtitle={info.communityName}>
       <section className="donate-card">
         <h2 className="donate-section-title">
           {info.invitedByName ? `${info.invitedByName} convidou você` : 'Você foi convidado(a)'} para o Parish
@@ -500,7 +514,7 @@ const InviteAcceptPage: React.FC = () => {
             <>
               <div className="donate-field">
                 <label className="donate-label" htmlFor="invite-accept-phone">
-                  Celular *
+                  Celular
                 </label>
                 <input
                   id="invite-accept-phone"
@@ -514,8 +528,11 @@ const InviteAcceptPage: React.FC = () => {
                   aria-describedby="invite-accept-phone-hint"
                 />
                 <div className="donate-hint" id="invite-accept-phone-hint">
-                  Você vai entrar com este celular.
-                  {info.phoneMasked ? ` O convite foi feito para ${info.phoneMasked}.` : ''}
+                  {info.phoneMasked
+                    ? `Você vai entrar com este celular. O convite foi feito para ${info.phoneMasked}.`
+                    : info.emailMasked
+                      ? 'Você entra com o celular ou com o e-mail.'
+                      : 'Informe o celular ou o e-mail: é com ele que você vai entrar.'}
                 </div>
               </div>
               <div className="donate-field">
@@ -533,7 +550,8 @@ const InviteAcceptPage: React.FC = () => {
                   aria-describedby="invite-accept-email-hint"
                 />
                 <div className="donate-hint" id="invite-accept-email-hint">
-                  Serve para recuperar a senha.{info.emailMasked ? ` O convite foi feito para ${info.emailMasked}.` : ''}
+                  Serve para recuperar a senha.
+                  {info.emailMasked ? ` Se ficar em branco, vale o e-mail do convite (${info.emailMasked}).` : ''}
                 </div>
               </div>
               <div className="donate-field">
@@ -617,10 +635,17 @@ const InviteAcceptPage: React.FC = () => {
                 ? 'Aplicando o convite…'
                 : 'Criando o seu acesso…'
               : done
-                ? 'Entrando…'
+                ? needsLogin
+                  ? 'Convite aceito'
+                  : 'Entrando…'
                 : 'Aceitar convite e entrar'}
           </button>
-          {done && (
+          {done && needsLogin && (
+            <div className="donate-alert is-info" role="status" style={{ marginTop: 12 }}>
+              Convite aceito. <Link to="/login">Entre com a sua conta</Link> para concluir a verificação em duas etapas.
+            </div>
+          )}
+          {done && !needsLogin && (
             <p className="donate-hint donate-center" role="status" style={{ marginTop: 12 }}>
               {withSession ? 'Convite aceito!' : 'Acesso criado!'} Se a página não abrir sozinha, <Link to="/login">entre com o seu celular ou e-mail</Link>.
             </p>

@@ -751,7 +751,7 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
                   <DateInput required value={entryForm.date} onChange={(value) => setEntryForm({ ...entryForm, date: value })} />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.82rem', color: '#555' }}>
-                  Meio
+                  Forma de pagamento
                   <select value={entryForm.method} onChange={(e) => setEntryForm({ ...entryForm, method: e.target.value })}>
                     {ENTRY_METHODS.map((method) => <option key={method} value={method}>{method}</option>)}
                   </select>
@@ -799,7 +799,7 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
             ) : (
               <div className="table-container">
                 <table className="data-table">
-                  <thead><tr><th>Meio</th><th>Qtde</th><th>Total</th></tr></thead>
+                  <thead><tr><th>Forma de pagamento</th><th>Quantidade</th><th>Total</th></tr></thead>
                   <tbody>
                     {report.byMethod.map((row) => (
                       <tr key={row.method}><td>{methodLabel(row.method)}</td><td>{row.count}</td><td>{formatBRL(row.total)}</td></tr>
@@ -849,7 +849,7 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({ communities, parishIdParam,
             ) : (
               <div className="table-container">
                 <table className="data-table">
-                  <thead><tr><th>Data</th><th>Quem</th><th>Valor</th><th>Meio</th><th>Comunidade</th></tr></thead>
+                  <thead><tr><th>Data</th><th>Quem</th><th>Valor</th><th>Forma</th><th>Comunidade</th></tr></thead>
                   <tbody>
                     {report.contributions.map((row) => (
                       <tr key={row.id}>

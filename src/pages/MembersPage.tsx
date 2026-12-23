@@ -11,7 +11,8 @@ import { usePatronSaints } from '../components/PatronSaintsManager';
 import { useAuth } from '../contexts/AuthContext';
 import TempPasswordModal from '../components/TempPasswordModal';
 import api, { getErrorMessage } from '../services/api';
-import { civilDateInputValue, civilDateParts, civilDateToIso, formatBirthDate } from '../utils/dateFormat';
+import { civilDateInputValue, civilDateParts, civilDateToIso, formatBirthDate, isYearlessBirthDate } from '../utils/dateFormat';
+import { formatCpf, isValidCpf } from '../components/import/importSchema';
 import { formatPhoneDisplay, maskBrPhone, phoneForApi, phoneForApiOnEdit, phoneInputValue } from '../utils/phone';
 import { canIssueTempPassword, USER_MANAGER_ROLES } from '../utils/userManagement';
 import {
@@ -39,6 +40,7 @@ import {
   EmptyState,
   ErrorState,
   runEach,
+  saveBlob,
   SubmitButton,
   useDialog,
   useSubmitLock,
@@ -170,6 +172,9 @@ const statusChip = (status: MemberStatus) => (
     {MEMBER_STATUS_LABELS[status] ?? status}
   </span>
 );
+
+/** Chip dos vínculos secundários: "+1 comunidade", "+2 comunidades" */
+const secondaryLinksLabel = (count: number) => `+${count} ${count === 1 ? 'comunidade' : 'comunidades'}`;
 
 type AccessState = 'NONE' | 'INVITED' | 'ACTIVE';
 
@@ -312,6 +317,8 @@ const MembersPage: React.FC = () => {
   const [membersLoadError, setMembersLoadError] = useState<string | null>(null);
   // Ficha enviada sem comunidade: erro escrito no próprio campo
   const [communityMissing, setCommunityMissing] = useState(false);
+  // CPF com dígito verificador errado: erro escrito no próprio campo
+  const [cpfInvalid, setCpfInvalid] = useState(false);
   const communityFieldRef = useRef<HTMLDivElement>(null);
   const debouncedSearch = useDebouncedValue(searchTerm.trim(), 350);
   const requestSeq = useRef(0);
@@ -521,6 +528,15 @@ const MembersPage: React.FC = () => {
       document.getElementById('membro-comunidade')?.focus();
       return;
     }
+    // Mesma conferência do servidor: só o CPF novo (o gravado fora do padrão
+    // não impede salvar o resto da ficha)
+    const cpfDigits = formData.cpf.replace(/\D/g, '');
+    if (cpfDigits && cpfDigits !== (editingMember?.cpf ?? '').replace(/\D/g, '') && !isValidCpf(cpfDigits)) {
+      setCpfInvalid(true);
+      notify.warning('CPF inválido — confira os 11 dígitos.');
+      document.getElementById('membro-cpf')?.focus();
+      return;
+    }
 
     // Trava de envio: clique duplo (ou Enter + clique) não grava duas vezes
     await salvarMembro.run(async () => {
@@ -579,7 +595,7 @@ const MembersPage: React.FC = () => {
     setEditingMember(member);
     setFormData({
       fullName: member.fullName,
-      cpf: member.cpf || '',
+      cpf: formatCpf(member.cpf || ''),
       rg: member.rg || '',
       gender: member.gender || '',
       birthDate: civilDateInputValue(member.birthDate),
@@ -733,7 +749,7 @@ const MembersPage: React.FC = () => {
       }
       if (!canIssueTempPassword(authUser, account)) {
         notify.warning(
-          'Esta conta tem papel igual ou acima do seu, ou está fora do seu escopo. Peça a quem administra a paróquia.',
+          'Esta conta tem papel igual ou acima do seu, ou está fora das comunidades que você administra. Peça a quem administra a paróquia.',
         );
         return;
       }
@@ -751,21 +767,16 @@ const MembersPage: React.FC = () => {
     setLgpdBusy(true);
     try {
       const { data } = await api.get(`/members/${editingMember.id}/export`);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
       const slug = editingMember.fullName
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
-      link.download = `dados-${slug || 'membro'}-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      saveBlob(
+        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+        `dados-${slug || 'membro'}-${new Date().toISOString().slice(0, 10)}.json`,
+      );
       notify.success('Arquivo com os dados baixado. Entregue à pessoa por um canal seguro.');
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível baixar os dados'));
@@ -850,6 +861,7 @@ const MembersPage: React.FC = () => {
     });
     setEditingMember(null);
     setCommunityMissing(false);
+    setCpfInvalid(false);
   };
 
   const getMaritalStatusLabel = (status?: string) => {
@@ -858,7 +870,7 @@ const MembersPage: React.FC = () => {
       MARRIED: 'Casado(a)',
       DIVORCED: 'Divorciado(a)',
       WIDOWED: 'Viúvo(a)',
-      COMMON_LAW_MARRIAGE: 'União Estável',
+      COMMON_LAW_MARRIAGE: 'União estável',
     };
     return status ? labels[status as keyof typeof labels] : '-';
   };
@@ -911,7 +923,8 @@ const MembersPage: React.FC = () => {
           getErrorMessage(failed[0].error, 'tente de novo'),
       );
     }
-    setSelectedMembers([]);
+    // Continuam marcados só os que falharam (para tentar de novo)
+    setSelectedMembers(failed.map(({ item }) => item.id));
     fetchData();
   };
 
@@ -954,7 +967,7 @@ const MembersPage: React.FC = () => {
       ],
       rows.map((member) => [
         member.fullName,
-        member.cpf || '',
+        member.cpf ? formatCpf(member.cpf) : '',
         formatBirthDate(member.birthDate, { fallback: '' }),
         enumLabel(GENDER_CSV, member.gender),
         enumLabel(MARITAL_STATUS_CSV, member.maritalStatus),
@@ -1035,6 +1048,12 @@ const MembersPage: React.FC = () => {
     return filteredAndSortedMembers.slice(start, start + itemsPerPage);
   }, [filteredAndSortedMembers, currentPage, itemsPerPage, serverPaged]);
 
+  // Modo local: a página aberta deixou de existir (ex.: excluiu o último da
+  // última página); no modo do servidor o fetchMembers já corrige
+  useEffect(() => {
+    if (!serverPaged && totalPages > 0 && currentPage > totalPages) setCurrentPage(totalPages);
+  }, [serverPaged, totalPages, currentPage]);
+
   // Seleção em lote: só conta quem está na página aberta (a seleção é zerada
   // ao trocar de página, busca, filtro ou visão)
   const selectedOnPage = paginatedMembers.filter((member) => selectedMembers.includes(member.id));
@@ -1054,6 +1073,7 @@ const MembersPage: React.FC = () => {
   };
   const memberDialog = useDialog({ open: showModal, onClose: closeMemberModal, isDirty: formDirty });
   const salvarMembro = useSubmitLock();
+  const anonymizedRecord = editingMember?.status === 'ANONYMIZED';
 
   if (loading) return <div className="loading">Carregando...</div>;
 
@@ -1065,17 +1085,17 @@ const MembersPage: React.FC = () => {
           {/* Ação principal primeiro: no celular ela ocupa a primeira linha inteira */}
           {canManageMembers && (
             <button className="btn-primary" onClick={() => setShowModal(true)}>
-              + Novo Membro
+              + Novo membro
             </button>
           )}
           {/* Mesmo piso de GET /members/export (coordenador de pastoral) */}
           {canManageMembers && (
             <button className="btn-export" onClick={() => void handleExportCSV()} title="Exportar CSV">
-              📥 Exportar
+              Exportar
             </button>
           )}
           {canDeleteMembers && (
-            <Link to="/admin/importar" className="btn-export" style={{ textDecoration: 'none' }}>
+            <Link to="/admin/importar" className="btn-export">
               Importar planilha
             </Link>
           )}
@@ -1130,9 +1150,9 @@ const MembersPage: React.FC = () => {
             options={statusOptions}
             value={filterStatus}
             onChange={setFilterStatus}
-            placeholder="Todos os status"
+            placeholder="Todas as situações"
             allOption
-            searchPlaceholder="Buscar status..."
+            searchPlaceholder="Buscar situação..."
             ariaLabel="Filtrar por situação"
           />
         </div>
@@ -1143,17 +1163,17 @@ const MembersPage: React.FC = () => {
               className={`toggle-btn ${viewMode === 'cards' ? 'active' : ''}`}
               aria-pressed={viewMode === 'cards'}
               onClick={() => setViewMode('cards')}
-              title="Visualização em Cards"
+              title="Ver em cartões"
             >
-              📊 Cards
+              Cartões
             </button>
             <button
               className={`toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
               aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode('table')}
-              title="Visualização em Tabela"
+              title="Ver em tabela"
             >
-              📋 Tabela
+              Tabela
             </button>
           </div>
           
@@ -1184,10 +1204,10 @@ const MembersPage: React.FC = () => {
         <div className="bulk-actions">
           <span>{selectedOnPage.length} membro(s) selecionado(s)</span>
           <button className="btn-bulk-delete" onClick={handleBulkDelete}>
-            Excluir Selecionados
+            Excluir selecionados
           </button>
           <button className="btn-bulk-clear" onClick={() => setSelectedMembers([])}>
-            Limpar Seleção
+            Limpar seleção
           </button>
         </div>
       )}
@@ -1213,12 +1233,12 @@ const MembersPage: React.FC = () => {
               }
             >
               {canManageMembers && (
-                <div className="members-empty-actions">
+                <div className="ui-state__actions">
                   <button type="button" className="ui-btn ui-btn--primary" onClick={() => setShowModal(true)}>
                     + Novo membro
                   </button>
                   {canDeleteMembers && (
-                    <Link to="/admin/importar" className="ui-btn ui-btn--secondary">
+                    <Link to="/admin/importar" className="ui-btn ui-btn--outline">
                       Importar planilha
                     </Link>
                   )}
@@ -1259,7 +1279,7 @@ const MembersPage: React.FC = () => {
                             .map((link) => link.community.name)
                             .join(', ')}`}
                         >
-                          🔗 +{member.communityLinks?.filter((link) => !link.isPrimary).length}
+                          {secondaryLinksLabel(member.communityLinks?.filter((link) => !link.isPrimary).length ?? 0)}
                         </span>
                       )}
                       {authUser?.communityId && member.community.id !== authUser.communityId && (
@@ -1292,7 +1312,7 @@ const MembersPage: React.FC = () => {
                   )}
                   {member.maritalStatus && (
                     <div className="entity-field">
-                      <span className="entity-field-label">Est. civil</span>
+                      <span className="entity-field-label">Estado civil</span>
                       <span className="entity-field-value">{getMaritalStatusLabel(member.maritalStatus)}</span>
                     </div>
                   )}
@@ -1312,7 +1332,7 @@ const MembersPage: React.FC = () => {
                   )}
                   {member.email && (
                     <div className="entity-field">
-                      <span className="entity-field-label">Email</span>
+                      <span className="entity-field-label">E-mail</span>
                       <span className="entity-field-value">{member.email}</span>
                     </div>
                   )}
@@ -1381,14 +1401,14 @@ const MembersPage: React.FC = () => {
                   Nome {!serverPaged && sortField === 'fullName' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
                 <th className={serverPaged ? undefined : 'sortable'} onClick={() => handleSort('email')}>
-                  Email {!serverPaged && sortField === 'email' && (sortDirection === 'asc' ? '↑' : '↓')}
+                  E-mail {!serverPaged && sortField === 'email' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
                 <th>Telefone</th>
                 <th className={serverPaged ? undefined : 'sortable'} onClick={() => handleSort('community')}>
                   Comunidade {!serverPaged && sortField === 'community' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
                 <th className={serverPaged ? undefined : 'sortable'} onClick={() => handleSort('status')}>
-                  Status {!serverPaged && sortField === 'status' && (sortDirection === 'asc' ? '↑' : '↓')}
+                  Situação {!serverPaged && sortField === 'status' && (sortDirection === 'asc' ? '↑' : '↓')}
                 </th>
                 <th>Acesso</th>
                 <th>Cidade</th>
@@ -1479,14 +1499,14 @@ const MembersPage: React.FC = () => {
             disabled={currentPage === 1}
             onClick={() => setCurrentPage(1)}
           >
-            ⏮️
+            «
           </button>
           <button aria-label="Página anterior"
             className="pagination-btn"
             disabled={currentPage === 1}
             onClick={() => setCurrentPage(currentPage - 1)}
           >
-            ◀️
+            ‹
           </button>
           
           <span className="pagination-info">
@@ -1495,17 +1515,17 @@ const MembersPage: React.FC = () => {
           
           <button aria-label="Próxima página"
             className="pagination-btn"
-            disabled={currentPage === totalPages}
+            disabled={currentPage >= totalPages}
             onClick={() => setCurrentPage(currentPage + 1)}
           >
-            ▶️
+            ›
           </button>
           <button aria-label="Última página"
             className="pagination-btn"
-            disabled={currentPage === totalPages}
+            disabled={currentPage >= totalPages}
             onClick={() => setCurrentPage(totalPages)}
           >
-            ⏭️
+            »
           </button>
         </div>
       )}
@@ -1535,12 +1555,12 @@ const MembersPage: React.FC = () => {
                   </div>
                 )}
                 <div className="member-form-grid">
-              {/* Dados Pessoais */}
+              {/* Dados pessoais */}
               <fieldset>
-                <legend>📋 Dados Pessoais</legend>
+                <legend>Dados pessoais</legend>
                 
                 <div className="form-group">
-                  <label htmlFor="membro-nome">Nome Completo *</label>
+                  <label htmlFor="membro-nome">Nome completo *</label>
                   <input
                     id="membro-nome"
                     type="text"
@@ -1556,11 +1576,22 @@ const MembersPage: React.FC = () => {
                     <input
                       id="membro-cpf"
                       type="text"
+                      inputMode="numeric"
                       maxLength={14}
                       value={formData.cpf}
-                      onChange={(e) => setFormData({ ...formData, cpf: e.target.value })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, cpf: formatCpf(e.target.value) });
+                        setCpfInvalid(false);
+                      }}
                       placeholder="000.000.000-00"
+                      aria-invalid={cpfInvalid || undefined}
+                      aria-describedby={cpfInvalid ? 'membro-cpf-erro' : undefined}
                     />
+                    {cpfInvalid && (
+                      <span id="membro-cpf-erro" className="ui-field-error" role="alert">
+                        CPF inválido — confira os 11 dígitos
+                      </span>
+                    )}
                   </div>
 
                   <div className="form-group">
@@ -1590,18 +1621,24 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label htmlFor="membro-nascimento">Data de Nascimento</label>
+                    <label htmlFor="membro-nascimento">Data de nascimento</label>
                     <DateInput
                       id="membro-nascimento"
                       value={formData.birthDate}
                       onChange={(value) => setFormData({ ...formData, birthDate: value })}
                     />
+                    {/* Convenção do cadastro: ano 1900 = só dia e mês conhecidos */}
+                    <small style={{ color: 'var(--parish-text-muted)' }}>
+                      {isYearlessBirthDate(formData.birthDate)
+                        ? 'Ano não informado: mostramos só o dia e o mês.'
+                        : 'Não sabe o ano? Use 1900 — mostramos só o dia e o mês.'}
+                    </small>
                   </div>
                 </div>
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label htmlFor="membro-estado-civil">Estado Civil</label>
+                    <label htmlFor="membro-estado-civil">Estado civil</label>
                     <select
                       id="membro-estado-civil"
                       value={formData.maritalStatus}
@@ -1612,7 +1649,7 @@ const MembersPage: React.FC = () => {
                       <option value="MARRIED">Casado(a)</option>
                       <option value="DIVORCED">Divorciado(a)</option>
                       <option value="WIDOWED">Viúvo(a)</option>
-                      <option value="COMMON_LAW_MARRIAGE">União Estável</option>
+                      <option value="COMMON_LAW_MARRIAGE">União estável</option>
                     </select>
                   </div>
 
@@ -1630,11 +1667,11 @@ const MembersPage: React.FC = () => {
 
               {/* Filiação */}
               <fieldset>
-                <legend>👨‍👩‍👦 Filiação</legend>
+                <legend>Filiação</legend>
                 
                 <div className="form-row">
                   <div className="form-group">
-                    <label htmlFor="membro-pai">Nome do Pai</label>
+                    <label htmlFor="membro-pai">Nome do pai</label>
                     <input
                       id="membro-pai"
                       type="text"
@@ -1644,7 +1681,7 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label htmlFor="membro-mae">Nome da Mãe</label>
+                    <label htmlFor="membro-mae">Nome da mãe</label>
                     <input
                       id="membro-mae"
                       type="text"
@@ -1655,7 +1692,7 @@ const MembersPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="membro-conjuge">💍 Cônjuge (membro cadastrado)</label>
+                  <label htmlFor="membro-conjuge">Cônjuge (membro cadastrado)</label>
                   <MemberPickerSelect
                     id="membro-conjuge"
                     serverSearch={serverPaged}
@@ -1676,7 +1713,7 @@ const MembersPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="membro-responsavel">👨‍👧 Responsável — pai/mãe (membro cadastrado)</label>
+                  <label htmlFor="membro-responsavel">Responsável — pai/mãe (membro cadastrado)</label>
                   <MemberPickerSelect
                     id="membro-responsavel"
                     serverSearch={serverPaged}
@@ -1700,11 +1737,11 @@ const MembersPage: React.FC = () => {
 
               {/* Contato */}
               <fieldset>
-                <legend>📞 Contato</legend>
+                <legend>Contato</legend>
                 
                 <div className="form-row">
                   <div className="form-group">
-                    <label htmlFor="membro-email">Email</label>
+                    <label htmlFor="membro-email">E-mail</label>
                     <input
                       id="membro-email"
                       type="email"
@@ -1781,7 +1818,7 @@ const MembersPage: React.FC = () => {
 
               {/* Endereço */}
               <fieldset>
-                <legend>📍 Endereço</legend>
+                <legend>Endereço</legend>
                 
                 <div className="form-row">
                   <div className="form-group" style={{flex: '0 0 200px'}}>
@@ -1865,9 +1902,9 @@ const MembersPage: React.FC = () => {
                 </div>
               </fieldset>
 
-              {/* Comunidade e Status */}
+              {/* Comunidade e situação */}
               <fieldset>
-                <legend>⛪ Comunidade e Status</legend>
+                <legend>Comunidade e situação</legend>
                 
                 <div className="form-row">
                   <div className="form-group" ref={communityFieldRef}>
@@ -1901,20 +1938,28 @@ const MembersPage: React.FC = () => {
                   </div>
 
                   <div className="form-group">
-                    <label htmlFor="member-status">Status</label>
+                    <label htmlFor="member-status">Situação</label>
+                    {/* Anonimizado só entra pela ação própria (LGPD) e não sai mais: a API recusa a troca */}
                     <select
                       id="member-status"
                       value={formData.status}
+                      disabled={anonymizedRecord}
+                      aria-describedby={anonymizedRecord ? 'member-status-nota' : undefined}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value as MemberStatus })}
                     >
                       {(Object.keys(MEMBER_STATUS_LABELS) as MemberStatus[])
-                        .filter((s) => s !== 'ANONYMIZED') // anonimização é ação LGPD dedicada
+                        .filter((s) => s !== 'ANONYMIZED' || anonymizedRecord)
                         .map((s) => (
                           <option key={s} value={s}>
                             {MEMBER_STATUS_LABELS[s]}
                           </option>
                         ))}
                     </select>
+                    {anonymizedRecord && (
+                      <small id="member-status-nota" style={{ color: 'var(--parish-text-muted)' }}>
+                        Os dados pessoais deste cadastro foram apagados (LGPD). A situação não muda mais.
+                      </small>
+                    )}
                   </div>
 
                   <div className="form-group">
@@ -1977,7 +2022,7 @@ const MembersPage: React.FC = () => {
               </fieldset>
 
               <fieldset>
-                <legend>📝 Observações</legend>
+                <legend>Observações</legend>
                 <div className="form-group">
                   <label htmlFor="member-notes">Anotações internas da coordenação</label>
                   <textarea
@@ -1993,7 +2038,7 @@ const MembersPage: React.FC = () => {
 
               {editingMember && (
                 <fieldset>
-                  <legend>⛪ Comunidades do membro</legend>
+                  <legend>Comunidades do membro</legend>
                   <p style={{ color: '#66788c', fontSize: '0.85rem', margin: '0 0 0.8rem' }}>
                     A <strong>principal</strong> é a comunidade de referência do cadastro. Vínculos
                     secundários tornam o membro visível e escalável para os coordenadores daquela
@@ -2013,7 +2058,6 @@ const MembersPage: React.FC = () => {
                         }}
                       >
                         <span style={{ flex: 1, fontWeight: 600 }}>
-                          {link.isPrimary ? '⭐ ' : '🔗 '}
                           {link.community.name}
                           {link.isPrimary && (
                             <small style={{ color: '#66788c', fontWeight: 500 }}> · principal</small>
@@ -2117,7 +2161,7 @@ const MembersPage: React.FC = () => {
 
               {editingMember && canManageLinks && (
                 <fieldset>
-                  <legend>🔒 Dados pessoais (LGPD)</legend>
+                  <legend>Dados pessoais (LGPD)</legend>
                   <p style={{ color: '#66788c', fontSize: '0.85rem', margin: '0 0 0.8rem' }}>
                     Use quando a pessoa (ou o responsável por ela) pedir uma cópia dos dados ou a eliminação deles.
                   </p>
@@ -2174,7 +2218,7 @@ const MembersPage: React.FC = () => {
                   Cancelar
                 </button>
                 <SubmitButton className="btn-submit" busy={salvarMembro.busy}>
-                  {editingMember ? 'Atualizar' : 'Criar'}
+                  {editingMember ? 'Salvar' : 'Cadastrar'}
                 </SubmitButton>
               </div>
             </form>

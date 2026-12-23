@@ -93,6 +93,24 @@ function lerBloqueios(v: unknown): Bloqueios | null {
 const JOB_TONE: Record<string, string> = { OK: 'green', RUNNING: 'blue', SKIPPED: 'gray', ERROR: 'red' };
 const JOB_LABEL: Record<string, string> = { OK: 'OK', RUNNING: 'Rodando', SKIPPED: 'Pulado', ERROR: 'Erro' };
 
+/** Nome da rotina (JobRun.name do backend) em português; rotina nova sem rótulo sai com o nome técnico. */
+const JOB_NAME_LABEL: Record<string, string> = {
+  'schedule-reminders': 'Lembretes de escala',
+  'event-reminders': 'Lembretes de eventos',
+  'push-outbox': 'Envio de notificações do app',
+  'outbox-purge': 'Limpeza da fila de notificações',
+  'audit-purge': 'Limpeza da auditoria antiga',
+  'plan-lifecycle': 'Ciclo dos planos (fim de teste e vencimentos)',
+  'plans-mark-overdue': 'Marcação de planos em atraso',
+  'claims-platform-alert': 'Alerta de reivindicações novas',
+  'leads-platform-alert': 'Alerta de leads novos',
+  'catechesis-doc-autocheck-retry': 'Nova conferência dos documentos da catequese',
+  'tithe-reminder': 'Lembretes do dízimo',
+  'tithe-expiry': 'Vencimento de Pix do dízimo',
+  'tithe-webhook-retry': 'Reenvio de avisos de pagamento do dízimo',
+  'tithe-provider-cancel-retry': 'Nova tentativa de cancelar cobrança do dízimo',
+};
+
 const SERIE: ChartSeries[] = [{ key: 'count', label: 'eventos', color: CHART.series }];
 
 const OverviewPage: React.FC = () => {
@@ -126,8 +144,8 @@ const OverviewPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="planejamento" /> Visão geral
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="planejamento" />Visão geral
         </h1>
         <div className="header-actions">
           <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando}>
@@ -179,7 +197,7 @@ const OverviewPage: React.FC = () => {
 
           <h2 className="pf-secao-titulo pf-ov-titulo">Clientes e receita</h2>
           <section className="pf-kpis pf-kpis-5" aria-label="Planos e receita">
-            <StatTile label="Receita recorrente (MRR)" value={brl(dados.mrrCents)} hint="planos pagos, por mês" onClick={() => navigate('/admin/platform/plans?status=ACTIVE')} />
+            <StatTile label="Receita mensal (MRR)" value={brl(dados.mrrCents)} hint="planos pagos, por mês" onClick={() => navigate('/admin/platform/plans?status=ACTIVE')} />
             <StatTile
               label="Comunidades pagantes"
               value={num(dados.plans.activePaying ?? dados.plans.active)}
@@ -223,7 +241,7 @@ const OverviewPage: React.FC = () => {
                   {dados.jobs.map((j) => (
                     <li key={j.name}>
                       <div className="pf-historico-topo">
-                        <strong>{j.name}</strong>
+                        <strong title={j.name}>{JOB_NAME_LABEL[j.name] ?? j.name}</strong>
                         <span className={`status-badge ${JOB_TONE[j.lastStatus ?? ''] ?? 'gray'}`}>
                           {JOB_LABEL[j.lastStatus ?? ''] ?? j.lastStatus ?? '—'}
                         </span>

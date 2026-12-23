@@ -188,7 +188,7 @@ const MyParishPage: React.FC = () => {
     setCnpjError('');
     const digits = cnpjDigits(cnpj);
     if (digits && !isValidCnpj(digits)) {
-      setCnpjError('CNPJ inválido. Confira os números (14 dígitos).');
+      setCnpjError('CNPJ inválido. Confira os 14 caracteres.');
       return;
     }
     setSavingCnpj(true);
@@ -399,7 +399,10 @@ const MyParishPage: React.FC = () => {
           <div className="my-parish__row">
             <input
               id="my-parish-cnpj"
-              inputMode="numeric"
+              inputMode="text"
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
               placeholder="00.000.000/0000-00"
               value={cnpj}
               onChange={(e) => setCnpj(maskCnpj(e.target.value))}
@@ -415,7 +418,7 @@ const MyParishPage: React.FC = () => {
           </span>
           {!savingCnpj && cnpj === maskCnpj(parish.cnpj) && (
             <span className="my-parish__muted">
-              {parish.cnpj ? 'Este é o CNPJ salvo. Para trocar, digite o novo número.' : 'Digite o CNPJ para salvar.'}
+              {parish.cnpj ? 'Este é o CNPJ salvo. Para trocar, digite o novo CNPJ.' : 'Digite o CNPJ para salvar.'}
             </span>
           )}
           {cnpjError && (

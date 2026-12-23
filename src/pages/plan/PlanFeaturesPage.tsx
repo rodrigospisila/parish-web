@@ -28,10 +28,11 @@ const PlanFeaturesPage: React.FC = () => {
   const features = paid ? FEATURE_CATALOG.filter((feature) => paid.includes(feature.key)) : FEATURE_CATALOG;
 
   return (
-    <div className="planv-page">
+    <div className="planv-page planv-page--index">
       <header className="planv-index__head">
         <h1 className="planv-index__title">
-          <TitleIcon name="igreja" /> Recursos do plano completo
+          <TitleIcon name="calice" />
+          Recursos do plano completo
         </h1>
         <p className="planv-index__lead">
           {!ready || !entitlements
@@ -97,6 +98,16 @@ const PlanFeaturesPage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Quem leu a lista inteira encontra o próximo passo aqui, sem voltar ao topo */}
+      {ready && !openPeriod && anyLocked && (
+        <section className="planv-end" aria-labelledby="planv-end-title">
+          <h2 id="planv-end-title" className="planv-end__title">
+            Quer experimentar tudo isto?
+          </h2>
+          <PlanCta />
+        </section>
+      )}
     </div>
   );
 };

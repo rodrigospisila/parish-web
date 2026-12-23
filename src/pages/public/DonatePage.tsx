@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import PublicShell from './PublicShell';
 import GiftPaymentPanel from './GiftPaymentPanel';
+import { radioOptionProps } from './radioGroup';
 import {
   KIND_LABEL,
   MAX_AMOUNT,
@@ -88,7 +89,7 @@ const DonatePage: React.FC = () => {
         setLoadError(
           isNotFoundError(error)
             ? 'Paróquia não encontrada. Confira o link recebido.'
-            : publicErrorMessage(error, 'Não foi possível carregar a página de doação. Tente novamente em instantes.'),
+            : publicErrorMessage(error, 'Não foi possível carregar a página de doação. Tente de novo em instantes.'),
         );
       })
       .finally(() => {
@@ -101,7 +102,7 @@ const DonatePage: React.FC = () => {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = data ? `Doar — ${data.parish.name}` : 'Doar — Parish';
+    document.title = data ? `Oferta — ${data.parish.name}` : 'Oferta — Parish';
     return () => {
       document.title = previous;
     };
@@ -142,6 +143,8 @@ const DonatePage: React.FC = () => {
   const showCpf = Boolean(gateway?.available);
   const methods = ALL_METHODS.filter((m) => gateway?.methods.includes(m));
   const showMethods = methods.length > 1;
+  /** Destinos na ordem da tela: '' = dízimo e ofertas da paróquia */
+  const destinationIds = ['', ...campaigns.map((c) => c.id)];
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -189,7 +192,7 @@ const DonatePage: React.FC = () => {
       setActionError('');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (error) {
-      showFormError(publicErrorMessage(error, 'Não foi possível registrar sua oferta agora. Tente novamente em instantes.'));
+      showFormError(publicErrorMessage(error, 'Não foi possível registrar sua oferta agora. Tente de novo em instantes.'));
     } finally {
       setSubmitting(false);
     }
@@ -202,7 +205,7 @@ const DonatePage: React.FC = () => {
     try {
       setGift(await declareGift(gift.token));
     } catch (error) {
-      setActionError(publicErrorMessage(error, 'Não foi possível registrar o aviso. Tente novamente.'));
+      setActionError(publicErrorMessage(error, 'Não foi possível registrar o aviso. Tente de novo.'));
     } finally {
       setDeclaring(false);
     }
@@ -278,10 +281,8 @@ const DonatePage: React.FC = () => {
             <div className="donate-options" role="radiogroup" aria-labelledby="donate-destino-label">
               <button
                 type="button"
-                role="radio"
-                aria-checked={campaignId === ''}
+                {...radioOptionProps(destinationIds, campaignId, '', setCampaignId)}
                 className={`donate-option${campaignId === '' ? ' is-active' : ''}`}
-                onClick={() => setCampaignId('')}
               >
                 <div className="donate-option-title">Dízimo e ofertas da paróquia</div>
                 <div className="donate-option-desc">Sustenta a vida da comunidade: liturgia, pastorais e manutenção.</div>
@@ -295,10 +296,8 @@ const DonatePage: React.FC = () => {
                   <button
                     key={c.id}
                     type="button"
-                    role="radio"
-                    aria-checked={active}
+                    {...radioOptionProps(destinationIds, campaignId, c.id, setCampaignId)}
                     className={`donate-option${active ? ' is-active' : ''}`}
-                    onClick={() => setCampaignId(c.id)}
                   >
                     <div className="donate-option-title">
                       <span>{c.name}</span>
@@ -422,10 +421,8 @@ const DonatePage: React.FC = () => {
                 <button
                   key={m}
                   type="button"
-                  role="radio"
-                  aria-checked={method === m}
+                  {...radioOptionProps(methods, method, m, setMethod)}
                   className={method === m ? 'is-active' : ''}
-                  onClick={() => setMethod(m)}
                 >
                   {METHOD_LABEL[m]}
                 </button>

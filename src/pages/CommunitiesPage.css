@@ -84,6 +84,14 @@
   margin: 0 0 8px;
 }
 
+/* Campos da barra com a borda de campo da paleta (as regras soltas abaixo são
+   compartilhadas com outras telas e ficam como estão) */
+.communities-page .search-input,
+.communities-page .filter-select,
+.communities-page .items-per-page {
+  border-color: var(--parish-field-border);
+}
+
 /* Cabeçalho ordenável da tabela: botão com a cara do texto do cabeçalho */
 .communities-page .communities-sort-btn {
   background: none;

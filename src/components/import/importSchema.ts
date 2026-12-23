@@ -1,4 +1,5 @@
 import { phoneForApi } from '../../utils/phone';
+import { saveBlob } from '../ui/saveBlob';
 
 /**
  * Campos do assistente de importação (Onda 1 — C5) e a conversão de cada
@@ -190,6 +191,15 @@ export function normalizeBirthDate(
   return { value: `${year}-${pad(month)}-${pad(day)}`, note };
 }
 
+/** Máscara 000.000.000-00 (enquanto digita e na exibição). */
+export function formatCpf(value: string): string {
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+  return digits
+    .replace(/^(\d{3})(\d)/, '$1.$2')
+    .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+    .replace(/\.(\d{3})(\d{1,2})$/, '.$1-$2');
+}
+
 export function isValidCpf(value: string): boolean {
   const digits = value.replace(/\D/g, '');
   if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
@@ -213,6 +223,17 @@ export function normalizeGender(value: string): string | undefined | null {
   if (['m', 'masc', 'masculino', 'masculina', 'homem', 'h', 'male', 'man'].includes(text)) return 'MALE';
   if (['o', 'outro', 'outra', 'other'].includes(text)) return 'OTHER';
   return null;
+}
+
+const exampleOf = (key: string): string => IMPORT_FIELDS.find((field) => field.key === key)?.example ?? '';
+
+/**
+ * Linha de exemplo do modelo baixado (mesmo nome e mesmo CPF ou e-mail do
+ * exemplo): não pode virar um fiel de verdade nem "ocupar" o CPF do exemplo.
+ */
+function isTemplateExample(data: Record<string, string>): boolean {
+  if (normalizeHeader(data.fullName ?? '') !== normalizeHeader(exampleOf('fullName'))) return false;
+  return data.cpf === exampleOf('cpf').replace(/\D/g, '') || data.email === exampleOf('email');
 }
 
 export interface PreparedRow {
@@ -269,10 +290,13 @@ export function prepareRows(
           if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) data.email = raw.toLowerCase();
           else warnings.push(`E-mail "${raw}" inválido — não será gravado`);
           break;
-        case 'cpf':
-          if (isValidCpf(raw)) data.cpf = raw.replace(/\D/g, '');
+        case 'cpf': {
+          // Célula numérica do Excel perde os zeros da frente (01234567890 → 1234567890)
+          const cpf = /^\d{9,10}$/.test(raw) ? raw.padStart(11, '0') : raw;
+          if (isValidCpf(cpf)) data.cpf = cpf.replace(/\D/g, '');
           else warnings.push(`CPF "${raw}" inválido — não será gravado`);
           break;
+        }
         case 'birthDate': {
           const result = normalizeBirthDate(raw, { birthdayColumn });
           if (result.value) data.birthDate = result.value;
@@ -303,6 +327,7 @@ export function prepareRows(
     // Linha só com a numeração (ou colunas não importadas): ficha em branco, ignora
     if (Object.keys(data).length === 0) continue;
     if (!data.fullName) errors.push('Sem nome');
+    if (isTemplateExample(data)) errors.push('Linha de exemplo do modelo — ignorada (apague-a da planilha)');
     prepared.push({ line: i + 1, data, errors, warnings });
   }
   return prepared;
@@ -315,15 +340,10 @@ export function downloadTemplate(kind: ImportKind): void {
   const example = fields.map((field) => field.example);
   const escape = (cell: string) => (/[;"\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell);
   const content = `﻿${[headers, example].map((row) => row.map(escape).join(';')).join('\r\n')}\r\n`;
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = kind === 'TITHERS' ? 'modelo-dizimistas.csv' : 'modelo-membros.csv';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saveBlob(
+    new Blob([content], { type: 'text/csv;charset=utf-8;' }),
+    kind === 'TITHERS' ? 'modelo-dizimistas.csv' : 'modelo-membros.csv',
+  );
 }
 
 // ===================== Resposta do servidor =====================

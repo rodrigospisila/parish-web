@@ -7,7 +7,7 @@ import { getErrorMessage } from '../services/api';
 import { applyDuration, generateRecurrenceDates, getEventDuration } from '../utils/recurrenceHelper';
 import RecurrenceForm from './RecurrenceForm';
 import RoomSelect from './RoomSelect';
-import { DateTimeInput } from './DateInput';
+import { DateInput, DateTimeInput } from './DateInput';
 import { useAuth } from '../contexts/AuthContext';
 import { CommunitySearchSelect, confirmAction, runEach, useDialog, useSubmitLock } from './ui';
 import './CreateEventModal.css';
@@ -52,7 +52,6 @@ interface EventFormData {
   recurrenceInterval: number;
   recurrenceDays: string;
   recurrenceEndDate: string;
-  maxParticipants: string;
   isPublic: boolean;
   status: string;
   communityId: string;
@@ -82,7 +81,6 @@ interface CreateEventModalProps {
     endDate?: string;
     location?: string;
     isRecurring: boolean;
-    maxParticipants?: number;
     isPublic: boolean;
     status: string;
     community: Community;
@@ -104,6 +102,29 @@ const toIsoInstant = (value: string) => {
   return Number.isNaN(date.getTime()) ? value : date.toISOString();
 };
 
+/** 'AAAA-MM-DD' somado de n dias (meio-dia local: o horário de verão não muda o dia) */
+const addDays = (day: string, n: number) => {
+  const date = new Date(`${day}T12:00:00`);
+  date.setDate(date.getDate() + n);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+
+/**
+ * "Dia inteiro" pela regra da API e do app: início 00:00 e fim 00:00 de outro
+ * dia (o dia SEGUINTE ao último). Valores no formato do campo, 'AAAA-MM-DDTHH:mm'.
+ */
+const isAllDayRange = (start: string, end: string) =>
+  !!start && !!end && start.slice(11, 16) === '00:00' && end.slice(11, 16) === '00:00' && end.slice(0, 10) > start.slice(0, 10);
+
+const allDayRange = (firstDay: string, lastDay: string) => ({
+  startDate: firstDay ? `${firstDay}T00:00` : '',
+  endDate: firstDay ? `${addDays(lastDay && lastDay > firstDay ? lastDay : firstDay, 1)}T00:00` : '',
+});
+
+/** Hora sugerida ao desmarcar "Dia inteiro" (a mesma do clique num dia do calendário) */
+const DEFAULT_EVENT_TIME = '19:00';
+
 const buildInitialForm = (communityId = '', initialStartDate = ''): EventFormData => ({
   title: '',
   description: '',
@@ -116,7 +137,6 @@ const buildInitialForm = (communityId = '', initialStartDate = ''): EventFormDat
   recurrenceInterval: 1,
   recurrenceDays: '[]',
   recurrenceEndDate: '',
-  maxParticipants: '',
   isPublic: true,
   // Evento novo já sai publicado; rascunho é escolha explícita
   status: 'PUBLISHED',
@@ -154,6 +174,8 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
   const [currentStep, setCurrentStep] = useState(1);
   const salvar = useSubmitLock();
   const [formData, setFormData] = useState<EventFormData>(buildInitialForm());
+  // "Dia inteiro": só data, sem hora (grava 00:00 até 00:00 do dia seguinte ao último)
+  const [allDay, setAllDay] = useState(false);
   const [pastoralSearch, setPastoralSearch] = useState('');
   const [selectedPastorals, setSelectedPastorals] = useState<SelectedPastoral[]>([]);
   // Nome da comunidade escolhida (o seletor busca no servidor, não há lista inteira)
@@ -185,7 +207,6 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
         recurrenceInterval: 1,
         recurrenceDays: '[]',
         recurrenceEndDate: '',
-        maxParticipants: editingEvent.maxParticipants?.toString() || '',
         isPublic: editingEvent.isPublic,
         status: editingEvent.status,
         communityId: editingEvent.community.id,
@@ -200,6 +221,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
           requiredPeople: eventPastoral.requiredPeople || 0,
         })) || [];
       setFormData(initialForm);
+      setAllDay(isAllDayRange(initialForm.startDate, initialForm.endDate));
       setSelectedPastorals(initialPastorals);
       setBaseline(JSON.stringify([initialForm, initialPastorals]));
       setCommunityLabel(editingEvent.community.name);
@@ -207,6 +229,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
       const ownCommunityId = BROAD_SCOPE_ROLES.includes(currentUser?.role ?? '') ? '' : currentUser?.communityId || '';
       const initialForm = buildInitialForm(defaultCommunityId || ownCommunityId, initialStartDate);
       setFormData(initialForm);
+      setAllDay(false);
       setSelectedPastorals([]);
       setBaseline(JSON.stringify([initialForm, []]));
       setCommunityLabel(defaultCommunityName ?? '');
@@ -240,11 +263,27 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
 
   const closeAndReset = () => {
     setFormData(buildInitialForm(currentUser?.communityId || '', initialStartDate));
+    setAllDay(false);
     setSelectedPastorals([]);
     setPastoralSearch('');
     setCurrentStep(1);
     setPendingSeries(null);
     onClose();
+  };
+
+  const firstDay = allDay ? formData.startDate.slice(0, 10) : '';
+  // Evento de um dia só: o "Último dia" fica vazio
+  const lastDayValue = allDay && formData.endDate ? addDays(formData.endDate.slice(0, 10), -1) : '';
+  const lastDay = lastDayValue !== firstDay ? lastDayValue : '';
+
+  const toggleAllDay = (checked: boolean) => {
+    setAllDay(checked);
+    const startDay = formData.startDate.slice(0, 10);
+    if (checked) {
+      setFormData({ ...formData, ...allDayRange(startDay, formData.endDate.slice(0, 10)) });
+      return;
+    }
+    setFormData({ ...formData, startDate: startDay ? `${startDay}T${DEFAULT_EVENT_TIME}` : '', endDate: '' });
   };
 
   const formKey = JSON.stringify([formData, selectedPastorals]);
@@ -287,7 +326,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
     }
 
     if (!formData.startDate) {
-      notify.warning('Data e hora de início são obrigatórias');
+      notify.warning(allDay ? 'Informe o primeiro dia do evento' : 'Data e hora de início são obrigatórias');
       return false;
     }
 
@@ -379,7 +418,8 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
       endDate: endDate ? toIsoInstant(endDate) : cleared,
       location: formData.location.trim() || cleared,
       isRecurring: editingEvent?.isRecurring || false,
-      maxParticipants: formData.maxParticipants ? parseInt(formData.maxParticipants, 10) : cleared,
+      // Sem maxParticipants: não há inscrição em evento em nenhum cliente; fora do
+      // corpo, a edição não apaga um limite já gravado
       isPublic: formData.isPublic,
       status: formData.status,
       communityId: formData.communityId,
@@ -517,9 +557,8 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
 
         onSuccess();
         closeAndReset();
-      } catch (error: any) {
-        console.error('Erro ao salvar evento:', error);
-        notify.error(error.response?.data?.message || 'Erro ao salvar evento');
+      } catch (error) {
+        notify.error(getErrorMessage(error, 'Não foi possível salvar o evento'));
       }
     });
   };
@@ -537,7 +576,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
 
         <div className="modal-header">
           <div className="modal-headline">
-            <h2 {...dialog.titleProps}>{editingEvent ? 'Editar evento' : 'Criar evento'}</h2>
+            <h2 {...dialog.titleProps}>{editingEvent ? 'Editar evento' : 'Novo evento'}</h2>
             <p className="modal-subtitle">
               Organize dados, recorrência e pastorais antes de salvar na agenda.
             </p>
@@ -615,7 +654,7 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                   </div>
 
                   <div className="form-group">
-                    <label htmlFor="evento-status">Status *</label>
+                    <label htmlFor="evento-status">Situação *</label>
                     <select
                       id="evento-status"
                       required
@@ -634,28 +673,60 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                   </div>
                 </div>
 
-                <div className="form-row">
-                  <div className="form-group">
-                    <label htmlFor="evento-inicio">Data/hora início *</label>
-                    <DateTimeInput
-                      id="evento-inicio"
-                      timeLabel="Hora de início"
-                      required
-                      value={formData.startDate}
-                      onChange={(value) => setFormData({ ...formData, startDate: value })}
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label htmlFor="evento-fim">Data/hora fim</label>
-                    <DateTimeInput
-                      id="evento-fim"
-                      timeLabel="Hora de término"
-                      value={formData.endDate}
-                      onChange={(value) => setFormData({ ...formData, endDate: value })}
-                    />
-                  </div>
+                <div className="form-checkboxes">
+                  <label className="checkbox-label">
+                    <input type="checkbox" checked={allDay} onChange={(event) => toggleAllDay(event.target.checked)} />
+                    <span>Dia inteiro (sem horário, como festa do padroeiro ou retiro)</span>
+                  </label>
                 </div>
+
+                {allDay ? (
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="evento-inicio">Primeiro dia *</label>
+                      <DateInput
+                        id="evento-inicio"
+                        required
+                        value={firstDay}
+                        onChange={(day) => setFormData({ ...formData, ...allDayRange(day, lastDay) })}
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="evento-fim">Último dia</label>
+                      <DateInput
+                        id="evento-fim"
+                        value={lastDay}
+                        min={firstDay || undefined}
+                        onChange={(day) => setFormData({ ...formData, ...allDayRange(firstDay, day) })}
+                      />
+                      <small className="event-status-hint">Deixe vazio se for um dia só.</small>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="evento-inicio">Data/hora início *</label>
+                      <DateTimeInput
+                        id="evento-inicio"
+                        timeLabel="Hora de início"
+                        required
+                        value={formData.startDate}
+                        onChange={(value) => setFormData({ ...formData, startDate: value })}
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="evento-fim">Data/hora fim</label>
+                      <DateTimeInput
+                        id="evento-fim"
+                        timeLabel="Hora de término"
+                        value={formData.endDate}
+                        onChange={(value) => setFormData({ ...formData, endDate: value })}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -674,32 +745,18 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                   />
                 </div>
 
-                <div className="form-row">
-                  <div className="form-group">
-                    <label htmlFor="evento-local">Local</label>
-                    <RoomSelect
-                      id="evento-local"
-                      communityId={formData.communityId || currentUser?.communityId || undefined}
-                      value={formData.location}
-                      onChange={(location) => setFormData({ ...formData, location })}
-                      placeholder="Local do evento"
-                    />
-                    <small className="event-status-hint">
-                      Aqui só fica registrado o local. Para reservar o espaço e evitar choque de horário, use Espaços.
-                    </small>
-                  </div>
-
-                  <div className="form-group">
-                    <label htmlFor="evento-vagas">Máximo de participantes</label>
-                    <input
-                      id="evento-vagas"
-                      type="number"
-                      min="1"
-                      value={formData.maxParticipants}
-                      onChange={(event) => setFormData({ ...formData, maxParticipants: event.target.value })}
-                      placeholder="Deixe vazio para ilimitado"
-                    />
-                  </div>
+                <div className="form-group">
+                  <label htmlFor="evento-local">Local</label>
+                  <RoomSelect
+                    id="evento-local"
+                    communityId={formData.communityId || currentUser?.communityId || undefined}
+                    value={formData.location}
+                    onChange={(location) => setFormData({ ...formData, location })}
+                    placeholder="Local do evento"
+                  />
+                  <small className="event-status-hint">
+                    Aqui só fica registrado o local. Para reservar o espaço e evitar choque de horário, use Espaços.
+                  </small>
                 </div>
 
                 <div className="form-checkboxes">
@@ -880,10 +937,10 @@ const CreateEventModal: React.FC<CreateEventModalProps> = ({
                 {salvar.busy
                   ? 'Salvando…'
                   : editingEvent
-                    ? 'Atualizar'
+                    ? 'Salvar'
                     : activePending
                       ? `Criar os ${activePending.dates.length} que faltam`
-                      : 'Criar'}
+                      : 'Cadastrar'}
               </button>
             )}
           </div>

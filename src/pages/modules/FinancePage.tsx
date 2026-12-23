@@ -30,6 +30,9 @@ import {
   providerStatusLabel,
   contributionMethodLabel,
   askReason,
+  todayBR,
+  currentMonthBR,
+  monthLabel,
   STICKY_ACTIONS_CELL,
   STICKY_ACTIONS_HEAD,
 } from './finance/financeShared';
@@ -140,13 +143,6 @@ interface Community {
 
 const METHODS = ['Dinheiro', 'PIX', 'Cartão', 'Transferência', 'Envelope'];
 
-/** Dia civil de hoje em Brasília (AAAA-MM-DD) */
-const todayBR = (): string => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
-
-function currentMonth(): string {
-  return todayBR().slice(0, 7);
-}
-
 type PeriodPreset = 'month' | 'lastMonth' | 'year' | 'all';
 const PERIOD_PRESETS: Array<{ key: PeriodPreset; label: string }> = [
   { key: 'month', label: 'Este mês' },
@@ -217,8 +213,11 @@ interface OnlineIntent {
   providerNotReceived?: boolean;
   /** Quando a tesouraria liberou a conferência manual (reabriu / "conferir à mão") */
   reopenedAt?: string | null;
-  /** Meio escolhido pelo fiel; cartão e boleto só existem com o Asaas (confirmação por webhook) */
-  paymentMethod: 'PIX' | 'CARD' | 'BOLETO';
+  /**
+   * Meio escolhido pelo fiel (PIX, CARD, BOLETO; cartão e boleto só com o Asaas) ou, no Registro
+   * presencial, o código do balcão (CASH, ENVELOPE, POS, TRANSFER, CHECK)
+   */
+  paymentMethod: string;
   /** Página de pagamento do Asaas (cartão/boleto); null no Pix e nas ofertas anônimas */
   paymentUrl: string | null;
 }
@@ -282,11 +281,6 @@ const REPORT_METHOD_LABEL: Record<string, string> = {
 };
 const reportMethodLabel = (method: string): string => REPORT_METHOD_LABEL[method.toUpperCase()] ?? method;
 
-// Meio não-Pix na tabela de intents (cartão/boleto via Asaas)
-const PAYMENT_METHOD_BADGE: Record<string, string> = {
-  CARD: '💳 Cartão',
-  BOLETO: '📄 Boleto',
-};
 // Nome do meio para textos curtos ("Pix não localizado", "Cartão · R$ 50,00")
 const PAYMENT_METHOD_NAME: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão', BOLETO: 'Boleto' };
 const methodName = (intent: OnlineIntent): string => PAYMENT_METHOD_NAME[intent.paymentMethod] ?? 'Pagamento';
@@ -374,7 +368,7 @@ const FinancePage: React.FC = () => {
   const [confirmForm, setConfirmForm] = useState({ date: '', receiptNumber: '', amountPaid: '', referenceMonth: '' });
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   // Relatório do mês, QR institucional e extrato anual
-  const [reportMonth, setReportMonth] = useState(currentMonth());
+  const [reportMonth, setReportMonth] = useState(currentMonthBR());
   const [reportCommunity, setReportCommunity] = useState('');
   const [report, setReport] = useState<{ referenceMonth: string; rows: ReportRow[]; totals: { count: number; total: number } } | null>(null);
   const [institutionalQr, setInstitutionalQr] = useState<{ qrDataUrl: string; brCode: string } | null>(null);
@@ -425,7 +419,7 @@ const FinancePage: React.FC = () => {
   const [reversingId, setReversingId] = useState<string | null>(null);
 
   const [tithers, setTithers] = useState<Tither[]>([]);
-  const [referenceMonth, setReferenceMonth] = useState(currentMonth());
+  const [referenceMonth, setReferenceMonth] = useState(currentMonthBR());
   const [contributions, setContributions] = useState<Contribution[]>([]);
   const [titheError, setTitheError] = useState<string | null>(null);
 
@@ -447,7 +441,7 @@ const FinancePage: React.FC = () => {
     titherId: '',
     amount: '',
     date: '',
-    referenceMonth: currentMonth(),
+    referenceMonth: currentMonthBR(),
     method: 'PIX',
     receiptNumber: '',
   });
@@ -863,7 +857,7 @@ const FinancePage: React.FC = () => {
         notify.success('Provedor configurado — confirmação automática ativa');
       } else {
         // O bloco de status abaixo do formulário mostra o detalhe de cada pendência
-        const pending = [setup?.pixKeyReady ? null : 'chave Pix', setup?.webhookRegistered ? null : 'webhook'].filter(Boolean);
+        const pending = [setup?.pixKeyReady ? null : 'chave Pix', setup?.webhookRegistered ? null : 'confirmação automática'].filter(Boolean);
         notify.warning(`Provedor salvo, mas a conta Asaas ainda tem pendência: ${pending.join(' e ')} — veja os detalhes abaixo`);
       }
       setProviderPwdModal(false);
@@ -918,9 +912,9 @@ const FinancePage: React.FC = () => {
   const rotateWebhookToken = async () => {
     if (rotatingToken) return;
     const ok = await confirmAction({
-      title: 'Gerar um novo token?',
-      text: 'O token anterior deixa de valer. Com o Asaas, o Parish atualiza o aviso automático de pagamento na conta sozinho.',
-      confirmLabel: 'Gerar novo token',
+      title: 'Gerar um novo código de segurança?',
+      text: 'O código anterior deixa de valer. Com o Asaas, o Parish atualiza o aviso automático de pagamento na conta sozinho.',
+      confirmLabel: 'Gerar novo código',
     });
     if (!ok) return;
     setRotatingToken(true);
@@ -930,12 +924,12 @@ const FinancePage: React.FC = () => {
       setTitheConfig((current) => (current ? { ...current, providerWebhookToken: res.data.providerWebhookToken, providerSetup: setup } : current));
       setProviderSetup(setup);
       if (setup?.webhookRegistered) {
-        notify.success('Novo token gerado e webhook do Asaas atualizado');
+        notify.success('Novo código gerado e confirmação automática do Asaas atualizada');
       } else {
-        notify.warning('Token gerado, mas não foi possível atualizar o webhook no Asaas — verifique a conta');
+        notify.warning('Código gerado, mas não foi possível atualizar a confirmação automática no Asaas — use “Verificar conta no Asaas”');
       }
     } catch (error) {
-      notify.error(friendlyError(error, 'Não foi possível gerar o token. Tente de novo.'));
+      notify.error(friendlyError(error, 'Não foi possível gerar o código. Tente de novo.'));
     } finally {
       setRotatingToken(false);
     }
@@ -976,10 +970,12 @@ const FinancePage: React.FC = () => {
       });
       if (!ok) return;
     }
-    // Qualquer mudança de chave/tipo (inclusive a primeira) pede a senha atual
-    const keyChanged =
-      configForm.pixKey.trim() !== (titheConfig?.pixKey ?? '') ||
-      configForm.pixKeyType !== (titheConfig?.pixKeyType ?? configForm.pixKeyType);
+    // Mesma regra da API: mudar a chave (inclusive a primeira) pede a senha atual; mudar só o tipo,
+    // só quando há chave antes ou depois (sem chave nenhuma, salva a mensagem e o recebedor direto)
+    const savedKey = titheConfig?.pixKey ?? '';
+    const newKey = configForm.pixKey.trim();
+    const typeChanged = configForm.pixKeyType !== (titheConfig?.pixKeyType ?? null);
+    const keyChanged = newKey !== savedKey || (typeChanged && (!!newKey || !!savedKey));
     if (keyChanged) {
       setPwd('');
       setPwdModal(true);
@@ -1244,7 +1240,7 @@ const FinancePage: React.FC = () => {
 
       <div className="module-tabs" role="tablist" aria-label="Seções do Financeiro">
         <button type="button" role="tab" aria-selected={tab === 'transactions'} className={`tab-btn ${tab === 'transactions' ? 'active' : ''}`} onClick={() => setTab('transactions')}>
-          Receitas e Despesas
+          Receitas e despesas
         </button>
         <button type="button" role="tab" aria-selected={tab === 'tithe'} className={`tab-btn ${tab === 'tithe' ? 'active' : ''}`} onClick={() => setTab('tithe')}>
           Dízimo
@@ -1410,7 +1406,7 @@ const FinancePage: React.FC = () => {
       {tab === 'online' && (
         <>
           {canConfigureTithe && (
-            <div className="filters-bar" style={{ display: 'block', marginBottom: '1rem' }}>
+            <div className="detail-panel" style={{ marginTop: 0, marginBottom: '1.5rem' }}>
               <h4 style={{ margin: '0 0 0.3rem', color: '#555', textTransform: 'uppercase', fontSize: '0.9rem' }}>
                 Pix da paróquia {titheConfig ? `· ${titheConfig.name}` : ''}
               </h4>
@@ -1474,9 +1470,10 @@ const FinancePage: React.FC = () => {
                   </p>
                 )}
                 {titheConfig?.brCodePreview && (
-                  <p style={{ fontSize: '0.75rem', color: '#888', marginTop: '0.6rem', wordBreak: 'break-all' }}>
-                    Prévia do código: {titheConfig.brCodePreview}
-                  </p>
+                  <details style={{ fontSize: '0.8rem', color: 'var(--parish-text-muted)', marginTop: '0.6rem' }}>
+                    <summary style={{ cursor: 'pointer' }}>Ver o Pix “copia e cola” que o app vai gerar (para conferência)</summary>
+                    <p style={{ margin: '0.4rem 0 0', wordBreak: 'break-all' }}>{titheConfig.brCodePreview}</p>
+                  </details>
                 )}
               </form>
               )}
@@ -1527,7 +1524,7 @@ const FinancePage: React.FC = () => {
                   </p>
                   <p style={{ fontSize: '0.85rem', color: '#666', margin: '0 0 0.8rem' }}>
                     Com o Asaas, o fiel também pode pagar por cartão (página segura do Asaas) e boleto — taxas do Asaas
-                    por meio; a política de taxa acima é uma estimativa única para os três.
+                    por meio; a taxa informada abaixo é uma estimativa única para os três.
                   </p>
                   <form onSubmit={saveProvider}>
                     <div className="form-row">
@@ -1604,26 +1601,25 @@ const FinancePage: React.FC = () => {
                   </form>
                   {titheConfig.providerConfigured && titheConfig.webhookUrl && (
                     <div style={{ marginTop: '0.8rem', fontSize: '0.85rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '0.7rem 0.9rem' }}>
-                      <div>
-                        <strong>Parte técnica (aviso automático de pagamento, o “webhook”)</strong> —{' '}
-                        {titheConfig.providerWebhookSecretByAdmin ? 'cadastre no painel do Mercado Pago:' : 'normalmente o Parish preenche sozinho:'}
-                      </div>
-                      <div style={{ wordBreak: 'break-all' }}>URL: <code>{titheConfig.webhookUrl}</code></div>
                       {/* Decide pelo provedor salvo (config), não pelo formulário ainda não salvo */}
                       {titheConfig.providerWebhookSecretByAdmin ? (
                         <>
+                          <div>
+                            <strong>Confirmação automática de pagamento</strong> — cadastre este endereço no painel do Mercado Pago:
+                          </div>
+                          <div style={{ wordBreak: 'break-all' }}>Endereço: <code>{titheConfig.webhookUrl}</code></div>
                           <div style={{ marginTop: '0.3rem', fontWeight: 600, color: titheConfig.providerWebhookSecretSet ? '#0f6e56' : '#b45309' }}>
-                            {titheConfig.providerWebhookSecretSet ? 'Assinatura cadastrada ✓' : 'Assinatura pendente — o webhook será recusado até cadastrar'}
+                            {titheConfig.providerWebhookSecretSet ? 'Assinatura cadastrada ✓' : 'Assinatura pendente — os pagamentos não são confirmados sozinhos até cadastrar'}
                           </div>
                           <div style={{ color: '#666', marginTop: '0.3rem' }}>
-                            Mercado Pago: Suas integrações → Webhooks → URL acima, evento “Pagamentos”; a assinatura secreta que o painel gera vai no campo “Assinatura secreta do webhook” acima.
+                            Mercado Pago: Suas integrações → Webhooks → endereço acima, evento “Pagamentos”; a assinatura secreta que o painel gera vai no campo “Assinatura secreta do webhook” acima.
                           </div>
                         </>
                       ) : (
                         <>
-                          <div style={{ wordBreak: 'break-all' }}>Token de autenticação: <code>{titheConfig.providerWebhookToken ?? '—'}</code></div>
-                          <div style={{ color: '#666', marginTop: '0.3rem' }}>
-                            O Parish cadastra sozinho na conta Asaas a chave Pix aleatória e o webhook (URL, token e eventos) ao salvar a chave de API. Para conferir no painel: Integrações → Webhooks.
+                          <div>
+                            <strong>Confirmação automática de pagamento</strong> — o Parish cadastra sozinho na conta Asaas a chave Pix e o
+                            aviso de pagamento ao salvar a chave de API. Não é preciso fazer nada no painel do Asaas.
                           </div>
                           {providerSetup && (
                             <div style={{ marginTop: '0.4rem' }}>
@@ -1633,7 +1629,9 @@ const FinancePage: React.FC = () => {
                                   : 'Chave Pix da conta Asaas pendente — sem ela o QR não é emitido'}
                               </div>
                               <div style={{ fontWeight: 600, color: providerSetup.webhookRegistered ? '#0f6e56' : '#b45309' }}>
-                                {providerSetup.webhookRegistered ? 'Webhook cadastrado no Asaas ✓' : 'Webhook não cadastrado no Asaas'}
+                                {providerSetup.webhookRegistered
+                                  ? 'Confirmação automática cadastrada no Asaas ✓'
+                                  : 'Confirmação automática ainda não cadastrada no Asaas'}
                               </div>
                               {providerSetup.notes?.length ? (
                                 <div style={{ color: '#666', marginTop: '0.2rem' }}>Detalhe informado pelo provedor: {providerSetup.notes.join(' · ')}</div>
@@ -1642,12 +1640,18 @@ const FinancePage: React.FC = () => {
                           )}
                           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
                             <button type="button" className="btn-small" disabled={checkingSetup} onClick={() => void checkProviderSetup()}>
-                              {checkingSetup ? 'Verificando...' : '🔎 Verificar conta no Asaas'}
-                            </button>
-                            <button type="button" className="btn-small" disabled={rotatingToken} onClick={() => void rotateWebhookToken()}>
-                              {rotatingToken ? 'Gerando...' : '↻ Gerar novo token'}
+                              {checkingSetup ? 'Verificando...' : 'Verificar conta no Asaas'}
                             </button>
                           </div>
+                          {/* Para o suporte: o Parish cadastra e atualiza isto sozinho na conta Asaas */}
+                          <details style={{ marginTop: '0.6rem' }}>
+                            <summary style={{ cursor: 'pointer', color: 'var(--parish-text-muted)' }}>Detalhes técnicos</summary>
+                            <div style={{ wordBreak: 'break-all', marginTop: '0.4rem' }}>Endereço do aviso de pagamento: <code>{titheConfig.webhookUrl}</code></div>
+                            <div style={{ wordBreak: 'break-all' }}>Código de segurança: <code>{titheConfig.providerWebhookToken ?? '—'}</code></div>
+                            <button type="button" className="btn-small" style={{ marginTop: '0.5rem' }} disabled={rotatingToken} onClick={() => void rotateWebhookToken()}>
+                              {rotatingToken ? 'Gerando...' : 'Gerar novo código de segurança'}
+                            </button>
+                          </details>
                         </>
                       )}
                     </div>
@@ -1685,7 +1689,7 @@ const FinancePage: React.FC = () => {
             </div>
           )}
 
-          <div className="filters-bar">
+          <div className="filters" style={{ alignItems: 'center' }}>
             {selectedTargets.length > 0 && (
               <button
                 className="btn-small success"
@@ -1715,8 +1719,8 @@ const FinancePage: React.FC = () => {
             <input
               type="search"
               className="filter-input"
-              aria-label="Buscar pelo nome do fiel ou identificador do Pix"
-              placeholder="Nome do fiel ou identificador do Pix"
+              aria-label="Buscar pelo nome do fiel ou código do pagamento"
+              placeholder="Nome do fiel ou código do pagamento"
               maxLength={80}
               value={onlineSearch}
               onChange={(e) => setOnlineSearch(e.target.value)}
@@ -1770,7 +1774,7 @@ const FinancePage: React.FC = () => {
                     <th>Tipo</th>
                     <th>Referência</th>
                     <th>Valor</th>
-                    <th>Identificador do Pix</th>
+                    <th>Código do pagamento</th>
                     <th>Informado em</th>
                     <th>Situação</th>
                   </tr>
@@ -1854,7 +1858,7 @@ const FinancePage: React.FC = () => {
                       </td>
                       <td>{intent.member.community ?? '—'}</td>
                       <td>{intent.kind === 'TITHE' ? 'Dízimo' : 'Oferta'}</td>
-                      <td>{intent.referenceMonth}</td>
+                      <td>{monthLabel(intent.referenceMonth)}</td>
                       <td>
                         {formatBRL(intent.amount)}
                         {intent.amountPaid != null && intent.amountPaid !== intent.amount && (
@@ -1873,7 +1877,7 @@ const FinancePage: React.FC = () => {
                         <code>{intent.txid}</code>
                         {intent.paymentMethod && intent.paymentMethod !== 'PIX' && (
                           <div style={{ fontSize: '0.72rem', color: '#555' }}>
-                            {PAYMENT_METHOD_BADGE[intent.paymentMethod] ?? intent.paymentMethod}
+                            {contributionMethodLabel(intent.paymentMethod)}
                             {/* Oferta anônima (sem fiel) não tem página de cobrança para reabrir */}
                             {intent.paymentUrl && intent.member.id && isOpenIntent(intent) ? (
                               <>
@@ -1910,13 +1914,13 @@ const FinancePage: React.FC = () => {
           )}
 
           <h4 style={{ color: '#555', textTransform: 'uppercase', fontSize: '0.9rem', marginTop: '1.6rem' }}>Relatório do mês por comunidade</h4>
-          <div className="filters-bar">
+          <div className="filters" style={{ alignItems: 'center' }}>
             <MonthInput className="filter-input" aria-label="Mês do relatório" value={reportMonth} onChange={(value) => setReportMonth(value)} />
             <div style={{ flex: '0 1 260px' }}>
               <CommunitySearchSelect
                 value={reportCommunity}
                 onChange={(id) => setReportCommunity(id)}
-                placeholder="Todas as comunidades do escopo"
+                placeholder="Todas as comunidades"
                 allOption
                 searchPlaceholder="Buscar comunidade pelo nome ou cidade"
               />
@@ -1927,26 +1931,26 @@ const FinancePage: React.FC = () => {
           {report && (
             <div className="table-container">
               <table className="data-table">
-                <thead><tr><th>Comunidade</th><th>Tipo</th><th>Meio</th><th>Qtde</th><th>Total</th></tr></thead>
+                <thead><tr><th>Comunidade</th><th>Tipo</th><th>Forma de pagamento</th><th>Quantidade</th><th>Total</th></tr></thead>
                 <tbody>
                   {report.rows.map((r) => (
                     <tr key={`${r.communityId}-${r.kind}-${r.method}`}><td>{r.community}</td><td>{r.kind}</td><td>{reportMethodLabel(r.method)}</td><td>{r.count}</td><td>{formatBRL(r.total)}</td></tr>
                   ))}
-                  <tr><td colSpan={3}><strong>Total {report.referenceMonth}</strong></td><td><strong>{report.totals.count}</strong></td><td><strong>{formatBRL(report.totals.total)}</strong></td></tr>
+                  <tr><td colSpan={3}><strong>Total de {monthLabel(report.referenceMonth)}</strong></td><td><strong>{report.totals.count}</strong></td><td><strong>{formatBRL(report.totals.total)}</strong></td></tr>
                 </tbody>
               </table>
             </div>
           )}
 
           <h4 style={{ color: '#555', textTransform: 'uppercase', fontSize: '0.9rem', marginTop: '1.6rem' }}>Extrato anual do dizimista</h4>
-          <div className="filters-bar">
+          <div className="filters" style={{ alignItems: 'center' }}>
             <select className="filter-select" aria-label="Dizimista do extrato" value={statementMember} onChange={(e) => setStatementMember(e.target.value)}>
               <option value="">Escolha o dizimista...</option>
               {tithers.map((t) => (
                 <option key={t.id} value={t.member?.id ?? t.memberId ?? ''}>{t.member?.fullName ?? t.memberId ?? '—'}</option>
               ))}
             </select>
-            <input type="number" className="filter-input" aria-label="Ano do extrato" style={{ width: 110 }} value={statementYear} onChange={(e) => setStatementYear(e.target.value)} />
+            <input type="number" className="filter-input" aria-label="Ano do extrato" style={{ flex: '0 0 120px', minWidth: 0 }} value={statementYear} onChange={(e) => setStatementYear(e.target.value)} />
             <button className="btn-small" disabled={!statementMember} onClick={() => downloadBlob(`/tithe/tithers/${statementMember}/statement.pdf`, `extrato-${statementYear}.pdf`, { year: statementYear })}>🖨 Extrato (PDF)</button>
           </div>
 
@@ -2021,7 +2025,7 @@ const FinancePage: React.FC = () => {
                 <h2 {...confirmDialog.titleProps}>{confirmTargets.length === 1 ? 'Confirmar pagamento' : `Confirmar ${confirmTargets.length} pagamentos`}</h2>
                 <p style={{ fontSize: '0.85rem', color: '#666' }}>
                   {confirmTargets.length === 1
-                    ? `${confirmTargets[0].member.fullName} · ${methodName(confirmTargets[0])} · ${formatBRL(confirmTargets[0].amount)} · id ${confirmTargets[0].txid}`
+                    ? `${confirmTargets[0].member.fullName} · ${methodName(confirmTargets[0])} · ${formatBRL(confirmTargets[0].amount)} · código ${confirmTargets[0].txid}`
                     : 'A mesma data vale para todos; valor pago e mês só podem ser ajustados um a um.'}
                 </p>
                 {confirmTargets.length === 1 && isMismatch(confirmTargets[0]) && confirmTargets[0].note ? (
@@ -2153,7 +2157,7 @@ const FinancePage: React.FC = () => {
         <>
           <div className="summary-cards">
             <div className="summary-card"><div className="label">Dizimistas cadastrados</div><div className="value">{tithers.length}</div></div>
-            <div className="summary-card"><div className="label">Contribuições em {referenceMonth}</div><div className="value">{contributions.length}</div></div>
+            <div className="summary-card"><div className="label">Contribuições em {monthLabel(referenceMonth)}</div><div className="value">{contributions.length}</div></div>
             <div className="summary-card"><div className="label">Total do mês</div><div className="value positive">{formatBRL(monthTotal)}</div></div>
           </div>
 
@@ -2165,7 +2169,7 @@ const FinancePage: React.FC = () => {
           </div>
 
           <div className="detail-section" style={{ marginBottom: '1.5rem' }}>
-            <h4 style={{ color: '#555', textTransform: 'uppercase', fontSize: '0.9rem' }}>Contribuições de {referenceMonth}</h4>
+            <h4 style={{ color: '#555', textTransform: 'uppercase', fontSize: '0.9rem' }}>Contribuições de {monthLabel(referenceMonth)}</h4>
             <div className="table-container">
               <table className="data-table">
                 <thead>
@@ -2215,7 +2219,7 @@ const FinancePage: React.FC = () => {
             <div className="table-container">
               <table className="data-table">
                 <thead>
-                  <tr><th>Nome</th><th>Registro/Envelope</th><th>Status</th><th>Contribuições</th></tr>
+                  <tr><th>Nome</th><th>Registro/Envelope</th><th>Situação</th><th>Contribuições</th></tr>
                 </thead>
                 <tbody>
                   {tithers.map((tither) => (
@@ -2386,7 +2390,7 @@ const FinancePage: React.FC = () => {
                   <MonthInput id="contribution-month" required value={contributionForm.referenceMonth} onChange={(value) => setContributionForm({ ...contributionForm, referenceMonth: value })} />
                 </div>
                 <div className="form-group">
-                  <label htmlFor="contribution-method">Forma *</label>
+                  <label htmlFor="contribution-method">Forma de pagamento *</label>
                   <select id="contribution-method" value={contributionForm.method} onChange={(e) => setContributionForm({ ...contributionForm, method: e.target.value })}>
                     {METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
                   </select>

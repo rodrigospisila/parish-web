@@ -27,11 +27,12 @@ const LABELS: Record<string, string> = {
   web_onboarding: 'Painel: implantação',
   web_billing: 'Painel: meu plano',
   // Funil de implantação e venda
-  invite_sent: 'Convite de equipe enviado',
+  invite_sent: 'Convite de equipe criado',
   invite_accepted: 'Convite aceito',
   import_done: 'Importação concluída',
   checkout_started: 'Contratação iniciada',
   claim_started: 'Reivindicação iniciada',
+  claim_sent: 'Reivindicação enviada',
   landing_view: 'Visitou o site',
   demo_request_sent: 'Pediu demonstração',
 };

@@ -102,7 +102,7 @@ const GlobalPastoralsPage: React.FC = () => {
           headers: { Authorization: `Bearer ${token}` },
         });
 
-        notify.success(editingPastoral ? 'Pastoral atualizada com sucesso!' : 'Pastoral criada com sucesso!');
+        notify.success(editingPastoral ? 'Pastoral atualizada.' : 'Pastoral criada.');
         setShowModal(false);
         resetForm();
         fetchPastorals();
@@ -144,7 +144,7 @@ const GlobalPastoralsPage: React.FC = () => {
       await axios.delete(`${API_URL}/pastorals/global/${pastoral.id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      notify.success('Pastoral excluída com sucesso!');
+      notify.success('Pastoral excluída.');
       fetchPastorals();
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível excluir a pastoral.'));
@@ -170,19 +170,19 @@ const GlobalPastoralsPage: React.FC = () => {
     p.name.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  if (loading) return <div className="loading">Carregando…</div>;
 
   return (
     <div className="pastorals-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="igreja" /> Pastorais globais</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="pastoral" /> Pastorais globais</h1>
         <p>Cadastro global de pastorais (somente administradores da plataforma)</p>
       </div>
 
       <div className="actions-bar">
         <input
           type="text"
-          placeholder="Buscar pastoral..."
+          placeholder="Buscar pastoral…"
           aria-label="Buscar pastoral"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
@@ -195,7 +195,7 @@ const GlobalPastoralsPage: React.FC = () => {
           }}
           className="btn-primary"
         >
-          + Nova Pastoral Global
+          + Nova pastoral global
         </button>
       </div>
 
@@ -214,7 +214,7 @@ const GlobalPastoralsPage: React.FC = () => {
                 <h3 className="entity-title">{pastoral.name}</h3>
                 <div className="entity-chips">
                   <span className={`status-badge ${pastoral.status === 'ACTIVE' ? 'green' : 'gray'}`}>
-                    {pastoral.status === 'ACTIVE' ? 'Ativo' : 'Inativo'}
+                    {pastoral.status === 'ACTIVE' ? 'Ativa' : 'Inativa'}
                   </span>
                   {pastoral.isCatechesis && (
                     <span className="status-badge blue" title="Pastoral da Catequese / Iniciação à Vida Cristã">
@@ -270,7 +270,7 @@ const GlobalPastoralsPage: React.FC = () => {
         <div className="modal-overlay" {...dialog.overlayProps}>
           <div className="modal-content" {...dialog.dialogProps}>
             <ModalCloseButton onClick={closeModal} />
-            <h2 {...dialog.titleProps}>{editingPastoral ? 'Editar Pastoral Global' : 'Nova Pastoral Global'}</h2>
+            <h2 {...dialog.titleProps}>{editingPastoral ? 'Editar pastoral global' : 'Nova pastoral global'}</h2>
 
             <form onSubmit={handleSubmit}>
               <div className="form-group">
@@ -316,14 +316,14 @@ const GlobalPastoralsPage: React.FC = () => {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="pastoral-global-status">Status</label>
+                  <label htmlFor="pastoral-global-status">Situação</label>
                   <select
                     id="pastoral-global-status"
                     value={formData.status}
                     onChange={(e) => setFormData({ ...formData, status: e.target.value })}
                   >
-                    <option value="ACTIVE">Ativo</option>
-                    <option value="INACTIVE">Inativo</option>
+                    <option value="ACTIVE">Ativa</option>
+                    <option value="INACTIVE">Inativa</option>
                   </select>
                 </div>
               </div>
@@ -352,7 +352,7 @@ const GlobalPastoralsPage: React.FC = () => {
                   Cancelar
                 </button>
                 <SubmitButton className="btn-primary" busy={salvar.busy}>
-                  {editingPastoral ? 'Atualizar' : 'Criar'}
+                  {editingPastoral ? 'Salvar' : 'Cadastrar'}
                 </SubmitButton>
               </div>
             </form>

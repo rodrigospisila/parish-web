@@ -170,9 +170,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const storedUser = localStorage.getItem('user');
 
     if (storedToken && storedUser) {
-      setToken(storedToken);
-      setUser(JSON.parse(storedUser));
-      axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
+      try {
+        setUser(JSON.parse(storedUser));
+        setToken(storedToken);
+        axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
+      } catch {
+        // Usuário guardado ilegível: sem sessão (cai no login) em vez de travar o painel
+        setToken(null);
+        localStorage.removeItem('token');
+        localStorage.removeItem('refreshToken');
+        localStorage.removeItem('user');
+      }
     }
     setLoading(false);
   }, []);
@@ -255,11 +263,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logoutAllDevices = async () => {
-    try {
-      await api.post('/auth/logout-all');
-    } finally {
-      clearLocalSession();
-    }
+    // Só sai daqui depois que o servidor confirmou: se a chamada falhar, os
+    // outros aparelhos continuam logados e a pessoa precisa poder tentar de novo
+    await api.post('/auth/logout-all');
+    clearLocalSession();
   };
 
   /**
@@ -323,8 +330,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lastProfileRefresh.current = Date.now();
         const previous = userRef.current;
         // Outra conta entrou neste navegador (outra aba): a tela não pode seguir
-        // com o nome e o menu de uma pessoa e a sessão de outra
+        // com o nome e o menu de uma pessoa e a sessão de outra. Adota o perfil
+        // do servidor (dono do token) antes de recarregar: a página volta com a
+        // conta certa e não recarrega de novo
         if (previous && previous.id !== mapped.id) {
+          localStorage.setItem('user', JSON.stringify(mapped));
+          userRef.current = mapped;
           window.location.reload();
           return;
         }

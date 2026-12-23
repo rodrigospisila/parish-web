@@ -5,7 +5,15 @@ import { notify, confirm } from '../../services/notification.service';
 import { useAuth } from '../../contexts/AuthContext';
 import SaintAvatar from '../../components/SaintAvatar';
 import SearchSelect from '../../components/SearchSelect';
-import { CommunitySearchSelect, ModalCloseButton, SubmitButton, useDialog, useSubmitLock } from '../../components/ui';
+import {
+  CommunitySearchSelect,
+  EmptyState,
+  ErrorState,
+  ModalCloseButton,
+  SubmitButton,
+  useDialog,
+  useSubmitLock,
+} from '../../components/ui';
 import { isPagedResponse, useDebouncedValue } from '../../utils/useDebouncedValue';
 import './ModulePages.css';
 
@@ -53,6 +61,7 @@ const SaintsPage: React.FC = () => {
   const [todaySaints, setTodaySaints] = useState<Saint[]>([]);
   const [search, setSearch] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [dioceses, setDioceses] = useState<Option[]>([]);
   const [parishes, setParishes] = useState<Option[]>([]);
@@ -94,8 +103,12 @@ const SaintsPage: React.FC = () => {
       ]);
       setSaints(saintsRes.data);
       setTodaySaints(todayRes.data);
+      setLoadError(null);
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao carregar santos'));
+      // Falha não vira "catálogo vazio": a tela mostra o erro com "Tentar de novo".
+      // A lista anterior sai, senão pareceria o resultado da busca nova
+      setSaints([]);
+      setLoadError(getErrorMessage(error, 'Não foi possível carregar os santos'));
     } finally {
       setLoading(false);
     }
@@ -273,7 +286,7 @@ const SaintsPage: React.FC = () => {
         <div className="header-actions">
           {canManageCatalog && (
             <button className="btn-primary" onClick={openCreate}>
-              + Novo Santo
+              + Novo santo
             </button>
           )}
         </div>
@@ -313,18 +326,49 @@ const SaintsPage: React.FC = () => {
               </div>
             </div>
             {saint.patronOf && <p><strong>Padroeiro(a) de:</strong> {saint.patronOf}</p>}
-            <p><span className="status-badge blue">{saint._count?.patronages ?? 0} vínculo(s)</span></p>
+            {/* Quantos lugares (diocese, paróquia, comunidade) têm o santo como padroeiro; sem nenhum, sem selo */}
+            {(saint._count?.patronages ?? 0) > 0 && (
+              <p>
+                <span className="status-badge blue">
+                  Padroeiro de {saint._count!.patronages} {saint._count!.patronages === 1 ? 'lugar' : 'lugares'}
+                </span>
+              </p>
+            )}
             <div className="card-footer">
-              <button className="btn-small" onClick={() => openDetail(saint.id)}>Detalhes</button>
-              {canManageCatalog && <button className="btn-small" onClick={() => openEdit(saint)}>Editar</button>}
+              <button type="button" className="btn-small" onClick={() => openDetail(saint.id)} aria-label={`Detalhes de ${saint.name}`}>
+                Detalhes
+              </button>
+              {canManageCatalog && (
+                <button type="button" className="btn-small" onClick={() => openEdit(saint)} aria-label={`Editar ${saint.name}`}>
+                  Editar
+                </button>
+              )}
               {user?.role === 'SYSTEM_ADMIN' && (
-                <button className="btn-small danger" onClick={() => handleDelete(saint)}>Excluir</button>
+                <button type="button" className="btn-small danger" onClick={() => handleDelete(saint)} aria-label={`Excluir ${saint.name}`}>
+                  Excluir
+                </button>
               )}
             </div>
           </div>
         ))}
       </div>
-      {saints.length === 0 && <div className="empty-state">Nenhum santo no catálogo ainda.</div>}
+      {saints.length === 0 &&
+        (loadError ? (
+          <ErrorState compact message={loadError} onRetry={() => void fetchData()} />
+        ) : search || monthFilter ? (
+          <EmptyState
+            compact
+            title="Nenhum santo para essa busca"
+            action={{ label: 'Limpar busca', onClick: () => { setSearch(''); setMonthFilter(''); } }}
+          />
+        ) : (
+          <EmptyState
+            compact
+            title="Nenhum santo no catálogo ainda"
+            description={canManageCatalog ? 'Cadastre o primeiro santo para vinculá-lo como padroeiro.' : undefined}
+            action={canManageCatalog ? { label: '+ Novo santo', onClick: openCreate } : undefined}
+          />
+        ))}
 
       {detail && (
         <div className="module-modal-overlay" {...detailDialog.overlayProps}>
@@ -343,7 +387,7 @@ const SaintsPage: React.FC = () => {
             {detail.biography && <p style={{ color: '#555', marginBottom: '1rem', lineHeight: 1.55 }}>{detail.biography}</p>}
 
             <h4 style={{ margin: '0 0 0.6rem 0', color: '#555', textTransform: 'uppercase', fontSize: '0.9rem' }}>
-              Padroado (vínculos)
+              Padroeiro de (vínculos)
             </h4>
             <div className="table-container" style={{ marginBottom: '1rem' }}>
               <table className="data-table">
@@ -357,17 +401,24 @@ const SaintsPage: React.FC = () => {
                       <tr key={p.id}>
                         <td><span className="status-badge gray">{label.level}</span></td>
                         <td><strong>{label.name}</strong></td>
-                        <td>{p.isPrimary ? <span className="status-badge green">Padroeiro principal</span> : <span className="status-badge blue">Co-padroeiro</span>}</td>
+                        <td>{p.isPrimary ? <span className="status-badge green">Padroeiro principal</span> : <span className="status-badge blue">Copadroeiro</span>}</td>
                         <td>{p.notes || '—'}</td>
-                        <td className="actions-cell">
-                          {canLink && <button className="btn-small danger" onClick={() => handleUnlink(p)}>Remover</button>}
+                        <td>
+                          {/* O flex fica num div: no próprio <td> tirava a célula do alinhamento da linha */}
+                          <div className="actions-cell">
+                            {canLink && (
+                              <button type="button" className="btn-small danger" onClick={() => handleUnlink(p)} aria-label={`Remover o vínculo de padroeiro com ${label.name}`}>
+                                Remover
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
-              {detail.patronages.length === 0 && <div className="empty-state">Sem vínculos de padroado ainda.</div>}
+              {detail.patronages.length === 0 && <div className="empty-state">Este santo ainda não é padroeiro de nenhuma comunidade, paróquia ou diocese.</div>}
             </div>
 
             <div className="modal-actions ui-modal-footer">
@@ -391,7 +442,7 @@ const SaintsPage: React.FC = () => {
         <div className="module-modal-overlay" {...formDialog.overlayProps}>
           <div className="module-modal" {...formDialog.dialogProps}>
             <ModalCloseButton onClick={() => setShowModal(false)} />
-            <h2 {...formDialog.titleProps}>{editingSaint ? `Editar ${editingSaint.name}` : 'Novo Santo'}</h2>
+            <h2 {...formDialog.titleProps}>{editingSaint ? `Editar ${editingSaint.name}` : 'Novo santo'}</h2>
             <form onSubmit={handleSubmit}>
               <div className="form-group">
                 <label htmlFor="santo-nome">Nome *</label>
@@ -481,7 +532,7 @@ const SaintsPage: React.FC = () => {
               </div>
               <label className="form-check">
                 <input type="checkbox" checked={linkForm.isPrimary} onChange={(e) => setLinkForm({ ...linkForm, isPrimary: e.target.checked })} />
-                Padroeiro principal (desmarque para co-padroeiro)
+                Padroeiro principal (desmarque para copadroeiro)
               </label>
               <div className="form-group">
                 <label htmlFor="vinculo-observacoes">Observações</label>

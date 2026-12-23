@@ -677,8 +677,8 @@ const ClaimsPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="paroquia" /> Reivindicações
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="paroquia" />Reivindicações
         </h1>
         <div className="header-actions">
           <button type="button" className="pf-btn" onClick={() => void carregar()} disabled={carregando || loteRodando}>

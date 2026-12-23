@@ -19,6 +19,19 @@ interface State {
 }
 
 /**
+ * Saída para o erro que se repete ao abrir o painel (sessão guardada estragada,
+ * por exemplo): apaga a sessão deste navegador e abre o login do zero.
+ */
+function signOutAndReload() {
+  try {
+    ['token', 'refreshToken', 'user'].forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Armazenamento bloqueado: o login abre mesmo assim
+  }
+  window.location.href = '/login';
+}
+
+/**
  * Captura erro de renderização (eng-qualidade-03): em vez da tela em branco,
  * mostra uma mensagem curta, o código do erro (quando o Sentry está ligado) e
  * os botões de recarregar / voltar ao início. No painel, o AdminLayout envolve
@@ -53,8 +66,8 @@ class ErrorBoundary extends React.Component<Props, State> {
         <div className="error-boundary__card">
           <h2 className="error-boundary__title">Algo deu errado {isApp ? 'no painel' : 'nesta tela'}</h2>
           <p className="error-boundary__text">
-            Seus dados estão guardados. Recarregue a página; se o problema continuar, avise o suporte
-            {eventId ? ' informando o código abaixo' : ''}.
+            O que já estava salvo continua guardado. Recarregue a página; se o problema continuar,
+            {isApp ? ' saia e entre de novo ou' : ''} avise o suporte{eventId ? ' informando o código abaixo' : ''}.
           </p>
           {eventId && (
             <p className="error-boundary__code">
@@ -74,6 +87,11 @@ class ErrorBoundary extends React.Component<Props, State> {
             >
               Voltar ao início
             </button>
+            {isApp && (
+              <button type="button" className="error-boundary__btn" onClick={signOutAndReload}>
+                Sair e entrar de novo
+              </button>
+            )}
           </div>
         </div>
       </div>

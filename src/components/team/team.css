@@ -206,11 +206,17 @@
   margin-bottom: 0.75rem;
 }
 
-.team-invites__filters select {
+.team-invites__filters select,
+.team-invites__filters input[type='search'] {
   padding: 0.5rem 0.65rem;
-  border: 1px solid #ccd6e0;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   background: #fff;
+}
+
+.team-invites__filters input[type='search'] {
+  flex: 0 1 260px;
+  min-width: 0;
 }
 
 .team-invites table {
@@ -418,6 +424,14 @@
 .onb-item__count {
   color: #66788c;
   font-size: 0.8rem;
+}
+
+/* Celular: só as pendências aparecem; o "X de Y concluídos" e a barra continuam
+   contando os itens feitos (antes a lista empurrava o resto do Início para baixo) */
+@media (max-width: 768px) {
+  .onb-card:not(.is-showing-done) .onb-list li:has(> .onb-item.is-done) {
+    display: none;
+  }
 }
 
 .sr-only {

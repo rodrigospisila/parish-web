@@ -6,7 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import CreateEventModal from '../components/CreateEventModal';
 import { Link } from 'react-router-dom';
 import EventCalendar, { type FixedOccurrence } from '../components/EventCalendar';
-import TimeInput24h from '../components/TimeInput24h';
+import { TimeInput } from '../components/DateInput';
 import {
   eventStatuses,
   eventTypes,
@@ -20,10 +20,12 @@ import { downloadCsv } from '../utils/csvExport';
 import SearchSelect from '../components/SearchSelect';
 import {
   CommunitySearchSelect,
+  EmptyState,
   ErrorState,
   LoadingState,
   confirmAction,
   runEach,
+  saveBlob,
   useDialog,
   useLatestRequest,
   useSubmitLock,
@@ -119,6 +121,9 @@ const toLocalInputValue = (date: Date) => {
   return localDate.toISOString().slice(0, 16);
 };
 
+/** Dia local 'AAAA-MM-DD' (as datas da duplicação são guardadas como 'AAAA-MM-DDTHH:mm') */
+const toLocalDay = (date: Date) => toLocalInputValue(date).slice(0, 10);
+
 const formatDate = (dateString: string) =>
   new Date(dateString).toLocaleDateString('pt-BR', {
     day: '2-digit',
@@ -178,11 +183,16 @@ const EventsPage: React.FC = () => {
   // Plataforma (país inteiro): a agenda fixa só com uma comunidade escolhida
   const fixedNeedsCommunity = currentUser?.role === 'SYSTEM_ADMIN' && !filterCommunity;
 
+  // Falha ao carregar a agenda fixa: aviso com "Tentar de novo" (não some calada)
+  const [fixedError, setFixedError] = useState<string | null>(null);
+  const [fixedReload, setFixedReload] = useState(0);
+
   // Navegando rápido entre meses, só a resposta do mês exibido vale
   const latestFixed = useLatestRequest();
   useEffect(() => {
     if (!calendarRange) return;
     const isLatest = latestFixed();
+    setFixedError(null);
     if (!showFixed || fixedNeedsCommunity) {
       setFixedOccurrences([]);
       return;
@@ -200,10 +210,12 @@ const EventsPage: React.FC = () => {
       .then((res) => {
         if (isLatest()) setFixedOccurrences(res.data || []);
       })
-      .catch(() => {
-        if (isLatest()) setFixedOccurrences([]);
+      .catch((error) => {
+        if (!isLatest()) return;
+        setFixedOccurrences([]);
+        setFixedError(getErrorMessage(error, 'Não foi possível carregar os horários fixos'));
       });
-  }, [calendarRange, showFixed, filterCommunity, fixedNeedsCommunity, latestFixed]);
+  }, [calendarRange, showFixed, filterCommunity, fixedNeedsCommunity, latestFixed, fixedReload]);
   // Preferência de visualização persistida por página
   const [viewMode, setViewModeState] = useState<'calendar' | 'table'>(
     () => (localStorage.getItem('parish:viewMode:events') === 'table' ? 'table' : 'calendar'),
@@ -366,33 +378,34 @@ const EventsPage: React.FC = () => {
       return;
     }
 
-    const originalDate = new Date(selectedEvent.startDate);
-    const newDate = new Date(date);
-    newDate.setHours(originalDate.getHours());
-    newDate.setMinutes(originalDate.getMinutes());
-
-    const dateStr = toLocalInputValue(newDate);
-    if (!selectedDates.includes(dateStr) && selectedDates.length >= MAX_DUPLICATE_DATES) {
+    // Uma data por dia: a seleção é pelo DIA, e a hora (ajustável na lista)
+    // não conta — clicar de novo no dia desmarca mesmo depois de mudar a hora
+    const day = toLocalDay(date);
+    const alreadySelected = selectedDates.some((selectedDate) => selectedDate.startsWith(day));
+    if (!alreadySelected && selectedDates.length >= MAX_DUPLICATE_DATES) {
       notify.warning(`Escolha no máximo ${MAX_DUPLICATE_DATES} datas por vez.`);
       return;
     }
+    const originalTime = toLocalInputValue(new Date(selectedEvent.startDate)).slice(11, 16);
     setSelectedDates((dates) =>
-      dates.includes(dateStr) ? dates.filter((selectedDate) => selectedDate !== dateStr) : [...dates, dateStr].sort(),
+      alreadySelected
+        ? dates.filter((selectedDate) => !selectedDate.startsWith(day))
+        : [...dates, `${day}T${originalTime}`].sort(),
     );
   };
 
   const handleTimeChange = (oldDate: string, newTime: string) => {
-    const [hours, minutes] = newTime.split(':');
-    const date = new Date(oldDate);
-    date.setHours(parseInt(hours, 10));
-    date.setMinutes(parseInt(minutes, 10));
-    const newDateStr = toLocalInputValue(date);
-
-    setSelectedDates((dates) => dates.map((selectedDate) => (selectedDate === oldDate ? newDateStr : selectedDate)).sort());
+    const newDateStr = `${oldDate.slice(0, 10)}T${newTime}`;
+    setSelectedDates((dates) => dates.map((selectedDate) => (selectedDate === oldDate ? newDateStr : selectedDate)));
   };
 
   const handleDuplicate = () => duplicateLock.run(async () => {
     if (!selectedEvent || selectedDates.length === 0) {
+      return;
+    }
+    // Hora apagada no campo fica como "aaaa-mm-ddT": não dá para enviar
+    if (selectedDates.some((selectedDate) => !/T\d{2}:\d{2}$/.test(selectedDate))) {
+      notify.warning('Informe a hora de todas as datas.');
       return;
     }
 
@@ -526,12 +539,7 @@ const EventsPage: React.FC = () => {
         responseType: 'blob',
         timeout: 120_000,
       });
-      const url = URL.createObjectURL(new Blob([res.data], { type: 'text/calendar' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'agenda-paroquial.ics';
-      link.click();
-      URL.revokeObjectURL(url);
+      saveBlob(new Blob([res.data], { type: 'text/calendar' }), 'agenda-paroquial.ics');
       notify.success('Agenda exportada! Importe o .ics no Google Calendar, Outlook ou Apple Calendar.');
     } catch (error) {
       notify.error(getErrorMessage(error, 'Não foi possível exportar a agenda'));
@@ -594,6 +602,19 @@ const EventsPage: React.FC = () => {
     return sortDirection === 'asc' ? ' ↑' : ' ↓';
   };
 
+  // Ordenar pelo teclado: o botão ocupa o cabeçalho e aria-sort diz a ordem atual
+  const renderSortableHeader = (field: SortField, label: string) => (
+    <th
+      className="sortable"
+      aria-sort={sortField === field ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined}
+    >
+      <button type="button" className="events-sort-button" onClick={() => handleSort(field)}>
+        {label}
+        <span aria-hidden="true">{getSortMarker(field)}</span>
+      </button>
+    </th>
+  );
+
   const handleSelectAll = (checked: boolean) => {
     setSelectedEvents(checked ? paginatedEvents.map((event) => event.id) : []);
   };
@@ -651,7 +672,7 @@ const EventsPage: React.FC = () => {
   });
 
   const exportToCSV = () => {
-    const headers = ['Título', 'Tipo', 'Data Início', 'Local', 'Comunidade', 'Status', 'Participantes'];
+    const headers = ['Título', 'Tipo', 'Data de início', 'Local', 'Comunidade', 'Situação', 'Participantes'];
     const rows = sortedEvents.map((event) => [
       event.title,
       getEventTypeLabel(event.type),
@@ -669,10 +690,10 @@ const EventsPage: React.FC = () => {
   return (
     <div className="events-page">
       <div className="events-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="calendario-liturgico" /> Agenda de Eventos</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="calendario-liturgico" /> Eventos</h1>
         {canManageEvents && (
           <button className="btn-new-event" onClick={openNewEventModal}>
-            + Novo Evento
+            + Novo evento
           </button>
         )}
       </div>
@@ -692,9 +713,9 @@ const EventsPage: React.FC = () => {
             options={eventStatuses.map((status) => ({ value: status.value, label: status.label, icon: colorDot(status.color) }))}
             value={filterStatus}
             onChange={setFilterStatus}
-            placeholder="Todos os status"
+            placeholder="Todas as situações"
             allOption
-            searchPlaceholder="Buscar status..."
+            searchPlaceholder="Buscar situação..."
             ariaLabel="Filtrar por situação"
           />
           <CommunitySearchSelect
@@ -711,30 +732,35 @@ const EventsPage: React.FC = () => {
           />
         </div>
 
-        <div className="view-toggle" role="group" aria-label="Forma de ver a agenda">
-          <button
-            type="button"
-            className={`view-toggle-btn ${viewMode === 'calendar' ? 'active' : ''}`}
-            aria-pressed={viewMode === 'calendar'}
-            onClick={() => setViewMode('calendar')}
-          >
-            Calendário
+        {/* Fora do mini-calendário lateral, que some abaixo de 1100 px: exportar vale em qualquer tela */}
+        <div className="events-view-actions">
+          <button type="button" className="ui-btn ui-btn--outline" onClick={handleExportIcs}>
+            Exportar agenda (.ics)
           </button>
-          <button
-            type="button"
-            className={`view-toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
-            aria-pressed={viewMode === 'table'}
-            onClick={() => setViewMode('table')}
-          >
-            Lista
-          </button>
+          <div className="view-toggle" role="group" aria-label="Forma de ver a agenda">
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === 'calendar' ? 'active' : ''}`}
+              aria-pressed={viewMode === 'calendar'}
+              onClick={() => setViewMode('calendar')}
+            >
+              Calendário
+            </button>
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === 'table' ? 'active' : ''}`}
+              aria-pressed={viewMode === 'table'}
+              onClick={() => setViewMode('table')}
+            >
+              Lista
+            </button>
+          </div>
         </div>
       </div>
 
       {(filterCommunity || filterType || filterStatus) && (
         <div className="active-filters-banner">
           <div className="active-filters-content">
-            <span className="filter-icon">+</span>
             <span className="filter-label">Filtros ativos:</span>
             {filterCommunity && (
               <span className="filter-badge filter-badge-community">
@@ -750,7 +776,7 @@ const EventsPage: React.FC = () => {
                     setFilterCommunityInfo(null);
                   }}
                 >
-                  x
+                  ×
                 </button>
               </span>
             )}
@@ -758,15 +784,15 @@ const EventsPage: React.FC = () => {
               <span className="filter-badge filter-badge-type">
                 Tipo: {getEventTypeLabel(filterType)}
                 <button aria-label="Remover filtro de tipo" className="filter-remove" onClick={() => setFilterType('')}>
-                  x
+                  ×
                 </button>
               </span>
             )}
             {filterStatus && (
               <span className="filter-badge filter-badge-status">
-                Status: {getEventStatusLabel(filterStatus)}
-                <button aria-label="Remover filtro de status" className="filter-remove" onClick={() => setFilterStatus('')}>
-                  x
+                Situação: {getEventStatusLabel(filterStatus)}
+                <button aria-label="Remover filtro de situação" className="filter-remove" onClick={() => setFilterStatus('')}>
+                  ×
                 </button>
               </span>
             )}
@@ -805,11 +831,9 @@ const EventsPage: React.FC = () => {
                 ) : null
               }
             />
-            <button type="button" className="entity-btn primary calendar-ics-btn" onClick={handleExportIcs}>
-              📆 Exportar agenda (.ics)
-            </button>
             <p className="mini-cal-hint">
-              Clique numa data para navegar. O .ics pode ser importado no Google Calendar, Outlook ou iPhone.
+              Clique numa data para navegar. O arquivo de "Exportar agenda (.ics)" pode ser importado no Google
+              Calendar, Outlook ou iPhone.
             </p>
           </aside>
 
@@ -845,6 +869,9 @@ const EventsPage: React.FC = () => {
                 Escolha uma comunidade no filtro para ver os horários fixos (Missas, Confissões, Adoração e Terço).
               </p>
             )}
+            {showFixed && fixedError && (
+              <ErrorState compact message={fixedError} onRetry={() => setFixedReload((count) => count + 1)} />
+            )}
             <EventCalendar
               events={filteredEvents}
               onEventClick={handleEventClick}
@@ -857,7 +884,9 @@ const EventsPage: React.FC = () => {
               onFixedClick={setSelectedFixed}
             />
             {canDragEvents && (
-              <p className="calendar-drag-hint">💡 Dica: arraste um evento para outra data para reagendá-lo.</p>
+              <p className="calendar-drag-hint calendar-drag-hint--drag">
+                Dica: arraste um evento para outra data para reagendá-lo.
+              </p>
             )}
           </div>
         </div>
@@ -928,22 +957,12 @@ const EventsPage: React.FC = () => {
                     onChange={(event) => handleSelectAll(event.target.checked)}
                   />
                 </th>
-                <th className="sortable" onClick={() => handleSort('title')}>
-                  Título{getSortMarker('title')}
-                </th>
-                <th className="sortable" onClick={() => handleSort('type')}>
-                  Tipo{getSortMarker('type')}
-                </th>
-                <th className="sortable" onClick={() => handleSort('startDate')}>
-                  Data{getSortMarker('startDate')}
-                </th>
+                {renderSortableHeader('title', 'Título')}
+                {renderSortableHeader('type', 'Tipo')}
+                {renderSortableHeader('startDate', 'Data')}
                 <th>Local</th>
-                <th className="sortable" onClick={() => handleSort('community')}>
-                  Comunidade{getSortMarker('community')}
-                </th>
-                <th className="sortable" onClick={() => handleSort('status')}>
-                  Status{getSortMarker('status')}
-                </th>
+                {renderSortableHeader('community', 'Comunidade')}
+                {renderSortableHeader('status', 'Situação')}
                 <th>Participantes</th>
                 <th>Ações</th>
               </tr>
@@ -1005,11 +1024,23 @@ const EventsPage: React.FC = () => {
                   <td className="actions-cell">
                     {canManageEvents && (
                       <>
-                        <button className="entity-icon-btn" onClick={() => handleEdit(event)} title="Editar">
-                          ✏️
+                        <button
+                          type="button"
+                          className="entity-icon-btn"
+                          onClick={() => handleEdit(event)}
+                          title="Editar"
+                          aria-label={`Editar ${event.title}`}
+                        >
+                          <span aria-hidden="true">✏️</span>
                         </button>
-                        <button className="entity-icon-btn danger" onClick={() => handleDelete(event)} title="Excluir">
-                          🗑️
+                        <button
+                          type="button"
+                          className="entity-icon-btn danger"
+                          onClick={() => handleDelete(event)}
+                          title="Excluir"
+                          aria-label={`Excluir ${event.title}`}
+                        >
+                          <span aria-hidden="true">🗑️</span>
                         </button>
                       </>
                     )}
@@ -1024,11 +1055,14 @@ const EventsPage: React.FC = () => {
           ) : (
             paginatedEvents.length === 0 &&
             !loadError && (
-              <div className="empty-state" style={{ padding: '2rem', textAlign: 'center', color: 'var(--parish-text-muted)' }}>
-                {periodFilter === 'upcoming'
-                  ? 'Nenhum evento futuro. Use "Anteriores" ou "Todos" para ver o histórico.'
-                  : 'Nenhum evento encontrado para este filtro.'}
-              </div>
+              <EmptyState
+                compact
+                title={periodFilter === 'upcoming' ? 'Nenhum evento futuro' : 'Nenhum evento encontrado para este filtro'}
+                description={
+                  periodFilter === 'upcoming' ? 'Use "Anteriores" ou "Todos" para ver o histórico.' : undefined
+                }
+                action={canManageEvents ? { label: '+ Novo evento', onClick: openNewEventModal } : undefined}
+              />
             )
           )}
 
@@ -1080,7 +1114,7 @@ const EventsPage: React.FC = () => {
         <div className="modal-overlay" {...detailDialog.overlayProps}>
           <div className="modal-content event-detail-modal" {...detailDialog.dialogProps}>
             <button type="button" aria-label="Fechar" className="modal-close" onClick={() => setShowDetailModal(false)}>
-              x
+              ×
             </button>
 
             <div className="event-detail-header">
@@ -1188,7 +1222,7 @@ const EventsPage: React.FC = () => {
               aria-label="Fechar"
               data-autofocus
             >
-              x
+              ×
             </button>
             <div className="event-detail-header">
               <h2 {...fixedDialog.titleProps} className="fixed-occ-title">
@@ -1273,10 +1307,10 @@ const EventsPage: React.FC = () => {
         <div className="modal-overlay" {...duplicateDialog.overlayProps}>
           <div className="modal-content duplicate-modal" {...duplicateDialog.dialogProps}>
             <button type="button" aria-label="Fechar" className="modal-close" onClick={closeDuplicateModal}>
-              x
+              ×
             </button>
 
-            <h2 {...duplicateDialog.titleProps}>Duplicar Evento</h2>
+            <h2 {...duplicateDialog.titleProps}>Duplicar evento</h2>
             <p className="duplicate-info">
               Selecione as datas (até {MAX_DUPLICATE_DATES}) para duplicar o evento <strong>"{selectedEvent.title}"</strong>
             </p>
@@ -1293,11 +1327,8 @@ const EventsPage: React.FC = () => {
                   minDate={new Date()}
                   locale="pt-BR"
                   tileClassName={({ date }) => {
-                    const originalDate = new Date(selectedEvent.startDate);
-                    const candidate = new Date(date);
-                    candidate.setHours(originalDate.getHours());
-                    candidate.setMinutes(originalDate.getMinutes());
-                    return selectedDates.includes(toLocalInputValue(candidate)) ? 'selected-date' : '';
+                    const day = toLocalDay(date);
+                    return selectedDates.some((selectedDate) => selectedDate.startsWith(day)) ? 'selected-date' : '';
                   }}
                 />
               </div>
@@ -1307,21 +1338,22 @@ const EventsPage: React.FC = () => {
                   <h4>Datas selecionadas ({selectedDates.length})</h4>
                   <ul>
                     {selectedDates.map((date) => {
-                      const dateObj = new Date(date);
-                      const dateText = dateObj.toLocaleDateString('pt-BR');
-                      const timeText = `${dateObj.getHours().toString().padStart(2, '0')}:${dateObj
-                        .getMinutes()
-                        .toString()
-                        .padStart(2, '0')}`;
+                      // Pelo dia gravado, não pela hora: com a hora apagada o Date seria inválido
+                      const dateText = date.slice(0, 10).split('-').reverse().join('/');
 
                       return (
-                        <li key={date}>
+                        // Chave pelo dia: trocar a hora não recria o campo (o foco fica nele)
+                        <li key={date.slice(0, 10)}>
                           <div className="date-item">
                             <span className="date-text">{dateText}</span>
-                            <TimeInput24h value={timeText} onChange={(newTime) => handleTimeChange(date, newTime)} />
+                            <TimeInput
+                              aria-label={`Hora em ${dateText}`}
+                              value={date.slice(11, 16)}
+                              onChange={(newTime) => handleTimeChange(date, newTime)}
+                            />
                           </div>
-                          <button aria-label="Remover data" type="button" className="btn-remove-date" onClick={() => setSelectedDates((dates) => dates.filter((selectedDate) => selectedDate !== date))}>
-                            x
+                          <button aria-label={`Remover ${dateText}`} type="button" className="btn-remove-date" onClick={() => setSelectedDates((dates) => dates.filter((selectedDate) => selectedDate !== date))}>
+                            ×
                           </button>
                         </li>
                       );

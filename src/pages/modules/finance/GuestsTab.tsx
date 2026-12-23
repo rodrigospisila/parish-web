@@ -319,7 +319,7 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
       ) : (
         <>
           <div style={{ marginBottom: '1rem', padding: '0.75rem 1rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8 }}>
-            <div style={{ fontWeight: 600, marginBottom: '0.35rem' }}>🔗 Link público de doação</div>
+            <div style={{ fontWeight: 600, marginBottom: '0.35rem' }}>Link público de ofertas</div>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
               <input
                 ref={linkRef}
@@ -327,17 +327,17 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                 readOnly
                 className="filter-input"
                 value={publicLink}
-                aria-label="Link público de doação"
+                aria-label="Link público de ofertas"
                 onFocus={(e) => e.currentTarget.select()}
                 style={{ flex: '1 1 320px', maxWidth: 560, fontFamily: 'monospace', fontSize: '0.85rem' }}
               />
               <button type="button" className="btn-small" onClick={() => void copyLink()}>📋 Copiar link</button>
               <a className="btn-small" href={publicLink} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>Abrir</a>
             </div>
-            <p style={hintStyle}>Compartilhe nas redes/boletim: quem não tem o app doa por aqui.</p>
+            <p style={hintStyle}>Compartilhe nas redes/boletim: quem não tem o app faz a sua oferta por aqui.</p>
           </div>
 
-          <div className="filters-bar">
+          <div className="filters" style={{ alignItems: 'center' }}>
             <select className="filter-select" value={status} onChange={(e) => setStatus(e.target.value as GuestFilter)} aria-label="Situação">
               {FILTER_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
@@ -347,8 +347,8 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
             <input
               type="search"
               className="filter-input"
-              aria-label="Buscar por nome, e-mail ou identificador do Pix"
-              placeholder="Nome, e-mail ou identificador do Pix"
+              aria-label="Buscar por nome, e-mail ou código do pagamento"
+              placeholder="Nome, e-mail ou código do pagamento"
               maxLength={80}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -391,7 +391,7 @@ const GuestsTab: React.FC<GuestsTabProps> = ({ parishId, onDataChanged }) => {
                     <th>CPF</th>
                     <th>Valor</th>
                     <th>Campanha</th>
-                    <th>Meio</th>
+                    <th>Forma</th>
                     <th>Mensagem / intenção</th>
                     <th>Situação</th>
                     <th>Recibo</th>

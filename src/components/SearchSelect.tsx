@@ -135,6 +135,16 @@ const SearchSelect: React.FC<SearchSelectProps> = ({
               setSearch(event.target.value);
               onSearchChange?.(event.target.value);
             }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              // Enter não envia o formulário em volta; com busca local, escolhe a
+              // primeira opção da lista (na busca no servidor a lista pode estar atrasada)
+              event.preventDefault();
+              if (!onSearchChange && search.trim() && filtered.length > 0) {
+                pick(filtered[0].value);
+                buttonRef.current?.focus();
+              }
+            }}
           />
           <div className="saint-picker-list">
             {allOption && (

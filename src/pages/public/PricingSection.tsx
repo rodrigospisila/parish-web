@@ -3,7 +3,7 @@ import api from '../../services/api';
 
 /**
  * Preços do plano completo no site: faixas lidas de GET /public/plans
- * (PlanTier ativos). Preço por comunidade; anual = 10 mensalidades. O plano
+ * (PlanTier ativos). Preço por comunidade; sem anual cadastrado, vale 10 mensalidades. O plano
  * grátis não tem faixa nem prazo, e o teste de 30 dias do completo é pedido
  * pelo painel (não começa sozinho). Sem a
  * rota (servidor antigo/fora do ar), a seção mostra "sob consulta" e leva ao
@@ -92,6 +92,16 @@ const PricingSection: React.FC<Props> = ({ onRequestDemo, onFindParish }) => {
           .map((t) => `${t.name} ${typeof t.maxMembers === 'number' && t.maxMembers > 0 ? `até ${inteiro.format(t.maxMembers)}` : 'sem limite'}`)
           .join(', ')
       : '';
+  // "N meses grátis" só quando o anual cadastrado dá exatamente o mesmo desconto em todas as faixas
+  const descontos = tiers.map((t) => {
+    const mensal = t.monthlyPriceCents;
+    if (typeof mensal !== 'number' || mensal <= 0) return null;
+    const anual = t.yearlyPriceCents ?? mensal * 10;
+    const meses = 12 - anual / mensal;
+    return Number.isInteger(meses) && meses >= 1 ? meses : null;
+  });
+  const mesesGratis =
+    status === 'ok' && descontos.length && descontos.every((m) => m !== null && m === descontos[0]) ? descontos[0] : null;
 
   return (
     <section className="lp-section lp-pricing" id="planos" aria-labelledby="lp-planos-titulo">
@@ -102,7 +112,8 @@ const PricingSection: React.FC<Props> = ({ onRequestDemo, onFindParish }) => {
         </h2>
         <p className="lp-lead">
           O plano grátis não tem mensalidade nem prazo. No plano completo, cada comunidade escolhe a faixa pelo número
-          de membros ativos; no anual, você paga 10 meses e usa 12. O fiel não paga nada.
+          de membros ativos{mesesGratis ? `; no anual, você paga ${12 - mesesGratis} meses e usa 12` : ''}. O fiel
+          não paga nada.
         </p>
 
         <div className="lp-card lp-plano-gratis">
@@ -124,14 +135,19 @@ const PricingSection: React.FC<Props> = ({ onRequestDemo, onFindParish }) => {
 
         <h3 className="lp-h3 lp-planos-sub">Plano completo</h3>
 
-        <div className="lp-ciclo" role="group" aria-label="Ciclo de pagamento">
-          <button type="button" className={ciclo === 'MONTHLY' ? 'on' : ''} aria-pressed={ciclo === 'MONTHLY'} onClick={() => setCiclo('MONTHLY')}>
-            Mensal
-          </button>
-          <button type="button" className={ciclo === 'YEARLY' ? 'on' : ''} aria-pressed={ciclo === 'YEARLY'} onClick={() => setCiclo('YEARLY')}>
-            Anual <span className="lp-ciclo-selo">2 meses grátis</span>
-          </button>
-        </div>
+        {status === 'ok' && (
+          <div className="lp-ciclo" role="group" aria-label="Ciclo de pagamento">
+            <button type="button" className={ciclo === 'MONTHLY' ? 'on' : ''} aria-pressed={ciclo === 'MONTHLY'} onClick={() => setCiclo('MONTHLY')}>
+              Mensal
+            </button>
+            <button type="button" className={ciclo === 'YEARLY' ? 'on' : ''} aria-pressed={ciclo === 'YEARLY'} onClick={() => setCiclo('YEARLY')}>
+              Anual{' '}
+              {mesesGratis && (
+                <span className="lp-ciclo-selo">{mesesGratis === 1 ? '1 mês grátis' : `${mesesGratis} meses grátis`}</span>
+              )}
+            </button>
+          </div>
+        )}
 
         {status === 'loading' && (
           <p className="lp-muted" role="status">
@@ -164,7 +180,7 @@ const PricingSection: React.FC<Props> = ({ onRequestDemo, onFindParish }) => {
               const destaque = tiers.length >= 3 && i === 1;
               return (
                 <li key={t.key} className={`lp-card lp-tier${destaque ? ' lp-tier-destaque' : ''}`}>
-                  {destaque && <span className="lp-tier-selo">Mais escolhido</span>}
+                  {destaque && <span className="lp-tier-selo">Recomendado</span>}
                   <h3 className="lp-tier-nome">{t.name}</h3>
                   <p className="lp-tier-limite">{limiteMembros(t.maxMembers)}</p>
                   {ciclo === 'MONTHLY' ? (

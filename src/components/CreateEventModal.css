@@ -301,7 +301,7 @@
   border: 1px dashed #cbd5e1;
   border-radius: 8px;
   background: #f8fafc;
-  color: #64748b;
+  color: var(--parish-text-muted);
   text-align: center;
 }
 
@@ -458,7 +458,7 @@
   font-size: 0.94rem;
   font-weight: 700;
   white-space: nowrap;
-  transition: background-color 0.15s ease, transform 0.15s ease;
+  transition: background-color 0.15s ease, filter 0.15s ease;
 }
 
 .btn-cancel,
@@ -479,7 +479,6 @@
 .btn-secondary:hover,
 .btn-primary:hover,
 .btn-submit:hover:not(:disabled) {
-  transform: translateY(-1px);
   filter: brightness(0.95);
 }
 

@@ -19,6 +19,8 @@ const FeatureShowcase: React.FC<{ feature: string; forceLocked?: boolean }> = ({
   const { modOn } = useModuleAccess(user?.role);
   const { entitlements, isLocked, isSoftLocked, ready } = usePlanEntitlements();
   const info = featureInfo(feature);
+  // Equipe: vê o índice e a conversa sobre o plano. Fiel e voluntário nunca pagam — para
+  // eles o recurso só "ainda não está ativo nesta comunidade"
   const seesIndex = (COORDINATION_ROLES as readonly string[]).includes(user?.role ?? '') || coordinatesAnyPastoral(user);
 
   // `forceLocked`: o backend acabou de recusar este recurso (guarda suave do PlanGate)
@@ -33,7 +35,8 @@ const FeatureShowcase: React.FC<{ feature: string; forceLocked?: boolean }> = ({
   // Bloqueio incerto (recurso de nível paróquia): sem selo; o botão abre a tela e o backend decide
   const uncertain = !locked && isSoftLocked(info.key);
   // Fora do modo "on" nada é bloqueado: o recurso está liberado neste período, mas é do plano completo
-  const openPeriod = !locked && !!entitlements && entitlements.enforcement !== 'on' && entitlements.paidFeatures.includes(info.key);
+  const openPeriod =
+    seesIndex && !locked && !!entitlements && entitlements.enforcement !== 'on' && entitlements.paidFeatures.includes(info.key);
   // Recurso ativo: o botão leva à tela (a primeira que o papel consegue abrir)
   const openKey = !locked ? info.routes.find((key) => canOpen(user, key, modOn)) : undefined;
   const titleId = `planv-title-${info.key}`;
@@ -54,7 +57,13 @@ const FeatureShowcase: React.FC<{ feature: string; forceLocked?: boolean }> = ({
           <div className="planv-show__intro">
             {ready && !uncertain && (
               <span className={`planv-badge ${locked ? 'planv-badge--plan' : 'planv-badge--on'}`}>
-                {locked ? 'Recurso do plano completo' : openPeriod ? 'Liberado neste período' : 'Ativo na sua comunidade'}
+                {locked
+                  ? seesIndex
+                    ? 'Recurso do plano completo'
+                    : 'Não ativo nesta comunidade'
+                  : openPeriod
+                    ? 'Liberado neste período'
+                    : 'Ativo na sua comunidade'}
               </span>
             )}
             <h1 id={titleId} className="planv-show__title">
@@ -75,7 +84,9 @@ const FeatureShowcase: React.FC<{ feature: string; forceLocked?: boolean }> = ({
         </section>
 
         <footer className="planv-show__foot">
-          {!ready ? null : locked ? (
+          {!ready ? null : locked && !seesIndex ? (
+            <p className="planv-show__state">Este recurso ainda não está ativo nesta comunidade.</p>
+          ) : locked ? (
             <>
               <p className="planv-show__state">
                 Sua comunidade está no <strong>plano grátis</strong>. Este recurso faz parte do plano completo.
@@ -102,7 +113,7 @@ const FeatureShowcase: React.FC<{ feature: string; forceLocked?: boolean }> = ({
         </footer>
       </article>
 
-      {ready && locked && (
+      {ready && locked && seesIndex && (
         <aside className="planv-free" aria-label="O que continua liberado no plano grátis">
           <h2 className="planv-free__title">Continua liberado no plano grátis</h2>
           <ul className="planv-free__list">

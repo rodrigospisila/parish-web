@@ -176,7 +176,7 @@ const SecurityPage: React.FC = () => {
       updateUser({ twoFactorEnabled: data.enabled });
     } catch (error) {
       setStatusError(
-        getErrorMessage(error, 'Não foi possível carregar o status da autenticação em duas etapas'),
+        getErrorMessage(error, 'Não foi possível carregar a situação da verificação em duas etapas'),
       );
     } finally {
       setStatusLoading(false);
@@ -225,7 +225,7 @@ const SecurityPage: React.FC = () => {
       setSetup(data);
       setEnableCode('');
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Erro ao iniciar a configuração do 2FA'));
+      notify.error(getErrorMessage(error, 'Não foi possível começar a ativação da verificação em duas etapas'));
     } finally {
       setSetupLoading(false);
     }
@@ -258,7 +258,7 @@ const SecurityPage: React.FC = () => {
       setEnableCode('');
       setEnablePassword('');
       updateUser({ twoFactorEnabled: true });
-      notify.success('Autenticação em duas etapas ativada!');
+      notify.success('Verificação em duas etapas ativada.');
       void loadStatus();
       void loadActivity();
     } catch (error) {
@@ -287,11 +287,11 @@ const SecurityPage: React.FC = () => {
       setDisableOpen(false);
       setDisablePassword('');
       setDisableCode('');
-      notify.success('Autenticação em duas etapas desativada.');
+      notify.success('Verificação em duas etapas desativada.');
       void loadStatus();
       void loadActivity();
     } catch (error) {
-      notify.error(getErrorMessage(error, 'Não foi possível desativar o 2FA'));
+      notify.error(getErrorMessage(error, 'Não foi possível desativar a verificação em duas etapas'));
     } finally {
       setDisabling(false);
     }
@@ -349,7 +349,7 @@ const SecurityPage: React.FC = () => {
 
   const handleDownloadCodes = () => {
     const header = [
-      'Parish — códigos de recuperação da autenticação em duas etapas',
+      'Parish — códigos de recuperação da verificação em duas etapas',
       `Conta: ${user?.email ?? ''}`,
       `Gerados em: ${new Date().toLocaleString('pt-BR')}`,
       '',
@@ -402,6 +402,8 @@ const SecurityPage: React.FC = () => {
       'Sair de todos os aparelhos',
       'Todas as sessões da sua conta serão encerradas — no app, em outros navegadores e também aqui. Você precisará entrar de novo em cada um.',
       'Sair de todos',
+      'Cancelar',
+      { danger: true },
     );
     if (!ok) return;
     setLoggingOutAll(true);
@@ -421,9 +423,11 @@ const SecurityPage: React.FC = () => {
     const ok = await confirm.action(
       device.current ? 'Esquecer este dispositivo' : 'Esquecer dispositivo',
       device.current
-        ? `Esquecer ${label}? As sessões dele serão encerradas — inclusive esta — e você precisará entrar novamente.`
-        : `Esquecer ${label}? As sessões abertas nele serão encerradas e o próximo acesso será tratado como novo dispositivo.`,
+        ? `Esquecer ${label}? Por segurança, todas as sessões da sua conta serão encerradas — no app, nos outros navegadores e também aqui — e você precisará entrar de novo.`
+        : `Esquecer ${label}? Por segurança, todas as outras sessões da sua conta serão encerradas (app e outros navegadores); você continua conectado aqui. O próximo acesso daquele aparelho será tratado como novo.`,
       'Esquecer',
+      'Cancelar',
+      { danger: true },
     );
     if (!ok) return;
     setForgettingId(device.id);
@@ -442,7 +446,7 @@ const SecurityPage: React.FC = () => {
       }
       // Todas as sessões caíram; esta segue com os tokens novos
       adoptSession(data);
-      notify.success('Dispositivo esquecido e sessões encerradas.');
+      notify.success('Dispositivo esquecido. As outras sessões da conta foram encerradas.');
       void loadDevices();
       void loadActivity();
     } catch (error) {
@@ -466,7 +470,7 @@ const SecurityPage: React.FC = () => {
       <div className="security-grid">
         {/* ===== Autenticação em duas etapas ===== */}
         <section className="security-card" aria-labelledby="sec-2fa">
-          <h2 id="sec-2fa">Autenticação em duas etapas (2FA)</h2>
+          <h2 id="sec-2fa">Verificação em duas etapas</h2>
           <p className="card-hint">
             Além da senha, um código gerado no seu celular (Google Authenticator, Microsoft
             Authenticator, Authy…) passa a ser exigido a cada login.
@@ -480,14 +484,14 @@ const SecurityPage: React.FC = () => {
             <>
               {!serverReady && (
                 <div className="security-notice red">
-                  Servidor sem chave de criptografia — peça ao suporte. A ativação do 2FA fica
-                  indisponível até lá.
+                  Servidor sem chave de criptografia — peça ao suporte. A ativação da verificação
+                  em duas etapas fica indisponível até lá.
                 </div>
               )}
               {status?.recommended && !enabled && (
                 <div className="security-notice amber">
                   <strong>Recomendado para quem administra finanças.</strong> Seu papel tem acesso a
-                  dados financeiros; ative o 2FA para proteger a conta.
+                  dados financeiros; ative a verificação em duas etapas para proteger a conta.
                 </div>
               )}
 
@@ -524,7 +528,7 @@ const SecurityPage: React.FC = () => {
                   onClick={() => void handleStartSetup()}
                   disabled={setupLoading || !serverReady}
                 >
-                  {setupLoading ? 'Preparando…' : 'Ativar 2FA'}
+                  {setupLoading ? 'Preparando…' : 'Ativar a verificação em duas etapas'}
                 </button>
               )}
 
@@ -587,7 +591,7 @@ const SecurityPage: React.FC = () => {
                     Gerar novos códigos
                   </button>
                   <button type="button" className="btn-small danger" onClick={() => setDisableOpen(true)}>
-                    Desativar 2FA
+                    Desativar a verificação
                   </button>
                 </div>
               )}
@@ -680,7 +684,7 @@ const SecurityPage: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn-primary security-btn-danger"
+              className="btn-primary security-btn-outline-danger"
               onClick={() => void handleLogoutAll()}
               disabled={loggingOutAll}
             >
@@ -693,8 +697,9 @@ const SecurityPage: React.FC = () => {
         <section className="security-card" aria-labelledby="sec-devices">
           <h2 id="sec-devices">Dispositivos</h2>
           <p className="card-hint">
-            Navegadores e aparelhos que já acessaram sua conta. "Esquecer" encerra as sessões
-            abertas naquele dispositivo.
+            Navegadores e aparelhos que já acessaram sua conta. "Esquecer" tira o aparelho da lista
+            de conhecidos e, por segurança, encerra todas as outras sessões da conta (app e outros
+            navegadores); você continua conectado aqui.
           </p>
 
           {devicesLoading ? (

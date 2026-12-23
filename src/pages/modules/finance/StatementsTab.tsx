@@ -197,7 +197,7 @@ const BucketTable: React.FC<BucketTableProps> = ({ title, nameHeader, rows, tota
       ) : (
         <div className="table-container">
           <table className="data-table">
-            <thead><tr><th>{nameHeader}</th><th>Qtde</th><th>Total</th><th>% do total</th></tr></thead>
+            <thead><tr><th>{nameHeader}</th><th>Quantidade</th><th>Total</th><th>% do total</th></tr></thead>
             <tbody>
               {list.map((row, index) => (
                 <tr key={`${row.name || unnamed}-${index}`}>
@@ -606,7 +606,7 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
         <>
           <div className="filters" style={{ alignItems: 'flex-end', marginBottom: '0.6rem' }}>
             <label style={fieldStyle}>
-              Escopo
+              Abrangência
               <select className="filter-select" value={scope} onChange={(e) => setScope(e.target.value)}>
                 {isParishAdmin ? <option value="">Paróquia inteira</option> : !scope ? <option value="">Escolha a comunidade...</option> : null}
                 {communities.map((community) => (
@@ -653,7 +653,7 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
 
           {loading && statements.length === 0 && <div className="loading">Carregando balancetes...</div>}
           {!loading && statements.length === 0 && (
-            <div className="empty-state">Nenhum balancete ainda. Escolha o escopo e o mês acima e clique em "Gerar balancete".</div>
+            <div className="empty-state">Nenhum balancete ainda. Escolha a abrangência e o mês acima e clique em "Gerar balancete".</div>
           )}
           {statements.length > 0 && (
             <div className="table-container">
@@ -661,7 +661,7 @@ const StatementsTab: React.FC<StatementsTabProps> = ({ communities, parishIdPara
                 <thead>
                   <tr>
                     <th>Mês</th>
-                    <th>Escopo</th>
+                    <th>Abrangência</th>
                     <th>Situação</th>
                     <th>Receitas</th>
                     <th>Despesas</th>

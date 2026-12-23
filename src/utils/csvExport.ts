@@ -9,6 +9,7 @@
  * - datas em dd/mm/aaaa e rótulos dos enums em português (veja os mapas abaixo).
  */
 import { formatCivilDate } from './dateFormat';
+import { saveBlob } from '../components/ui/saveBlob';
 
 export type CsvCell = string | number | boolean | null | undefined | Date;
 
@@ -37,16 +38,10 @@ export const buildCsv = (headers: string[], rows: CsvCell[][]): string => {
 
 /** Gera e baixa o arquivo CSV. `filename` sem extensão recebe a data de hoje + .csv. */
 export const downloadCsv = (filename: string, headers: string[], rows: CsvCell[][]): void => {
-  const blob = new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename.toLowerCase().endsWith('.csv') ? filename : `${filename}_${todayStamp()}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  // Alguns navegadores ainda leem o blob depois do click
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saveBlob(
+    new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8;' }),
+    filename.toLowerCase().endsWith('.csv') ? filename : `${filename}_${todayStamp()}.csv`,
+  );
 };
 
 /** Data de hoje (fuso do navegador) como AAAA-MM-DD, para nome de arquivo. */

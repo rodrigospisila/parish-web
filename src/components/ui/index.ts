@@ -10,5 +10,6 @@ export { useLatestRequest } from './useLatestRequest';
 export { runEach } from './runEach';
 export type { RunEachResult } from './runEach';
 export { lazyPage } from './lazyPage';
+export { saveBlob } from './saveBlob';
 export { CommunitySearchSelect } from './CommunitySearchSelect';
 export type { CommunityOption, CommunitySearchSelectProps } from './CommunitySearchSelect';

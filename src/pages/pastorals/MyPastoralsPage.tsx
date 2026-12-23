@@ -141,7 +141,7 @@ const MyPastoralsPage: React.FC = () => {
       .join(' • ') || 'Coordenação não definida';
   };
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  if (loading) return <div className="loading">Carregando…</div>;
 
   return (
     <div className="pastorals-page">
@@ -183,7 +183,7 @@ const MyPastoralsPage: React.FC = () => {
       <section className="community-pastoral-section">
         <div className="community-pastoral-section-header">
           <div className="community-pastoral-section-heading">
-            <h2>Suas Pastorais</h2>
+            <h2>Suas pastorais</h2>
             <p>Pastorais que você coordena</p>
           </div>
         </div>
@@ -379,7 +379,7 @@ const MyPastoralsPage: React.FC = () => {
       <section className="community-pastoral-section">
         <div className="community-pastoral-section-header">
           <div className="community-pastoral-section-heading">
-            <h2>Próximas Reuniões</h2>
+            <h2>Próximas reuniões</h2>
             <p>Reuniões de suas pastorais nos próximos dias</p>
           </div>
           <div className="community-pastoral-action-group">
@@ -408,7 +408,7 @@ const MyPastoralsPage: React.FC = () => {
 
                 <div className="community-pastoral-detail-list community-pastoral-detail-list--compact">
                   <div className="community-pastoral-detail-item">
-                    <span className="community-pastoral-detail-label">Data e Hora</span>
+                    <span className="community-pastoral-detail-label">Data e hora</span>
                     <span className="community-pastoral-detail-value">
                       {new Date(meeting.startDate).toLocaleDateString('pt-BR', {
                         weekday: 'short',
@@ -439,7 +439,7 @@ const MyPastoralsPage: React.FC = () => {
       <section className="community-pastoral-section">
         <div className="community-pastoral-section-header">
           <div className="community-pastoral-section-heading">
-            <h2>Ações Rápidas</h2>
+            <h2>Ações rápidas</h2>
             <p>Acesso rápido às principais operações</p>
           </div>
         </div>

@@ -54,6 +54,21 @@ const LandingPage: React.FC = () => {
     () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)').matches,
   );
   const tituloAnterior = useRef<string>('');
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+
+  // Menu do celular: ao abrir, o foco vai para o primeiro item; Esc fecha e devolve o foco ao botão
+  useEffect(() => {
+    if (!menuAberto) return;
+    navRef.current?.querySelector<HTMLElement>('button, a')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setMenuAberto(false);
+      menuBtnRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [menuAberto]);
 
   useEffect(() => {
     trackOnce('landing_view');
@@ -127,6 +142,7 @@ const LandingPage: React.FC = () => {
             <img src="/brand/parish-logo-horizontal-branco.svg" alt="Parish" width={124} height={48} />
           </Link>
           <button
+            ref={menuBtnRef}
             type="button"
             className="lp-menu-btn"
             aria-expanded={menuAberto}
@@ -136,7 +152,7 @@ const LandingPage: React.FC = () => {
             <span aria-hidden="true">{menuAberto ? '×' : '☰'}</span>
             <span className="lp-sr">{menuAberto ? 'Fechar menu' : 'Abrir menu'}</span>
           </button>
-          <nav id="lp-nav" className={`lp-nav${menuAberto ? ' aberto' : ''}`} aria-label="Seções do site">
+          <nav ref={navRef} id="lp-nav" className={`lp-nav${menuAberto ? ' aberto' : ''}`} aria-label="Seções do site">
             <button type="button" onClick={() => navegar('gratis')}>
               Grátis
             </button>
@@ -166,7 +182,7 @@ const LandingPage: React.FC = () => {
               <p className="lp-hero-tag">Comunidade, fé e serviço.</p>
               <h1 id="lp-hero-titulo">Toda paróquia tem o Parish de graça.</h1>
               <p className="lp-hero-sub">
-                Sua paróquia já está no mapa. Assuma o cadastro e cuide você mesmo dos horários de missa e de
+                Sua paróquia provavelmente já está no mapa. Assuma o cadastro e cuide você mesmo dos horários de missa e de
                 confissão, do cadastro de membros e da localização de cada igreja.{' '}
                 {plataformas
                   ? 'O fiel abre o app e vê a confissão acontecendo agora.'
@@ -205,8 +221,8 @@ const LandingPage: React.FC = () => {
               O essencial da paróquia, sem pagar nada
             </h2>
             <p className="lp-lead">
-              O mapa do Parish reúne os horários de missa de 53 mil comunidades do Brasil. Quem conhece os horários da
-              sua igreja é a sua equipe: por isso cada paróquia cuida do próprio cadastro, de graça.
+              O mapa do Parish já tem mais de 50 mil igrejas do Brasil. Quem conhece os horários da sua é a sua equipe:
+              por isso cada paróquia cuida do próprio cadastro, de graça.
             </p>
             <ul className="lp-gratis-grid">
               {GRATIS_PAROQUIA.map((g) => (

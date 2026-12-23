@@ -28,6 +28,8 @@ const GiftStatusPage: React.FC = () => {
   const [gift, setGift] = useState<Gift | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  /** Link sem oferta (404): consultar de novo não resolve */
+  const [notFound, setNotFound] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [declaring, setDeclaring] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -38,11 +40,13 @@ const GiftStatusPage: React.FC = () => {
     try {
       setGift(await fetchGift(token));
       setLoadError('');
+      setNotFound(false);
     } catch (error) {
+      setNotFound(isNotFoundError(error));
       setLoadError(
         isNotFoundError(error)
           ? 'Oferta não encontrada. Confira o link recebido.'
-          : publicErrorMessage(error, 'Não foi possível consultar a oferta agora. Tente novamente em instantes.'),
+          : publicErrorMessage(error, 'Não foi possível consultar a oferta agora. Tente de novo em instantes.'),
       );
     }
   }, [token]);
@@ -85,7 +89,7 @@ const GiftStatusPage: React.FC = () => {
     try {
       setGift(await declareGift(gift.token));
     } catch (error) {
-      setActionError(publicErrorMessage(error, 'Não foi possível registrar o aviso. Tente novamente.'));
+      setActionError(publicErrorMessage(error, 'Não foi possível registrar o aviso. Tente de novo.'));
     } finally {
       setDeclaring(false);
     }
@@ -106,9 +110,16 @@ const GiftStatusPage: React.FC = () => {
           <div className="donate-alert is-error" role="alert">
             {loadError || 'Não foi possível consultar a oferta.'}
           </div>
-          <button type="button" className="donate-btn is-secondary" onClick={() => void refresh()} disabled={refreshing}>
-            {refreshing ? 'Consultando…' : 'Tentar novamente'}
-          </button>
+          {notFound ? (
+            <p className="donate-muted">
+              Abra de novo o link completo que você recebeu ao fazer a oferta. Se você já pagou, o valor vai direto para a
+              conta da paróquia: em caso de dúvida, procure a secretaria paroquial.
+            </p>
+          ) : (
+            <button type="button" className="donate-btn is-secondary" onClick={() => void refresh()} disabled={refreshing}>
+              {refreshing ? 'Consultando…' : 'Tentar novamente'}
+            </button>
+          )}
         </section>
       </PublicShell>
     );

@@ -36,19 +36,23 @@
   background: var(--parish-btn-primary-hover);
 }
 
-.btn-export {
-  background: var(--parish-btn-muted-bg);
-  color: white;
-  border: none;
+/* Ações secundárias do cabeçalho (Exportar, Importar planilha, Cadastro rápido,
+   Excluídos) em contorno: o cinza cheio parecia botão desabilitado */
+.members-page .btn-export {
+  background: var(--parish-btn-outline-bg);
+  color: var(--parish-btn-outline-text);
+  border: 1px solid var(--parish-btn-outline-border);
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
   font-size: 1rem;
+  font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
   transition: background 0.3s;
 }
 
-.btn-export:hover {
-  background: var(--parish-btn-muted-hover);
+.members-page .btn-export:hover {
+  background: var(--parish-btn-outline-hover-bg);
 }
 
 /* Filtros Section */
@@ -144,7 +148,7 @@
 }
 
 .btn-bulk-delete {
-  background: #dc3545;
+  background: var(--parish-btn-danger-bg);
   color: white;
   border: none;
   padding: 0.5rem 1rem;
@@ -154,12 +158,12 @@
 }
 
 .btn-bulk-delete:hover {
-  background: #c82333;
+  background: var(--parish-btn-danger-hover);
 }
 
 .btn-bulk-clear {
-  background: var(--parish-btn-muted-bg);
-  color: white;
+  background: var(--parish-btn-secondary-bg);
+  color: var(--parish-btn-secondary-text);
   border: none;
   padding: 0.5rem 1rem;
   border-radius: 6px;
@@ -168,7 +172,7 @@
 }
 
 .btn-bulk-clear:hover {
-  background: var(--parish-btn-muted-hover);
+  background: var(--parish-btn-secondary-hover);
 }
 
 /* Results Info */
@@ -414,18 +418,6 @@
   margin-bottom: 1.5rem;
 }
 
-.members-page .members-empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.5rem;
-  margin-top: 1rem;
-}
-
-.members-page .members-empty-actions a {
-  text-decoration: none;
-}
-
 .loading {
   text-align: center;
   padding: 3rem;
@@ -544,15 +536,18 @@
   font-size: 1.1rem;
 }
 
-/* Selos de situação: presos na página (a regra solta mudava os selos do painel todo) */
+/* Selos de situação: presos na página (a regra solta mudava os selos do painel todo)
+   e com a medida dos chips ao lado; sem caixa alta, mesmo se outra folha pedir */
 .members-page .status-badge {
-  display: inline-block;
-  padding: 0.25rem 0.7rem;
-  border-radius: 12px;
-  font-size: 0.78rem;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.4;
   vertical-align: middle;
+  text-transform: none;
 }
 
 /* Dependente/menor: no lugar de "Convidar para o app" */
@@ -562,9 +557,16 @@
   color: var(--parish-text-muted);
 }
 
-/* Comunidade, situação e "Ativo no app" na mesma linha, centrados */
+/* Comunidade, situação e "Ativo no app" na mesma linha, centrados e da mesma altura */
 .members-page .entity-chips {
   align-items: center;
+}
+
+.members-page .entity-chips .entity-chip,
+.members-page .entity-chips .team-pill {
+  padding: 0.15rem 0.65rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
 }
 
 .badge-active {
@@ -629,7 +631,7 @@
     flex-wrap: wrap;
   }
 
-  /* Botões do cabeçalho quebram linha; "+ Novo Membro" ocupa a primeira inteira */
+  /* Botões do cabeçalho quebram linha; "+ Novo membro" ocupa a primeira inteira */
   .members-page .header-actions {
     gap: 0.5rem;
   }
@@ -696,7 +698,7 @@
   justify-content: space-between;
   gap: 1rem;
   padding: 0.95rem 1.5rem;
-  background: linear-gradient(180deg, #17324d 0%, #0b1c2c 100%);
+  background: linear-gradient(180deg, var(--parish-navy) 0%, var(--parish-navy-deep) 100%);
   flex-shrink: 0;
 }
 
@@ -786,13 +788,32 @@
   min-width: 150px;
 }
 
-@media (max-width: 940px) {
+@media (max-width: 1024px) {
   .member-form-grid {
     columns: 1;
   }
 
   .modal-content.member-modal {
     max-height: 96vh;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Ficha no celular: os dois botões dividem a linha (150 px cada estourava o
+     modal de ~320 px) e os seletores de membro não forçam 240 px */
+  .member-modal-footer {
+    flex-wrap: wrap;
+    padding: 0.85rem 1rem;
+  }
+
+  .member-modal-footer .btn-cancel,
+  .member-modal-footer .btn-submit {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .member-modal .search-select {
+    min-width: 0;
   }
 }
 

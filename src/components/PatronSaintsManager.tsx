@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useId } from 'react';
 import api, { getErrorMessage } from '../services/api';
 import { notify, confirm } from '../services/notification.service';
 import SaintAvatar from './SaintAvatar';
+import { SUPPORT_EMAIL, supportMailto } from '../pages/public/LandingSupport';
 import { useDialog, ModalCloseButton, useSubmitLock, SubmitButton, useLatestRequest, LoadingState } from './ui';
 import '../pages/modules/ModulePages.css';
 
@@ -28,6 +29,10 @@ interface CatalogSaint {
   feastDay?: number | null;
   patronOf?: string | null;
 }
+
+/** Rótulos valem para santo e santa (Nossa Senhora, Santa Rita...) */
+const PRIMARY_LABEL = 'Padroeiro(a) principal';
+const CO_PATRON_LABEL = 'Copadroeiro(a)';
 
 const MONTHS_SHORT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 
@@ -121,7 +126,7 @@ export const PatronSaintsBadge: React.FC<{ patrons?: PatronSaint[] }> = ({ patro
       {patrons.map((p) => (
         <span
           key={p.id}
-          title={p.isPrimary ? 'Padroeiro principal' : 'Co-padroeiro'}
+          title={p.isPrimary ? PRIMARY_LABEL : CO_PATRON_LABEL}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -134,7 +139,7 @@ export const PatronSaintsBadge: React.FC<{ patrons?: PatronSaint[] }> = ({ patro
           }}
         >
           <SaintAvatar saint={p.saint} small />
-          🕊️ {p.saint.name}
+          {p.saint.name}
         </span>
       ))}
     </div>
@@ -145,6 +150,7 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
   const [loading, setLoading] = useState(true);
   const [patronages, setPatronages] = useState<PatronSaint[]>([]);
   const [catalog, setCatalog] = useState<CatalogSaint[]>([]);
+  const [catalogError, setCatalogError] = useState(false);
   const [changed, setChanged] = useState(false);
   const [form, setForm] = useState({ saintId: '', isPrimary: true });
   const [search, setSearch] = useState('');
@@ -165,10 +171,21 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
     }
   }, [level, entityId]);
 
+  const loadCatalog = useCallback(() => {
+    setCatalogError(false);
+    api
+      .get('/saints')
+      .then((res) => setCatalog(Array.isArray(res.data) ? res.data : []))
+      .catch(() => {
+        setCatalog([]);
+        setCatalogError(true);
+      });
+  }, []);
+
   useEffect(() => {
     fetchPatronages();
-    api.get('/saints').then((res) => setCatalog(res.data)).catch(() => setCatalog([]));
-  }, [fetchPatronages]);
+    loadCatalog();
+  }, [fetchPatronages, loadCatalog]);
 
   const handleLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,7 +248,7 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <strong>{patronage.saint.name}</strong>
                   <div style={{ fontSize: '0.82rem', color: 'var(--parish-text-muted)' }}>
-                    {patronage.isPrimary ? 'Padroeiro principal' : 'Co-padroeiro'}
+                    {patronage.isPrimary ? PRIMARY_LABEL : CO_PATRON_LABEL}
                     {feast(patronage.saint) ? ` · festa ${feast(patronage.saint)}` : ''}
                   </div>
                 </div>
@@ -266,7 +283,41 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
                   .filter((s) => !search.trim() || normalize(s.name).includes(normalize(search)))
                   .sort((a, b) => a.name.localeCompare(b.name));
                 if (available.length === 0) {
-                  return <div className="saint-picker-empty">Nenhum santo encontrado para "{search}".</div>;
+                  const term = search.trim();
+                  if (catalogError) {
+                    return (
+                      <div className="saint-picker-empty" role="alert">
+                        Não foi possível carregar a lista de santos.{' '}
+                        <button type="button" className="ui-link-button" onClick={loadCatalog}>
+                          Tentar de novo
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (term) {
+                    // O catálogo é mantido pela equipe do Parish: a inclusão é pedida ao suporte
+                    return (
+                      <div className="saint-picker-empty">
+                        Não achamos "{term}". Peça a inclusão ao suporte do Parish:{' '}
+                        <a
+                          href={supportMailto(
+                            'Inclusão de santo no catálogo',
+                            `Peço a inclusão de "${term}" no catálogo de santos do Parish, para vincular como padroeiro(a) de ${entityName}.`,
+                          )}
+                        >
+                          {SUPPORT_EMAIL}
+                        </a>
+                        .
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="saint-picker-empty">
+                      {catalog.length > 0
+                        ? 'Todos os santos do catálogo já estão vinculados.'
+                        : 'O catálogo de santos ainda está vazio.'}
+                    </div>
+                  );
                 }
                 return available.map((s) => {
                   const selected = form.saintId === s.id;
@@ -299,7 +350,7 @@ const PatronSaintsManager: React.FC<PatronSaintsManagerProps> = ({ level, entity
               checked={form.isPrimary}
               onChange={(e) => setForm({ ...form, isPrimary: e.target.checked })}
             />
-            Padroeiro principal (desmarque para co-padroeiro)
+            {PRIMARY_LABEL} (desmarque para {CO_PATRON_LABEL.toLowerCase()})
           </label>
           <div className="modal-actions ui-modal-footer">
             <button type="button" className="btn-cancel" onClick={close}>Fechar</button>

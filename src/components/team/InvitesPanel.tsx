@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { getErrorMessage } from '../../services/api';
-import { confirm, notify } from '../../services/notification.service';
+import { notify } from '../../services/notification.service';
 import { formatPhoneDisplay } from '../../utils/phone';
+import { useDebouncedValue } from '../../utils/useDebouncedValue';
+import { confirmAction } from '../ui';
 import { InviteShareModal } from './InviteModal';
 import {
   INVITE_STATUS_LABEL,
@@ -35,10 +37,12 @@ interface Props {
   communityNames?: Record<string, string>;
 }
 
-/** Lista "Convites" (C2): situação, reenviar e revogar. */
+/** Lista "Convites" (C2): situação, busca, reenviar e cancelar. */
 const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, communityNames }) => {
   const [invites, setInvites] = useState<InviteRecord[]>([]);
   const [status, setStatus] = useState<'' | InviteStatus>('PENDING');
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [unavailable, setUnavailable] = useState(false);
@@ -49,7 +53,7 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
     setLoading(true);
     setError('');
     try {
-      const rows = await listInvites({ parishId, communityId, status });
+      const rows = await listInvites({ parishId, communityId, status, search: debouncedSearch });
       setInvites(rows);
       setUnavailable(false);
     } catch (err) {
@@ -59,13 +63,22 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
     } finally {
       setLoading(false);
     }
-  }, [parishId, communityId, status]);
+  }, [parishId, communityId, status, debouncedSearch]);
 
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
 
   const resend = async (invite: InviteRecord) => {
+    // Convite ainda válido: o link que já foi mandado (WhatsApp, e-mail) morre
+    if (inviteStatusOf(invite) === 'PENDING') {
+      const ok = await confirmAction({
+        title: 'Gerar um link novo?',
+        text: `O link já enviado para ${invite.name || 'esta pessoa'} deixa de funcionar. Mande o novo link para ela depois.`,
+        confirmLabel: 'Gerar link novo',
+      });
+      if (!ok) return;
+    }
     setBusyId(invite.id);
     try {
       const result = await resendInvite(invite.id);
@@ -83,19 +96,21 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
   };
 
   const revoke = async (invite: InviteRecord) => {
-    const ok = await confirm.action(
-      'Revogar convite',
-      `O link enviado para ${invite.name || 'esta pessoa'} deixa de funcionar. Você pode convidar de novo depois.`,
-      'Revogar',
-    );
+    const ok = await confirmAction({
+      title: 'Cancelar o convite?',
+      text: `O link enviado para ${invite.name || 'esta pessoa'} deixa de funcionar. Você pode convidar de novo depois.`,
+      confirmLabel: 'Cancelar convite',
+      cancelLabel: 'Voltar',
+      danger: true,
+    });
     if (!ok) return;
     setBusyId(invite.id);
     try {
       await revokeInvite(invite.id);
-      notify.success('Convite revogado.');
+      notify.success('Convite cancelado.');
       void load();
     } catch (err) {
-      notify.error(getErrorMessage(err, 'Não foi possível revogar o convite'));
+      notify.error(getErrorMessage(err, 'Não foi possível cancelar o convite'));
     } finally {
       setBusyId(null);
     }
@@ -116,6 +131,14 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
         <h2 id="team-invites-title" style={{ margin: 0, fontSize: '1.05rem', color: '#17324d', flex: 1 }}>
           Convites
         </h2>
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Buscar por nome, e-mail ou celular"
+          aria-label="Buscar convite por nome, e-mail ou celular"
+          maxLength={80}
+        />
         <label htmlFor="team-invites-status" className="team-hint">
           Situação
         </label>
@@ -147,7 +170,11 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
         </p>
       ) : invites.length === 0 ? (
         <p className="team-invites__empty">
-          {status === 'PENDING' ? 'Nenhum convite aguardando resposta.' : 'Nenhum convite nesta situação.'}
+          {debouncedSearch
+            ? 'Nenhum convite encontrado para essa busca.'
+            : status === 'PENDING'
+              ? 'Nenhum convite aguardando resposta.'
+              : 'Nenhum convite nesta situação.'}
         </p>
       ) : (
         <table>
@@ -207,9 +234,9 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
                             className="team-btn is-small is-danger"
                             disabled={busyId === invite.id}
                             onClick={() => void revoke(invite)}
-                            aria-label={`Revogar convite de ${invite.name || 'pessoa sem nome'}`}
+                            aria-label={`Cancelar convite de ${invite.name || 'pessoa sem nome'}`}
                           >
-                            Revogar
+                            Cancelar convite
                           </button>
                         )}
                       </div>
@@ -229,6 +256,7 @@ const InvitesPanel: React.FC<Props> = ({ parishId, communityId, refreshKey = 0, 
           share={share.share}
           name={share.invite.name}
           phone={share.invite.phone}
+          email={share.invite.email}
           roleLabel={roleName(share.invite)}
           onClose={() => setShare(null)}
           title="Convite reenviado (link novo)"

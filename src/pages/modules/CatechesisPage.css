@@ -5,11 +5,11 @@
    ficavam sem fundo (invisíveis) */
 .cate-root,
 .cate-board-overlay {
-  --cate-primary: #2563eb;
+  --cate-primary: var(--parish-primary-strong);
   --cate-primary-soft: #eff6ff;
   --cate-ink: #0f172a;
   --cate-muted: #64748b;
-  --cate-surface: #ffffff;
+  --cate-surface: var(--parish-surface);
   --cate-ground: #f8fafc;
   --cate-line: #e2e8f0;
   /* Tons escuros: texto de status em fundo claro passa no contraste (4,5:1) */
@@ -17,7 +17,7 @@
   --cate-ok-soft: #f0fdf4;
   --cate-warn: #b45309;
   --cate-warn-soft: #fffbeb;
-  --cate-danger: #dc2626;
+  --cate-danger: var(--parish-danger);
   --cate-danger-soft: #fef2f2;
   --cate-radius: 12px;
   --cate-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.05);
@@ -178,6 +178,8 @@
 .cate-color-swatch {
   width: 20px;
   height: 20px;
+  min-width: 24px;
+  min-height: 24px;
   border-radius: 50%;
   border: 2px solid transparent;
   cursor: pointer;
@@ -189,7 +191,7 @@
 }
 .cate-color-swatch--none {
   background: #fff;
-  color: #94a3b8;
+  color: var(--parish-text-muted);
   font-size: 0.8rem;
   font-weight: 700;
   line-height: 1;
@@ -275,6 +277,11 @@
   color: var(--cate-primary);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
+.cate-filter__opt--alert,
+.cate-filter__opt--alert.is-on {
+  color: var(--parish-warning-ink);
+}
+.cate-filter__opt--alert:not(.is-on) { background: var(--parish-warning-soft); }
 
 /* ===== Planejar temas ===== */
 .cate-topics__head {
@@ -503,7 +510,7 @@
 }
 .cate-actiongroup:first-child { padding-left: 0; border-left: none; }
 .cate-actiongroup__label {
-  font-size: 0.6rem;
+  font-size: 0.72rem;
   font-weight: 800;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -660,7 +667,7 @@
 /* Bloco de data estilo folhinha de calendário */
 .cate-session__cal {
   flex: 0 0 auto;
-  width: 46px;
+  width: 54px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -678,9 +685,9 @@
   font-variant-numeric: tabular-nums;
 }
 .cate-session__cal-mon {
-  font-size: 0.56rem;
+  font-size: 0.72rem;
   font-weight: 700;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   color: var(--cate-muted);
   margin-top: 0.12rem;
@@ -721,6 +728,9 @@
 }
 @media (hover: none) {
   .cate-session__actions { opacity: 1; transform: none; }
+  /* Tela de toque: editar e excluir encontro com área de 40 px e mais afastados */
+  .cate-session__actions { gap: 0.4rem; }
+  .cate-session__action { min-width: 40px; min-height: 40px; }
 }
 .cate-session__action {
   width: 28px;
@@ -824,6 +834,24 @@
 .cate-mini--ok:hover { background: #dcfce7; }
 .cate-mini--danger { border-color: #fecaca; background: var(--cate-danger-soft); color: var(--cate-danger); }
 .cate-mini--danger:hover { background: #fee2e2; }
+/* Conversa com mensagem da família ainda não lida: precisa saltar aos olhos na linha */
+.cate-mini--alert {
+  border-color: var(--parish-warning-ink);
+  background: var(--parish-warning-soft);
+  color: var(--parish-warning-ink);
+  font-weight: 700;
+}
+.cate-mini--alert::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  background: var(--parish-btn-warning-bg);
+  vertical-align: middle;
+}
+.cate-mini--alert:hover { background: var(--parish-warning-soft); filter: brightness(0.97); }
 .cate-mini:disabled,
 .cate-mini:disabled:hover {
   border-color: var(--parish-btn-disabled-bg);
@@ -855,6 +883,13 @@
   .cate-viewbar { justify-content: flex-start; }
   /* Área de toque das bolinhas de cor no celular */
   .cate-color-swatch { min-width: 32px; min-height: 32px; }
+  /* Ações da linha (Aprovar/Recusar, Parecer, Conversa…) e células da chamada:
+     maiores e mais afastadas para não tocar na vizinha */
+  .cate-mini { min-height: 40px; }
+  .cate-row-actions { gap: 0.5rem; }
+  /* Ancorada na tabela: vence a regra base de .cate-cell, que vem depois no
+     arquivo, e não alcança a legenda (.cate-cell--legend fica fora da tabela) */
+  .cate-gridtable .cate-cell { min-width: 36px; height: 34px; }
 }
 
 /* Aviso curto dentro do modal (etapa com turmas, sem etapas cadastradas) */
@@ -958,6 +993,11 @@
   color: #b45309;
 }
 button.cate-noconsent:hover { background: #fef3c7; }
+/* Uso de imagem ainda não respondido pela família: neutro, mas visível */
+.cate-noimage--unknown {
+  background: var(--parish-neutral-soft);
+  color: var(--parish-neutral-ink);
+}
 span.cate-noconsent { cursor: default; }
 
 /* Modal de transferência: rota origem → destino */
@@ -982,7 +1022,7 @@ span.cate-noconsent { cursor: default; }
 .cate-transfer__cell strong { font-size: 0.92rem; color: #0f172a; }
 .cate-transfer__cell.is-target { border-color: #2563eb; background: #eff6ff; }
 .cate-transfer__label {
-  font-size: 0.62rem;
+  font-size: 0.72rem;
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1013,8 +1053,8 @@ span.cate-noconsent { cursor: default; }
 .cate-chat__headsub { display: block; margin-top: 0.15rem; font-size: 0.76rem; color: #64748b; }
 .cate-chat__close {
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  width: var(--parish-touch-target);
+  height: var(--parish-touch-target);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1045,7 +1085,7 @@ span.cate-noconsent { cursor: default; }
   margin: 0.35rem 0 0.2rem;
 }
 .cate-chat__day span {
-  font-size: 0.66rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1081,7 +1121,7 @@ span.cate-noconsent { cursor: default; }
   justify-content: flex-end;
   gap: 0.25rem;
   margin-top: 0.15rem;
-  font-size: 0.64rem;
+  font-size: 0.72rem;
   color: var(--parish-text-muted);
   font-variant-numeric: tabular-nums;
 }

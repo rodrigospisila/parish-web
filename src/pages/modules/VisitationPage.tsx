@@ -14,6 +14,7 @@ import {
   SubmitButton,
   confirmAction,
   ErrorState,
+  EmptyState,
   CommunitySearchSelect,
 } from '../../components/ui';
 import './ModulePages.css';
@@ -255,7 +256,7 @@ const VisitationPage: React.FC = () => {
           reason: createForm.reason,
           consentGiven: createForm.consentGiven,
         });
-        notify.success('Pedido de visita registrado!');
+        notify.success('Pedido de visita registrado.');
         setShowCreateModal(false);
         setCreateForm(EMPTY_CREATE_FORM);
         fetchData();
@@ -275,7 +276,7 @@ const VisitationPage: React.FC = () => {
           notes: visitForm.notes || undefined,
           visitorMemberIds: visitForm.visitors.length ? visitForm.visitors.map((m) => m.id) : undefined,
         });
-        notify.success('Visita registrada!');
+        notify.success('Visita registrada.');
         setShowVisitModal(false);
         setVisitForm(EMPTY_VISIT_FORM);
         setVisitorSearch('');
@@ -310,7 +311,7 @@ const VisitationPage: React.FC = () => {
     await editLock.run(async () => {
       try {
         await api.patch(`/visitation/requests/${editRequest.id}`, { communityPastoralId: editPastoralId });
-        notify.success('Pastoral responsável atualizada!');
+        notify.success('Pastoral responsável atualizada.');
         setEditRequest(null);
         fetchData();
       } catch (error) {
@@ -384,7 +385,7 @@ const VisitationPage: React.FC = () => {
   const communityWithoutPastoral =
     !!createForm.communityId && pastoralsCommunityId === createForm.communityId && pastorals.length === 0;
 
-  if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
+  if (loading) return <div className="module-page"><div className="loading">Carregando…</div></div>;
 
   return (
     <div className="module-page">
@@ -402,7 +403,7 @@ const VisitationPage: React.FC = () => {
 
       <div className="filters">
         <select className="filter-select" aria-label="Situação" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-          <option value="">Todos os status</option>
+          <option value="">Todas as situações</option>
           {Object.entries(REQUEST_STATUS).map(([value, s]) => <option key={value} value={value}>{s.label}</option>)}
         </select>
       </div>
@@ -420,13 +421,13 @@ const VisitationPage: React.FC = () => {
 
       {!loadError && (
       <div className="table-container">
-        <table className="data-table">
+        <table className="data-table visitation-table">
           <thead>
             <tr>
               <th>Pessoa</th>
               <th>Ações</th>
               <th>Motivo</th>
-              <th>Status</th>
+              <th>Situação</th>
               <th>Solicitado em</th>
             </tr>
           </thead>
@@ -459,15 +460,30 @@ const VisitationPage: React.FC = () => {
                     )}
                     <button className="btn-small danger" onClick={() => handleDeleteRequest(row)}>Excluir</button>
                   </td>
-                  <td>{REASONS[row.reason] ?? row.reason}</td>
-                  <td><span className={`status-badge ${st.color}`}>{st.label}</span></td>
-                  <td>{formatDate(row.createdAt)}</td>
+                  <td data-label="Motivo">{REASONS[row.reason] ?? row.reason}</td>
+                  <td data-label="Situação"><span className={`status-badge ${st.color}`}>{st.label}</span></td>
+                  <td data-label="Solicitado em">{formatDate(row.createdAt)}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
-        {requests.length === 0 && <div className="empty-state">Nenhum pedido de visita.</div>}
+        {requests.length === 0 && (
+          statusFilter ? (
+            <EmptyState
+              title="Nenhum pedido nesta situação"
+              action={{ label: 'Ver todos os pedidos', onClick: () => setStatusFilter('') }}
+              compact
+            />
+          ) : (
+            <EmptyState
+              title="Nenhum pedido de visita"
+              description="Quando alguém pedir a visita da pastoral (um doente, um idoso, uma pessoa sozinha), registre o pedido aqui."
+              action={{ label: '+ Pedido de visita', onClick: () => setShowCreateModal(true) }}
+              compact
+            />
+          )
+        )}
       </div>
       )}
 
@@ -532,7 +548,7 @@ const VisitationPage: React.FC = () => {
                     value={createForm.communityId}
                     onChange={(communityId) => setCreateForm({ ...createForm, communityId, communityPastoralId: '' })}
                     placeholder="Selecione a comunidade"
-                    searchPlaceholder="Buscar comunidade..."
+                    searchPlaceholder="Buscar comunidade…"
                   />
                 </div>
                 <div className="form-group">
@@ -670,7 +686,7 @@ const VisitationPage: React.FC = () => {
                 </legend>
                 <input
                   type="search"
-                  placeholder="Buscar visitador pelo nome..."
+                  placeholder="Buscar visitador pelo nome…"
                   aria-label="Buscar visitador pelo nome"
                   value={visitorSearch}
                   onChange={(e) => setVisitorSearch(e.target.value)}

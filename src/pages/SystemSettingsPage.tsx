@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import TitleIcon from '../components/TitleIcon';
 import api, { getErrorMessage } from '../services/api';
 import { notify } from '../services/notification.service';
-import { ErrorState } from '../components/ui';
+import { ErrorState, LoadingState, confirmAction } from '../components/ui';
+import { moduleReachesRole } from '../components/accessRules';
 import { ROLE_LABELS } from '../contexts/AuthContext';
 import { ROLE_SHORT_LABELS } from '../utils/auditLabels';
+import './SystemSettingsPage.css';
 
 /** Módulos do painel controláveis por papel (mesmas chaves do backend). */
 const MODULES: Array<{ key: string; label: string; section: string }> = [
@@ -40,7 +43,7 @@ const MOBILE_FEATURES: Array<{ key: string; label: string; hint: string }> = [
   { key: 'liturgy', label: 'Liturgia', hint: 'atalho do topo e seção “Liturgia do dia”' },
   { key: 'nearby-masses', label: 'Missas por perto', hint: 'cartão' },
   { key: 'tithe', label: 'Dízimo e ofertas', hint: 'cartão' },
-  { key: 'prayer-wall', label: 'Mural de oração', hint: 'cartão' },
+  { key: 'prayer-wall', label: 'Mural de orações', hint: 'cartão' },
   { key: 'catechesis', label: 'Catequese', hint: 'cartão' },
   { key: 'next-celebration', label: 'Próxima celebração', hint: 'seção' },
   { key: 'pastoral-word', label: 'Palavra pastoral', hint: 'seção' },
@@ -58,6 +61,27 @@ const ROLES: Array<{ key: string; label: string; fullLabel: string }> = [
   'FAITHFUL',
 ].map((key) => ({ key, label: ROLE_SHORT_LABELS[key] ?? key, fullLabel: ROLE_LABELS[key] ?? key }));
 
+// Coluna "Módulo" fixa: no celular a matriz rola para o lado e o nome do módulo continua à vista
+const STICKY_CELL: React.CSSProperties = { position: 'sticky', left: 0, background: '#fff', zIndex: 1 };
+
+// .add-button (PastoralsPage.css) não tem estado desabilitado: sem isto o botão parece ativo
+const DISABLED_BUTTON: React.CSSProperties = {
+  background: 'var(--parish-btn-disabled-bg)',
+  color: 'var(--parish-btn-disabled-text)',
+  cursor: 'not-allowed',
+};
+
+/** "Membros → Adm. paroquial", para o resumo do que a gravação vai mudar. */
+const describeCell = (key: string) => {
+  const [moduleKey, role] = key.split(':');
+  const module = MODULES.find((m) => m.key === moduleKey)?.label ?? moduleKey;
+  return `${module} → ${ROLES.find((r) => r.key === role)?.label ?? role}`;
+};
+const listCells = (keys: string[]) => {
+  const shown = keys.slice(0, 8).map(describeCell).join('; ');
+  return keys.length > 8 ? `${shown} e mais ${keys.length - 8}` : shown;
+};
+
 /**
  * Configurações do sistema (SYSTEM_ADMIN): quais módulos do painel cada
  * perfil enxerga. Desmarcar esconde o módulo do menu daquele papel — o
@@ -67,10 +91,12 @@ const ROLES: Array<{ key: string; label: string; fullLabel: string }> = [
  * não aparece nem pode ser salvo (senão religaria tudo o que estava desligado).
  */
 const SystemSettingsPage: React.FC = () => {
+  const navigate = useNavigate();
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
+  // O que está gravado no servidor: base do resumo "vai esconder / vai mostrar"
+  const [savedDisabled, setSavedDisabled] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [modulesError, setModulesError] = useState<string | null>(null);
   // Aplicativo: recursos do Início desligados (global)
   const [mobileDisabled, setMobileDisabled] = useState<Set<string>>(new Set());
@@ -82,8 +108,9 @@ const SystemSettingsPage: React.FC = () => {
     setModulesError(null);
     try {
       const { data } = await api.get('/settings/module-access');
-      setDisabled(new Set((data?.disabled ?? []).map((d: { moduleKey: string; role: string }) => `${d.moduleKey}:${d.role}`)));
-      setDirty(false);
+      const keys: string[] = (data?.disabled ?? []).map((d: { moduleKey: string; role: string }) => `${d.moduleKey}:${d.role}`);
+      setDisabled(new Set(keys));
+      setSavedDisabled(new Set(keys));
     } catch (error) {
       setModulesError(getErrorMessage(error, 'Não foi possível carregar os módulos do painel.'));
     }
@@ -136,33 +163,52 @@ const SystemSettingsPage: React.FC = () => {
       else next.add(key);
       return next;
     });
-    setDirty(true);
   };
+
+  /** Papéis que chegam a abrir o módulo: só neles a célula liga/desliga alguma coisa. */
+  const reachableRoles = (moduleKey: string) => ROLES.filter((r) => moduleReachesRole(moduleKey, r.key));
+  const rowAllOff = (moduleKey: string) => reachableRoles(moduleKey).every((r) => disabled.has(`${moduleKey}:${r.key}`));
 
   const toggleRow = (moduleKey: string) => {
     // Linha inteira: se algum papel está ativo, desativa todos; senão reativa todos
+    const allOff = rowAllOff(moduleKey);
     setDisabled((prev) => {
       const next = new Set(prev);
-      const allOff = ROLES.every((r) => next.has(`${moduleKey}:${r.key}`));
-      ROLES.forEach((r) => {
+      reachableRoles(moduleKey).forEach((r) => {
         const key = `${moduleKey}:${r.key}`;
         if (allOff) next.delete(key);
         else next.add(key);
       });
       return next;
     });
-    setDirty(true);
   };
 
+  const toHide = [...disabled].filter((key) => !savedDisabled.has(key));
+  const toShow = [...savedDisabled].filter((key) => !disabled.has(key));
+  const dirty = toHide.length > 0 || toShow.length > 0;
+
   const save = async () => {
+    // Vale para todas as paróquias do país: mostra o que muda antes de gravar
+    const changes = [
+      toHide.length ? `Vai esconder: ${listCells(toHide)}.` : '',
+      toShow.length ? `Vai mostrar: ${listCells(toShow)}.` : '',
+    ].filter(Boolean);
+    const ok = await confirmAction({
+      title: 'Salvar os módulos do painel?',
+      text: `${changes.join(' ')} Vale para todas as paróquias.`,
+      confirmLabel: 'Salvar',
+      danger: toHide.length > 0,
+    });
+    if (!ok) return;
     setSaving(true);
     try {
-      const payload = [...disabled].map((key) => {
+      const snapshot = new Set(disabled);
+      const payload = [...snapshot].map((key) => {
         const [moduleKey, role] = key.split(':');
         return { moduleKey, role };
       });
       await api.put('/settings/module-access', { disabled: payload });
-      setDirty(false);
+      setSavedDisabled(snapshot);
       notify.success('Configurações salvas — o menu de cada perfil obedece na próxima carga.');
     } catch (error) {
       notify.error(getErrorMessage(error, 'Erro ao salvar as configurações'));
@@ -171,19 +217,59 @@ const SystemSettingsPage: React.FC = () => {
     }
   };
 
-  if (loading) return <div className="loading">Carregando...</div>;
+  // Alterações não salvas: perguntar antes de recarregar, fechar a aba ou sair pelo menu
+  const hasUnsaved = !saving && !mobileSaving && (dirty || mobileDirty);
+  useEffect(() => {
+    if (!hasUnsaved) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    // Captura: roda antes do Link; com preventDefault o Link não navega
+    const onLinkClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!link || (link.target && link.target !== '_self') || link.origin !== window.location.origin) return;
+      if (link.pathname === window.location.pathname && link.search === window.location.search) return;
+      event.preventDefault();
+      const to = `${link.pathname}${link.search}${link.hash}`;
+      void confirmAction({
+        title: 'Sair sem salvar?',
+        text: 'Você mudou as configurações e ainda não salvou.',
+        confirmLabel: 'Sair sem salvar',
+        cancelLabel: 'Continuar editando',
+        danger: true,
+      }).then((sair) => {
+        if (sair) navigate(to);
+      });
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('click', onLinkClick, true);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('click', onLinkClick, true);
+    };
+  }, [hasUnsaved, navigate]);
+
+  if (loading) return <LoadingState label="Carregando configurações…" />;
 
   let lastSection = '';
   return (
-    <div className="members-page">
+    <div className="members-page settings-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}>
           <TitleIcon name="planejamento" />Configurações do sistema
         </h1>
-        <p>Marque quais módulos do painel cada papel enxerga. Desmarcar esconde o módulo do menu — as permissões de dados continuam valendo no servidor.</p>
+        <p>
+          Marque quais módulos do painel cada papel enxerga. Desmarcar esconde o módulo do menu — as permissões de dados continuam
+          valendo no servidor. “—” indica que o papel não abre aquele módulo de jeito nenhum.
+        </p>
       </div>
 
-      <div style={{ background: '#fff', border: '1px solid #e4ebf4', borderRadius: 14, padding: '1rem 1.2rem', overflowX: 'auto' }}>
+      {/* position:relative prende os .sr-only (absolutos) das células '—' dentro da rolagem da caixa */}
+      <div style={{ position: 'relative', background: '#fff', border: '1px solid #e4ebf4', borderRadius: 14, padding: '1rem 1.2rem', overflowX: 'auto' }}>
         {modulesError ? (
           <ErrorState
             title="Não foi possível carregar os módulos do painel"
@@ -202,7 +288,7 @@ const SystemSettingsPage: React.FC = () => {
         <table style={{ borderCollapse: 'collapse', minWidth: 760, width: '100%' }}>
           <thead>
             <tr>
-              <th style={{ textAlign: 'left', padding: '0.5rem 0.6rem', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748b' }}>Módulo</th>
+              <th style={{ ...STICKY_CELL, textAlign: 'left', padding: '0.5rem 0.6rem', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748b' }}>Módulo</th>
               {ROLES.map((role) => (
                 <th key={role.key} title={role.fullLabel} style={{ padding: '0.5rem 0.4rem', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', color: '#64748b', whiteSpace: 'nowrap' }}>
                   {role.label}
@@ -225,17 +311,34 @@ const SystemSettingsPage: React.FC = () => {
                 <React.Fragment key={module.key}>
                   {sectionRow}
                   <tr style={{ borderTop: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '0.45rem 0.6rem', fontSize: '0.88rem', fontWeight: 600, color: '#1a2b3c' }}>
-                      <button
-                        type="button"
-                        onClick={() => toggleRow(module.key)}
-                        title="Ativar/desativar a linha inteira"
-                        style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', cursor: 'pointer', color: 'inherit' }}
-                      >
+                    <td style={{ ...STICKY_CELL, padding: '0.45rem 0.6rem', fontSize: '0.88rem', fontWeight: 600, color: '#1a2b3c' }}>
+                      <span className="settings-row-label">
                         {module.label}
-                      </button>
+                        <button
+                          type="button"
+                          className="ui-link-button"
+                          onClick={() => toggleRow(module.key)}
+                          aria-label={`${rowAllOff(module.key) ? 'Ligar' : 'Desligar'} ${module.label} para todos os papéis`}
+                          style={{ fontSize: '0.75rem', fontWeight: 600, whiteSpace: 'nowrap' }}
+                        >
+                          {rowAllOff(module.key) ? 'ligar todos' : 'desligar todos'}
+                        </button>
+                      </span>
                     </td>
                     {ROLES.map((role) => {
+                      if (!moduleReachesRole(module.key, role.key)) {
+                        // O papel nunca abre este módulo: ligar ou desligar não mudaria nada
+                        return (
+                          <td
+                            key={role.key}
+                            title="Este papel não abre este módulo"
+                            style={{ textAlign: 'center', padding: '0.35rem 0.4rem', color: 'var(--parish-text-muted)' }}
+                          >
+                            <span aria-hidden="true">—</span>
+                            <span className="sr-only">{`${module.label}: não se aplica a ${role.fullLabel}`}</span>
+                          </td>
+                        );
+                      }
                       const off = disabled.has(`${module.key}:${role.key}`);
                       return (
                         <td key={role.key} style={{ textAlign: 'center', padding: '0.35rem 0.4rem' }}>
@@ -257,7 +360,13 @@ const SystemSettingsPage: React.FC = () => {
           </tbody>
         </table>
         <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', marginTop: '1rem' }}>
-          <button type="button" className="add-button" disabled={saving || !dirty} onClick={() => void save()}>
+          <button
+            type="button"
+            className="add-button"
+            disabled={saving || !dirty}
+            style={saving || !dirty ? DISABLED_BUTTON : undefined}
+            onClick={() => void save()}
+          >
             {saving ? 'Salvando…' : 'Salvar configurações'}
           </button>
           {dirty && <span style={{ fontSize: '0.82rem', color: '#b45309', fontWeight: 600 }}>Alterações não salvas</span>}
@@ -270,7 +379,7 @@ const SystemSettingsPage: React.FC = () => {
       </div>
 
       <div style={{ background: '#fff', border: '1px solid #e4ebf4', borderRadius: 14, padding: '1rem 1.2rem', marginTop: '1.2rem' }}>
-        <h3 style={{ margin: '0 0 0.2rem' }}>📱 Aplicativo — o que aparece no Início</h3>
+        <h3 style={{ margin: '0 0 0.2rem' }}>Aplicativo — o que aparece no Início</h3>
         <p style={{ margin: '0 0 0.9rem', fontSize: '0.88rem', color: '#64748b' }}>
           Vale para todos os usuários do app. Desmarcar esconde o atalho, cartão ou seção da tela inicial
           (as telas continuam existindo — só deixam de ser oferecidas).
@@ -308,7 +417,13 @@ const SystemSettingsPage: React.FC = () => {
           })}
         </div>
         <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', marginTop: '1rem' }}>
-          <button type="button" className="add-button" disabled={mobileSaving || !mobileDirty} onClick={() => void saveMobile()}>
+          <button
+            type="button"
+            className="add-button"
+            disabled={mobileSaving || !mobileDirty}
+            style={mobileSaving || !mobileDirty ? DISABLED_BUTTON : undefined}
+            onClick={() => void saveMobile()}
+          >
             {mobileSaving ? 'Salvando…' : 'Salvar aplicativo'}
           </button>
           {mobileDirty && <span style={{ fontSize: '0.82rem', color: '#b45309', fontWeight: 600 }}>Alterações não salvas</span>}

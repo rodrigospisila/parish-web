@@ -265,7 +265,7 @@ export const PLANO_COMPLETO: GrupoPago[] = [
         ],
       },
       {
-        titulo: 'Palavra do pároco',
+        titulo: 'Palavra pastoral',
         pontos: [
           'Mensagem com texto, assinatura e vídeo do YouTube.',
           'Para a paróquia inteira, uma comunidade, uma pastoral ou uma pessoa.',
@@ -280,7 +280,7 @@ export const PLANO_COMPLETO: GrupoPago[] = [
         ],
       },
       {
-        titulo: 'Mural de oração',
+        titulo: 'Mural de orações',
         pontos: [
           'O fiel envia o pedido de oração pelo app, com ou sem o nome.',
           'A coordenação aprova antes de publicar.',
@@ -304,7 +304,7 @@ export const PLANO_COMPLETO: GrupoPago[] = [
         ],
       },
       {
-        titulo: 'Salas e espaços',
+        titulo: 'Espaços (salas e salões)',
         pontos: [
           'Salas com capacidade e recursos, e agenda da semana.',
           'Pedido de reserva com aprovação.',
@@ -342,7 +342,7 @@ export const PLANO_COMPLETO: GrupoPago[] = [
         ],
       },
       {
-        titulo: 'Painel de indicadores',
+        titulo: 'Painel da coordenação',
         pontos: [
           'Pendências do dia: inscrições, chamadas não feitas, respostas de escala, trocas e pedidos.',
           'Frequência da catequese, escalas confirmadas, membros novos e eventos do mês.',
@@ -402,11 +402,11 @@ export const COMPARATIVO: LinhaComparativo[] = [
     grupo: 'Comunicação e gestão',
     itens: [
       { nome: 'Eventos e calendário da comunidade', gratis: false },
-      { nome: 'Palavra do pároco e avisos por notificação', gratis: false },
-      { nome: 'Mural de oração', gratis: false },
-      { nome: 'Salas e espaços', gratis: false },
+      { nome: 'Palavra pastoral e avisos por notificação', gratis: false },
+      { nome: 'Mural de orações', gratis: false },
+      { nome: 'Espaços (salas e salões)', gratis: false },
       { nome: 'Visitação', gratis: false },
-      { nome: 'Planejamento pastoral e painel de indicadores', gratis: false },
+      { nome: 'Planejamento pastoral e painel da coordenação', gratis: false },
     ],
   },
 ];
@@ -437,7 +437,7 @@ export const PERGUNTAS: Array<{ p: string; r: string }> = [
   },
   {
     p: 'O que faz parte do plano completo?',
-    r: 'Todo o resto: sacramentos e certidões, catequese, pastorais, escalas e trocas, dízimo e financeiro, eventos, palavra do pároco, mural de oração, formação, salas, visitação, documentos, planejamento e o painel de indicadores. O plano é contratado por comunidade, em faixas pelo número de membros ativos: o cadastro sem limite é do plano grátis; ao contratar, vale o limite de membros da faixa escolhida.',
+    r: 'Todo o resto: sacramentos e certidões, catequese, pastorais, escalas e trocas, dízimo e financeiro, eventos, Palavra pastoral, mural de orações, formação, espaços, visitação, documentos, planejamento e o painel da coordenação. O plano é contratado por comunidade, em faixas pelo número de membros ativos: o cadastro sem limite é do plano grátis; ao contratar, vale o limite de membros da faixa escolhida.',
   },
   {
     p: 'O fiel paga alguma coisa?',

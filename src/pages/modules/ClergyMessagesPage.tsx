@@ -13,6 +13,7 @@ import {
   SubmitButton,
   confirmAction,
   ErrorState,
+  EmptyState,
   CommunitySearchSelect,
 } from '../../components/ui';
 import './ModulePages.css';
@@ -219,7 +220,7 @@ const ClergyMessagesPage: React.FC = () => {
       title: `Enviar para ${target}?`,
       text: push
         ? 'Quem recebe ganha um aviso no celular. O alcance não pode ser mudado depois.'
-        : 'A mensagem aparece no feed de todos. O alcance não pode ser mudado depois.',
+        : 'A mensagem aparece na lista de mensagens do app de todos. O alcance não pode ser mudado depois.',
       confirmLabel: 'Publicar',
       cancelLabel: 'Revisar',
     });
@@ -237,7 +238,7 @@ const ClergyMessagesPage: React.FC = () => {
           communityPastoralId: form.audience === 'PASTORAL' ? form.communityPastoralId : undefined,
           memberId: form.audience === 'MEMBER' ? form.memberId : undefined,
         });
-        notify.success('Mensagem publicada!');
+        notify.success('Mensagem publicada.');
         setShowComposer(false);
         setForm({ title: '', body: '', videoUrl: '', senderTitle: form.senderTitle, audience: 'COMMUNITY', parishId: '', communityId: '', communityPastoralId: '', memberId: '' });
         setCommunityName('');
@@ -321,7 +322,7 @@ const ClergyMessagesPage: React.FC = () => {
           <span className={`status-badge ${meta.color} status-badge--wrap`}>{meta.label}: {targetLabel(message)}</span>
         </div>
         <h3 style={{ margin: '0.5rem 0 0.15rem 0' }}>{message.title}</h3>
-        <p style={{ color: '#888', fontSize: '0.85rem' }}>
+        <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.85rem' }}>
           {message.senderTitle || message.sender?.name || 'Clero'} · {formatDate(message.publishedAt)}
         </p>
         {message.body && <p style={{ whiteSpace: 'pre-wrap', color: '#444' }}>{message.body}</p>}
@@ -352,7 +353,7 @@ const ClergyMessagesPage: React.FC = () => {
     );
   };
 
-  if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
+  if (loading) return <div className="module-page"><div className="loading">Carregando…</div></div>;
 
   return (
     <div className="module-page">
@@ -360,7 +361,7 @@ const ClergyMessagesPage: React.FC = () => {
         <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="sacerdote" /> Palavra pastoral</h1>
         <div className="header-actions">
           {canSend && (
-            <button className="btn-primary" onClick={() => setShowComposer(true)}>+ Nova Mensagem</button>
+            <button className="btn-primary" onClick={() => setShowComposer(true)}>+ Nova mensagem</button>
           )}
         </div>
       </div>
@@ -368,7 +369,7 @@ const ClergyMessagesPage: React.FC = () => {
       {canSend && (
         <div className="module-tabs">
           <button className={`tab-btn ${tab === 'feed' ? 'active' : ''}`} aria-pressed={tab === 'feed'} onClick={() => setTab('feed')}>
-            Feed ({feed.length})
+            Recebidas ({feed.length})
           </button>
           <button className={`tab-btn ${tab === 'mine' ? 'active' : ''}`} aria-pressed={tab === 'mine'} onClick={() => setTab('mine')}>
             Minhas mensagens ({mine.length})
@@ -391,9 +392,15 @@ const ClergyMessagesPage: React.FC = () => {
         {(tab === 'feed' ? feed : mine).map((message) => renderMessageCard(message, tab === 'mine'))}
       </div>
       {!loadError && (tab === 'feed' ? feed : mine).length === 0 && (
-        <div className="empty-state">
-          {tab === 'feed' ? 'Nenhuma mensagem para você ainda.' : 'Você ainda não publicou mensagens.'}
-        </div>
+        canSend ? (
+          <EmptyState
+            title={tab === 'feed' ? 'Ainda não há mensagens' : 'Você ainda não publicou mensagens'}
+            description="A Palavra pastoral é um recado do pároco ou do clero que aparece no app dos fiéis. Quando ela vai para uma comunidade, uma pastoral ou um membro, essas pessoas também recebem uma notificação no celular."
+            action={{ label: 'Escrever a primeira mensagem', onClick: () => setShowComposer(true) }}
+          />
+        ) : (
+          <EmptyState title="Nenhuma mensagem para você ainda" compact />
+        )
       )}
 
       {showComposer && (
@@ -455,7 +462,7 @@ const ClergyMessagesPage: React.FC = () => {
                       setParishName(parishId ? parishes.find((p) => p.id === parishId)?.name ?? parishName : '');
                     }}
                     placeholder="Selecione a paróquia"
-                    searchPlaceholder="Buscar paróquia pelo nome ou cidade..."
+                    searchPlaceholder="Buscar paróquia pelo nome ou cidade…"
                     onSearchChange={setParishSearch}
                     footer={parishTotal > parishes.length ? `${parishes.length} de ${parishTotal} — digite para refinar` : undefined}
                   />
@@ -473,7 +480,7 @@ const ClergyMessagesPage: React.FC = () => {
                       setCommunityName(community?.name ?? '');
                     }}
                     placeholder="Selecione a comunidade"
-                    searchPlaceholder="Buscar comunidade..."
+                    searchPlaceholder="Buscar comunidade…"
                   />
                 </div>
               )}
@@ -502,8 +509,8 @@ const ClergyMessagesPage: React.FC = () => {
                 </div>
               )}
 
-              <p style={{ color: '#777', fontSize: '0.85rem' }}>
-                Membro, pastoral e comunidade recebem notificação push. Paróquia/diocese inteira aparecem no feed.
+              <p style={{ color: 'var(--parish-text-muted)', fontSize: '0.85rem' }}>
+                Membro, pastoral e comunidade recebem um aviso no celular. Para a paróquia ou a diocese inteira, a mensagem aparece na lista de mensagens do app.
               </p>
 
               <div className="modal-actions ui-modal-footer">

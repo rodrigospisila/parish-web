@@ -128,8 +128,8 @@ const UsagePage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="planejamento" /> Uso do produto
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="calendario-liturgico" />Uso do produto
         </h1>
         <div className="header-actions">
           <div className="pf-chips" role="group" aria-label="Período">
@@ -144,7 +144,7 @@ const UsagePage: React.FC = () => {
           </button>
         </div>
       </div>
-      <p className="pf-nota">Contagens agregadas por dia, sem identificar pessoas. O papel vem do login; "sem login" é visitante.</p>
+      <p className="pf-nota">Contagens agregadas por dia, sem identificar pessoas. O papel vem do login; "sem login" é visitante. Evento sem nenhuma ocorrência no período não aparece na lista.</p>
 
       {erro && (
         <p className="pf-erro">

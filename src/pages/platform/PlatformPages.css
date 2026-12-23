@@ -2,13 +2,9 @@
    Mesmo vocabulário visual do mapa do território (chips, cartões brancos com
    borda #e3e8ef, azul #075aa9, roxo #8e44ad para sugestão de fiel). */
 
-.platform-page .pf-intro,
 .platform-page .pf-nota {
   margin: -0.75rem 0 1rem;
   font-size: 14px;
-  color: #52606d;
-}
-.platform-page .pf-nota {
   display: inline-block;
   padding: 8px 12px;
   border-radius: 10px;
@@ -60,7 +56,12 @@
   font-family: inherit;
 }
 .platform-page .pf-btn:hover:not(:disabled) { border-color: #075aa9; color: #075aa9; }
-.platform-page .pf-btn:disabled { opacity: 0.55; cursor: default; }
+.platform-page .pf-btn:disabled {
+  background: var(--parish-btn-disabled-bg);
+  border-color: var(--parish-btn-disabled-bg);
+  color: var(--parish-btn-disabled-text);
+  cursor: default;
+}
 .platform-page .pf-btn-mini { padding: 5px 10px; font-size: 12.5px; }
 .platform-page .pf-btn.on { border-color: #075aa9; background: #eef5fd; color: #075aa9; }
 .platform-page .pf-btn-primario,
@@ -147,6 +148,9 @@
   padding: 4px 6px 8px;
   border-bottom: 1px solid #eef1f5;
 }
+/* Lista vazia: sem quadro alto e sem a coluna do detalhe (que não aparece) */
+.platform-page .pf-mestre.pf-mestre-vazio { grid-template-columns: minmax(0, 1fr); }
+.platform-page .pf-mestre-vazio .pf-lista { min-height: 0; }
 .platform-page .pf-lista ul { list-style: none; margin: 0; padding: 0; }
 .platform-page .pf-item {
   width: 100%;
@@ -427,6 +431,14 @@
   align-items: start;
   margin: 0.5rem 0 1rem;
 }
+/* Caixa ao lado de um gráfico: título no mesmo peso do título do gráfico (Charts.css) */
+.platform-page .pf-ov-duas .pf-caixa > h3 {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--parish-ink);
+  text-transform: none;
+  letter-spacing: 0;
+}
 .platform-page .pf-ov-jobs h3 { display: flex; align-items: center; gap: 8px; }
 .platform-page .pf-ov-atalhos { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
@@ -522,6 +534,15 @@
 }
 @media (max-width: 768px) {
   .platform-page .data-table { min-width: 640px; }
+  /* Aprovar, Recusar, Gerenciar, Editar…: alvo de toque de 44 px */
+  .platform-page .pf-btn-mini { min-height: var(--parish-touch-target); }
+  /* Cabeçalho de gráfico ("Ver uso" + "Tabela"): os dois controles na mesma altura */
+  .platform-page .chart-card__actions .pf-btn-mini,
+  .platform-page .chart-card__actions .chart-card__toggle { min-height: 40px; }
+  /* Bloqueios de acesso: a tabela de totais cabe no cartão e o número fica à vista */
+  .platform-page .pf-bloqueios .data-table th,
+  .platform-page .pf-bloqueios .data-table td { padding-left: 10px; padding-right: 10px; }
+  .platform-page .pf-bloqueios .data-table th.pf-num { white-space: normal; }
   /* Tabela vazia: os cabeçalhos (nowrap) passam da tela e cortam a mensagem; sem eles, ela cabe inteira */
   .platform-page .table-container .data-table:has(td.pf-vazio) thead { display: none; }
 }

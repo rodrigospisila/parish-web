@@ -75,15 +75,15 @@
 .module-page.myplan-page .page-header .btn-secondary {
   flex: 0 0 auto;
   width: auto;
-  background: #fff;
-  color: var(--parish-primary-strong);
-  border: 1px solid #d8dee6;
+  background: var(--parish-btn-outline-bg);
+  color: var(--parish-btn-outline-text);
+  border: 1px solid var(--parish-btn-outline-border);
   border-radius: 999px;
   padding: 0.5rem 0.9rem;
   font-size: 0.9rem;
   font-weight: 700;
 }
-.module-page.myplan-page .page-header .btn-secondary:hover:not(:disabled) { background: var(--parish-primary-soft); }
+.module-page.myplan-page .page-header .btn-secondary:hover:not(:disabled) { background: var(--parish-btn-outline-hover-bg); }
 .module-page.myplan-page .page-header .btn-secondary:disabled {
   background: var(--parish-btn-disabled-bg);
   color: var(--parish-btn-disabled-text);
@@ -149,6 +149,7 @@
   max-width: 360px;
 }
 .myplan-page .myplan-tabela input[type='checkbox'] { width: 18px; height: 18px; }
+.myplan-page .myplan-tabela .myplan-nome { cursor: pointer; }
 .myplan-page .data-table tr.myplan-linha-on td { background: #eef5fd; }
 .myplan-page .myplan-docs a { margin-right: 10px; font-weight: 700; color: #075aa9; }
 
@@ -226,7 +227,7 @@
 .myplan-modal p { margin: 0 0 10px; color: #3e4c59; line-height: 1.5; }
 .module-modal.myplan-modal .btn-submit.myplan-btn-perigo { background: #c53b42; }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .myplan-page { padding: var(--parish-page-padding-mobile); }
   .module-page.myplan-page .page-header { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
   .module-page.myplan-page .page-header h1 { font-size: var(--parish-page-title-size-mobile); text-align: left; margin: 0; }
@@ -256,8 +257,13 @@
   }
   .myplan-page .myplan-tabela td.myplan-vazio { grid-column: 1 / -1; }
   .myplan-page .myplan-tabela select { width: 100%; max-width: none; min-height: var(--parish-touch-target); margin-top: 4px; }
-  /* Caixa de marcar maior no toque (a de 18 px exigia pontaria) */
+  /* Caixa de marcar maior no toque (a de 18 px exigia pontaria); o nome da comunidade também marca */
   .myplan-page .myplan-tabela input[type='checkbox'] { width: 24px; height: 24px; margin: 0; }
+  .myplan-page .myplan-tabela .myplan-nome { display: flex; align-items: center; min-height: var(--parish-touch-target); }
+  /* Caixa de marcar e selo centrados na mesma altura de 44 px do nome (no topo, ficavam acima dele) */
+  .myplan-page .myplan-tabela td:first-child:not(.myplan-vazio),
+  .myplan-page .myplan-tabela td.myplan-situacao { display: flex; align-items: center; min-height: var(--parish-touch-target); }
+  .myplan-page .myplan-ciclo button { min-height: var(--parish-touch-target); }
 
   .myplan-page .myplan-grid { grid-template-columns: 1fr; }
   .myplan-page .myplan-largo { grid-column: auto; }

@@ -37,15 +37,6 @@
   padding: 6px;
 }
 
-.donate-logo-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 800;
-  font-size: 26px;
-  color: var(--parish-primary-strong, #075aa9);
-}
-
 .donate-hero-kicker {
   font-size: 0.72rem;
   letter-spacing: 0.08em;
@@ -69,9 +60,10 @@
   margin-top: 2px;
 }
 
+/* 600 px de conteúdo + 16 px de recuo de cada lado: o cartão alinha com o cabeçalho */
 .donate-main {
   width: 100%;
-  max-width: 600px;
+  max-width: 632px;
   margin: -32px auto 0;
   padding: 0 16px 24px;
   flex: 1;
@@ -141,7 +133,7 @@
 .donate-input {
   width: 100%;
   padding: 12px 14px;
-  border: 1px solid var(--parish-border, #d8dee6);
+  border: 1px solid var(--parish-field-border, #838f9c);
   border-radius: var(--parish-radius-sm, 8px);
   font-size: 1rem;
   font-family: inherit;
@@ -151,9 +143,12 @@
 }
 
 .donate-input:focus {
-  outline: none;
-  border-color: var(--parish-primary, #0a84ff);
-  box-shadow: 0 0 0 3px var(--parish-primary-soft, #eaf4ff);
+  border-color: var(--parish-primary-strong, #075aa9);
+}
+
+.donate-input:focus-visible {
+  outline: 2px solid var(--parish-primary-strong, #075aa9);
+  outline-offset: 1px;
 }
 
 textarea.donate-input {
@@ -189,6 +184,7 @@ textarea.donate-input {
 }
 
 .donate-chip {
+  min-height: 44px;
   padding: 8px 14px;
   border-radius: 999px;
   border: 1px solid var(--parish-border, #d8dee6);

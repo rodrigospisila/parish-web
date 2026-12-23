@@ -135,13 +135,13 @@ const AuditPage: React.FC = () => {
     <div className="module-page audit-page">
       <div className="page-header">
         <h1 style={{ display: 'flex', alignItems: 'center' }}>
-          <TitleIcon name="documento" />Auditoria
+          <TitleIcon name="rosario" />Auditoria
         </h1>
       </div>
 
       <p className="audit-intro">
-        Registro de quem fez o quê no seu escopo (comunidade, paróquia ou diocese, conforme o
-        seu papel). Clique em uma linha para ver os dados antes/depois.
+        Registro de quem fez o quê nas comunidades que você acompanha (comunidade, paróquia ou diocese,
+        conforme o seu papel). Clique em uma linha para ver os dados antes/depois.
       </p>
 
       <form className="filters audit-filters" onSubmit={handleFilter}>
@@ -242,7 +242,7 @@ const AuditPage: React.FC = () => {
                 <td colSpan={6} className="empty-state">
                   {filtersActive
                     ? 'Nenhum registro encontrado com esses filtros.'
-                    : 'Nenhum registro de auditoria no seu escopo ainda.'}
+                    : 'Nenhum registro de auditoria nas comunidades que você acompanha ainda.'}
                 </td>
               </tr>
             ) : (

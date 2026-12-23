@@ -1,6 +1,8 @@
 import axios, { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { getDeviceId, getDeviceName } from './device';
 
+// Trocar VITE_API_URL de domínio exige pôr o host novo no `connect-src` do
+// vercel.json (CSP) junto; senão o navegador bloqueia todas as chamadas
 const API_BASE = String(import.meta.env.VITE_API_URL ?? '');
 
 /**

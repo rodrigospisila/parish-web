@@ -188,11 +188,11 @@ const SuggestionsPage: React.FC = () => {
   return (
     <div className="module-page platform-page">
       <div className="page-header">
-        <h1>
-          <TitleIcon name="sino" /> Sugestões dos fiéis
+        <h1 style={{ display: 'flex', alignItems: 'center' }}>
+          <TitleIcon name="eucaristia" />Sugestões dos fiéis
         </h1>
       </div>
-      <p className="pf-intro">
+      <p className="pf-nota">
         Correções que os fiéis mandam pelo app: onde fica a igreja, horário de missa, outras informações. Leia, confira e marque.
       </p>
 
@@ -235,7 +235,7 @@ const SuggestionsPage: React.FC = () => {
         </p>
       )}
 
-      <div className="pf-mestre">
+      <div className={`pf-mestre${items.length > 0 || carregando ? '' : ' pf-mestre-vazio'}`}>
         <aside className="pf-lista" aria-label="Sugestões">
           <div className="pf-lista-topo">
             <strong>{num(total)}</strong> sugest{total === 1 ? 'ão' : 'ões'}

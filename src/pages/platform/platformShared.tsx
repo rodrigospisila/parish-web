@@ -118,7 +118,7 @@ export function mensagemDeErro(error: unknown, fallback: string): string {
     const { status, data } = error.response;
     const msg = typeof data?.message === 'string' ? data.message : '';
     if (status === 404 && (!msg || /^Cannot (GET|POST|PUT|PATCH|DELETE) /i.test(msg))) {
-      return 'Esta função ainda não está no ar no servidor (404). Quando o backend for publicado, a tela passa a funcionar.';
+      return 'Esta função ainda não está disponível no servidor. Tente de novo depois da próxima atualização.';
     }
     if (status === 403) return 'Sem permissão: esta tela é só do administrador do sistema.';
     if (status >= 500) return withServerErrorCode(`${fallback} O servidor respondeu com erro (${status}); tente de novo em instantes.`, error);

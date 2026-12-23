@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import TitleIcon from '../components/TitleIcon';
 import MapPicker from '../components/MapPicker';
 import { geocodeAddress, geocodePrecision, isAddressTooShort } from '../components/MapPickerGeocode';
 import api, { getErrorMessage } from '../services/api';
+import { maskCep } from './MyPlanPage.billing';
 import { notify, confirm } from '../services/notification.service';
 import './modules/ModulePages.css';
 import './MyLocationPage.css';
@@ -104,6 +105,14 @@ const SEARCH_FROM = 8;
 const LIST_LIMIT = 500;
 
 const emptyForm = { address: '', city: '', state: '', zipCode: '' };
+type AddressKey = keyof typeof emptyForm;
+
+/** Busca sem acento e sem maiúsculas ("sao jose" acha "São José") */
+const normalizeText = (text: string | null | undefined) =>
+  (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** A UF define o fuso dos horários: a API só aceita a troca da administração da paróquia para cima */
+const STATE_EDITOR_ROLES = ['SYSTEM_ADMIN', 'DIOCESAN_ADMIN', 'PARISH_ADMIN'];
 
 const MyLocationPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -143,6 +152,8 @@ const MyLocationPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const parishIdFromUrl = (searchParams.get('parishId') ?? '').trim();
   const needsParish = user?.role === 'SYSTEM_ADMIN' && !parishIdFromUrl;
+  const canEditState = STATE_EDITOR_ROLES.includes(user?.role ?? '');
+  const navigate = useNavigate();
 
   const openCommunity = useCallback((c: MyCommunity) => {
     setSelectedId(c.id);
@@ -189,14 +200,14 @@ const MyLocationPage: React.FC = () => {
 
   // Primeiro as que precisam de atenção (sem pino → aproximada → conferida)
   const sorted = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const term = normalizeText(search.trim());
     return [...communities]
       .filter(
         (c) =>
           !term ||
-          c.name.toLowerCase().includes(term) ||
-          (c.parishName ?? '').toLowerCase().includes(term) ||
-          (c.city ?? '').toLowerCase().includes(term),
+          normalizeText(c.name).includes(term) ||
+          normalizeText(c.parishName).includes(term) ||
+          normalizeText(c.city).includes(term),
       )
       .sort(
         (a, b) =>
@@ -221,14 +232,70 @@ const MyLocationPage: React.FC = () => {
   const changedAddress = useMemo(() => {
     if (!selected) return {} as Partial<typeof emptyForm>;
     const out: Partial<typeof emptyForm> = {};
-    (Object.keys(emptyForm) as (keyof typeof emptyForm)[]).forEach((key) => {
+    (Object.keys(emptyForm) as AddressKey[]).forEach((key) => {
       const value = form[key].trim();
-      // Campo esvaziado não é enviado: o cadastro exige endereço preenchido
+      // Campo esvaziado não é enviado: o cadastro exige endereço preenchido (emptiedFields avisa)
       if (value && value !== (selected[key] ?? '').trim()) out[key] = value;
     });
     return out;
   }, [form, selected]);
   const addressChanged = Object.keys(changedAddress).length > 0;
+  // Campo que tinha valor e foi apagado: erro no próprio campo, e o Salvar espera
+  const emptiedFields = useMemo(
+    () =>
+      selected
+        ? (Object.keys(emptyForm) as AddressKey[]).filter((key) => !form[key].trim() && (selected[key] ?? '').trim())
+        : [],
+    [form, selected],
+  );
+
+  const emptyFieldError = (key: AddressKey, id: string) =>
+    emptiedFields.includes(key) ? (
+      <span id={id} className="ui-field-error" role="alert">
+        Este campo não pode ficar vazio.
+      </span>
+    ) : null;
+
+  // Alterações não salvas: perguntar antes de recarregar, fechar a aba ou sair pelo menu
+  const hasUnsaved = !!selected && !saving && (pinChanged || addressChanged || emptiedFields.length > 0);
+  useEffect(() => {
+    if (!hasUnsaved) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    // Captura: roda antes do Link; com preventDefault o Link não navega
+    const onLinkClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!link || (link.target && link.target !== '_self') || link.origin !== window.location.origin) return;
+      if (link.pathname === window.location.pathname && link.search === window.location.search) return;
+      event.preventDefault();
+      const to = `${link.pathname}${link.search}${link.hash}`;
+      void confirm
+        .action('Sair sem salvar?', 'Você mexeu no pino ou no endereço e ainda não salvou.', 'Sair sem salvar', 'Continuar editando')
+        .then((ok) => {
+          if (ok) navigate(to);
+        });
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('click', onLinkClick, true);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('click', onLinkClick, true);
+    };
+  }, [hasUnsaved, navigate]);
+
+  // Sem pino: o mapa abre numa igreja vizinha da mesma paróquia que já tenha pino
+  const mapFallback = useMemo<Pin | null>(() => {
+    if (!selected) return null;
+    const neighbor =
+      communities.find((c) => c.id !== selected.id && hasPin(c) && !!selected.parishId && c.parishId === selected.parishId) ??
+      communities.find((c) => c.id !== selected.id && hasPin(c) && !!selected.city && c.city === selected.city);
+    return neighbor ? { lat: neighbor.latitude as number, lng: neighbor.longitude as number } : null;
+  }, [communities, selected]);
 
   const movePin = (lat: number, lng: number) => {
     // Durante o salvamento o mapa fica travado
@@ -410,7 +477,7 @@ const MyLocationPage: React.FC = () => {
 
   const backToList = async () => {
     if (saving) return;
-    if (pinChanged || addressChanged) {
+    if (pinChanged || addressChanged || emptiedFields.length > 0) {
       const ok = await confirm.action(
         'Sair sem salvar?',
         'Você mexeu no pino ou no endereço e ainda não salvou.',
@@ -426,7 +493,7 @@ const MyLocationPage: React.FC = () => {
   if (loading) {
     return (
       <div className="module-page myloc-page">
-        <div className="loading">Carregando...</div>
+        <div className="loading">Carregando…</div>
       </div>
     );
   }
@@ -559,7 +626,7 @@ const MyLocationPage: React.FC = () => {
 
           <div className="myloc-tools">
             <button type="button" className="myloc-btn primary" onClick={locateMe} disabled={locating || saving}>
-              {locating ? 'Obtendo posição…' : '📍 Usar minha posição atual'}
+              {locating ? 'Obtendo posição…' : 'Usar minha posição atual'}
             </button>
             <button
               type="button"
@@ -567,7 +634,7 @@ const MyLocationPage: React.FC = () => {
               onClick={() => void geocodeFromAddress()}
               disabled={geocoding || saving}
             >
-              {geocoding ? 'Localizando…' : '🔎 Localizar pelo endereço'}
+              {geocoding ? 'Localizando…' : 'Localizar pelo endereço'}
             </button>
           </div>
           <p className="myloc-tip">
@@ -580,7 +647,7 @@ const MyLocationPage: React.FC = () => {
             aria-busy={saving}
             style={saving ? { pointerEvents: 'none', opacity: 0.6 } : undefined}
           >
-            <MapPicker value={pin} onChange={movePin} height={mapHeight} />
+            <MapPicker value={pin} onChange={movePin} height={mapHeight} fallbackCenter={mapFallback} />
           </div>
 
           {gpsWeak && (
@@ -601,7 +668,12 @@ const MyLocationPage: React.FC = () => {
 
           <div className="myloc-status" role="status" aria-live="polite">
             {!pin ? (
-              <span className="myloc-status-warn">Nenhum pino no mapa. Toque no ponto onde fica a igreja.</span>
+              <span className="myloc-status-warn">
+                Nenhum pino no mapa.{' '}
+                {mapFallback
+                  ? 'O mapa abriu perto de outra igreja da paróquia: toque no ponto onde fica esta igreja.'
+                  : 'Use "Localizar pelo endereço" ou aproxime o mapa e toque no ponto onde fica a igreja.'}
+              </span>
             ) : (
               <>
                 <span className="myloc-coords">
@@ -644,8 +716,11 @@ const MyLocationPage: React.FC = () => {
                 autoComplete="off"
                 value={form.address}
                 placeholder="Ex.: Rua São José, 120 – Centro"
+                aria-invalid={emptiedFields.includes('address') || undefined}
+                aria-describedby={emptiedFields.includes('address') ? 'myloc-address-erro' : undefined}
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
               />
+              {emptyFieldError('address', 'myloc-address-erro')}
             </div>
             <div className="myloc-field">
               <label htmlFor="myloc-city">Cidade</label>
@@ -654,8 +729,11 @@ const MyLocationPage: React.FC = () => {
                 type="text"
                 autoComplete="off"
                 value={form.city}
+                aria-invalid={emptiedFields.includes('city') || undefined}
+                aria-describedby={emptiedFields.includes('city') ? 'myloc-city-erro' : undefined}
                 onChange={(e) => setForm({ ...form, city: e.target.value })}
               />
+              {emptyFieldError('city', 'myloc-city-erro')}
             </div>
             <div className="myloc-field myloc-field-small">
               <label htmlFor="myloc-state">UF</label>
@@ -664,9 +742,17 @@ const MyLocationPage: React.FC = () => {
                 type="text"
                 autoComplete="off"
                 maxLength={2}
+                readOnly={!canEditState}
                 value={form.state}
+                aria-invalid={emptiedFields.includes('state') || undefined}
+                aria-describedby={
+                  [!canEditState ? 'myloc-state-dica' : '', emptiedFields.includes('state') ? 'myloc-state-erro' : '']
+                    .filter(Boolean)
+                    .join(' ') || undefined
+                }
                 onChange={(e) => setForm({ ...form, state: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })}
               />
+              {emptyFieldError('state', 'myloc-state-erro')}
             </div>
             <div className="myloc-field myloc-field-small">
               <label htmlFor="myloc-zip">CEP</label>
@@ -678,9 +764,17 @@ const MyLocationPage: React.FC = () => {
                 maxLength={9}
                 value={form.zipCode}
                 placeholder="00000-000"
-                onChange={(e) => setForm({ ...form, zipCode: e.target.value.replace(/[^\d-]/g, '') })}
+                aria-invalid={emptiedFields.includes('zipCode') || undefined}
+                aria-describedby={emptiedFields.includes('zipCode') ? 'myloc-zip-erro' : undefined}
+                onChange={(e) => setForm({ ...form, zipCode: maskCep(e.target.value) })}
               />
+              {emptyFieldError('zipCode', 'myloc-zip-erro')}
             </div>
+            {!canEditState && (
+              <p id="myloc-state-dica" className="myloc-field-note">
+                A UF só pode ser alterada pela administração da paróquia.
+              </p>
+            )}
           </fieldset>
 
           {/* Conferir sem mover: pino existente, não mexido e ainda não conferido — ou pino vindo do endereço */}
@@ -707,24 +801,31 @@ const MyLocationPage: React.FC = () => {
 
           <div className="myloc-save-bar">
             <span className="myloc-save-note">
-              {gpsWeak
-                ? 'Toque no mapa ou arraste o pino até a igreja para poder salvar.'
-                : addressEstimate
-                  ? 'Confira o pino que veio do endereço (toque, arraste ou marque "O pino está no lugar certo") para poder salvar.'
-                  : pinChanged || pinConfirmed
-                    ? 'Ao salvar, o pino fica marcado como conferido.'
-                    : addressChanged
-                      ? 'Só o endereço será salvo (o pino não muda).'
-                      : status === 'verified'
-                        ? 'Nada para salvar.'
-                        : 'O pino está certo? Marque "O pino está no lugar certo" ou ajuste-o no mapa.'}
+              {emptiedFields.length > 0
+                ? 'Preencha os campos do endereço que ficaram vazios para poder salvar.'
+                : gpsWeak
+                  ? 'Toque no mapa ou arraste o pino até a igreja para poder salvar.'
+                  : addressEstimate
+                    ? 'Confira o pino que veio do endereço (toque, arraste ou marque "O pino está no lugar certo") para poder salvar.'
+                    : pinChanged || pinConfirmed
+                      ? 'Ao salvar, o pino fica marcado como conferido.'
+                      : addressChanged
+                        ? 'Só o endereço será salvo (o pino não muda).'
+                        : status === 'verified'
+                          ? 'Nada para salvar.'
+                          : 'O pino está certo? Marque "O pino está no lugar certo" ou ajuste-o no mapa.'}
             </span>
             <button
               type="button"
               className="myloc-btn primary myloc-save"
               onClick={() => void save()}
               disabled={
-                saving || !pin || gpsWeak || addressEstimate || (!pinChanged && !pinConfirmed && !addressChanged)
+                saving ||
+                !pin ||
+                gpsWeak ||
+                addressEstimate ||
+                emptiedFields.length > 0 ||
+                (!pinChanged && !pinConfirmed && !addressChanged)
               }
             >
               {saving ? 'Salvando…' : 'Salvar localização'}

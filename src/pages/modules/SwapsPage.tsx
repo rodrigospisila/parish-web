@@ -169,7 +169,7 @@ const SwapsPage: React.FC = () => {
           targetMemberId: requestForm.targetMemberId || undefined,
           message: requestForm.message || undefined,
         });
-        notify.success('Pedido de troca enviado!');
+        notify.success('Pedido de troca enviado.');
         setShowRequestModal(false);
         setRequestForm({ assignmentId: '', targetMemberId: '', message: '' });
         fetchData();
@@ -193,7 +193,7 @@ const SwapsPage: React.FC = () => {
     actLock.run(() => runAct(swapId, action));
 
   const runAct = async (swapId: string, action: 'accept' | 'reject' | 'cancel') => {
-    const messages = { accept: 'Troca aceita — a escala agora é sua!', reject: 'Convite recusado.', cancel: 'Pedido cancelado.' };
+    const messages = { accept: 'Troca aceita — a escala agora é sua.', reject: 'Convite recusado.', cancel: 'Pedido cancelado.' };
     try {
       await api.patch(`/swaps/${swapId}/${action}`);
       notify.success(messages[action]);
@@ -246,12 +246,12 @@ const SwapsPage: React.FC = () => {
     return `${schedule.title} — ${formatScheduleWhen(schedule)}${swap.assignment?.role ? ` · ${swap.assignment.role}` : ''}`;
   };
 
-  if (loading) return <div className="module-page"><div className="loading">Carregando...</div></div>;
+  if (loading) return <div className="module-page"><div className="loading">Carregando…</div></div>;
 
   return (
     <div className="module-page swaps-page">
       <div className="page-header">
-        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="trocas-escala" /> Trocas de escala</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center' }}><TitleIcon name="trocas-escala" />Trocas de escala</h1>
         <div className="header-actions">
           <button
             className="btn-primary"

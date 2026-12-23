@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /convite/
+Disallow: /doar/recibo/
+Disallow: /trocar-senha
+
+Sitemap: https://parish-web-three.vercel.app/sitemap.xml

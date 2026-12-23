@@ -11,7 +11,9 @@ import { httpStatus } from '../../components/team/teamApi';
 import { maskBrPhone, phoneForApi, whatsappNumber } from '../../utils/phone';
 import { SUPPORT_EMAIL } from './LandingSupport';
 import { useAuth } from '../../contexts/AuthContext';
-import { SESSION_ENDED_EVENT } from '../../services/api';
+import { api, SESSION_ENDED_EVENT } from '../../services/api';
+import { trackOnce } from '../../services/analytics';
+import { radioOptionProps } from './radioGroup';
 
 /**
  * "Esta paróquia é minha" (Onda 1 — contrato C1; ux-acesso-24).
@@ -67,14 +69,49 @@ const CLAIM_ROLES = [
   'Outro',
 ];
 
+interface PendingClaim {
+  claimId: string;
+  canVerifyBy: Channel[];
+  linked: boolean;
+}
+
+/** Pedido enviado nesta aba, ainda na etapa do código: recarregar a página não perde o pedido */
+const pendingKey = (parishId: string) => `parish:claim-pending:${parishId}`;
+
+function readPendingClaim(parishId: string): PendingClaim | null {
+  try {
+    const raw = sessionStorage.getItem(pendingKey(parishId));
+    const data: unknown = raw ? JSON.parse(raw) : null;
+    if (!data || typeof data !== 'object') return null;
+    const p = data as { claimId?: unknown; canVerifyBy?: unknown; linked?: unknown };
+    if (typeof p.claimId !== 'string' || !p.claimId) return null;
+    const canVerifyBy = Array.isArray(p.canVerifyBy)
+      ? p.canVerifyBy.filter((c): c is Channel => c === 'PHONE' || c === 'EMAIL')
+      : [];
+    return canVerifyBy.length ? { claimId: p.claimId, canVerifyBy, linked: p.linked === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingClaim(parishId: string, pending: PendingClaim | null) {
+  try {
+    if (pending) sessionStorage.setItem(pendingKey(parishId), JSON.stringify(pending));
+    else sessionStorage.removeItem(pendingKey(parishId));
+  } catch {
+    // Navegador sem sessionStorage (modo privado antigo): só não sobrevive ao recarregar
+  }
+}
+
 const ClaimParishPage: React.FC = () => {
   const { parishId = '' } = useParams<{ parishId: string }>();
+  const [pending] = useState(() => readPendingClaim(parishId));
   const { token } = useAuth();
   const [info, setInfo] = useState<ClaimInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
-  const [step, setStep] = useState<Step>('form');
+  const [step, setStep] = useState<Step>(pending ? 'verify' : 'form');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -88,7 +125,7 @@ const ClaimParishPage: React.FC = () => {
   /** O servidor recusou a sessão deste navegador com a página aberta: o pedido vai sem vincular */
   const [sessionEnded, setSessionEnded] = useState(false);
   /** O pedido enviado ficou ligado à conta conectada (muda o passo 2 da tela final) */
-  const [sentLinked, setSentLinked] = useState(false);
+  const [sentLinked, setSentLinked] = useState(() => pending?.linked ?? false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -100,9 +137,9 @@ const ClaimParishPage: React.FC = () => {
     setFormErrorSeq((n) => n + 1);
   };
 
-  const [claimId, setClaimId] = useState('');
-  const [canVerifyBy, setCanVerifyBy] = useState<Channel[]>([]);
-  const [channel, setChannel] = useState<Channel | null>(null);
+  const [claimId, setClaimId] = useState(() => pending?.claimId ?? '');
+  const [canVerifyBy, setCanVerifyBy] = useState<Channel[]>(() => pending?.canVerifyBy ?? []);
+  const [channel, setChannel] = useState<Channel | null>(() => pending?.canVerifyBy[0] ?? null);
   const [sentTo, setSentTo] = useState('');
   const [code, setCode] = useState('');
   const [verifyError, setVerifyError] = useState('');
@@ -121,14 +158,16 @@ const ClaimParishPage: React.FC = () => {
     publicApi
       .get<ClaimInfo>(`/public/parishes/${encodeURIComponent(parishId)}/claim-info`)
       .then(({ data }) => {
-        if (!cancelled) setInfo(data);
+        if (cancelled) return;
+        setInfo(data);
+        trackOnce('claim_started');
       })
       .catch((error) => {
         if (cancelled) return;
         setLoadError(
           httpStatus(error) === 404
             ? 'Paróquia não encontrada. Confira o link ou procure a sua paróquia pela cidade.'
-            : publicMessage(error, 'Não foi possível carregar os dados da paróquia. Tente novamente em instantes.'),
+            : publicMessage(error, 'Não foi possível carregar os dados da paróquia. Tente de novo em instantes.'),
         );
       })
       .finally(() => {
@@ -163,7 +202,8 @@ const ClaimParishPage: React.FC = () => {
   // Leva o foco para o título de cada etapa (leitor de tela acompanha a troca)
   useEffect(() => {
     if (step !== 'form') stepHeadingRef.current?.focus();
-  }, [step]);
+    if (step === 'done') savePendingClaim(parishId, null);
+  }, [step, parishId]);
 
   // O aviso fica junto do botão; no celular ainda pode estar fora da tela: rola até ele
   useEffect(() => {
@@ -202,26 +242,28 @@ const ClaimParishPage: React.FC = () => {
       if (evidenceUrl.trim()) body.evidenceUrl = evidenceUrl.trim();
       const url = `/public/parishes/${encodeURIComponent(info.parishId || parishId)}/claims`;
       // Com a conta conectada (e a pessoa de acordo) o pedido fica ligado a ela; senão vai sem o Bearer.
-      // Sessão vencida (401) NÃO repete sem o Bearer: viraria pedido anônimo sem a pessoa saber.
+      // Ligado, vai pelo `api`: com o token vencido ele renova a sessão (POST /auth/refresh) e repete.
+      // Sessão recusada de vez (401) NÃO repete sem o Bearer: viraria pedido anônimo sem a pessoa saber.
       const linked = !!account && linkAccount;
-      const headers = sessionAuthHeader();
-      if (linked && !headers.Authorization) {
+      if (linked && !sessionAuthHeader().Authorization) {
         // A sessão foi encerrada depois que a página abriu
         setLinkAccount(false);
         setSessionExpired(true);
         showFormError(SESSION_EXPIRED_MESSAGE);
         return;
       }
-      const { data } = await publicApi.post<{ claimId: string; canVerifyBy?: Channel[] }>(
-        url,
-        body,
-        linked ? { headers } : undefined,
-      );
-      setSentLinked(linked);
+      type ClaimCreated = { claimId: string; canVerifyBy?: Channel[]; accountLinked?: boolean };
+      const { data } = linked ? await api.post<ClaimCreated>(url, body) : await publicApi.post<ClaimCreated>(url, body);
+      // accountLinked diz se o servidor de fato ligou o pedido à conta (API antiga não manda)
+      const sentWithAccount = typeof data.accountLinked === 'boolean' ? data.accountLinked : linked;
+      setSentLinked(sentWithAccount);
       setClaimId(data.claimId);
       const channels = (data.canVerifyBy ?? []).filter((c) => c === 'PHONE' || c === 'EMAIL');
       setCanVerifyBy(channels);
       setChannel(channels[0] ?? null);
+      if (channels.length > 0) {
+        savePendingClaim(parishId, { claimId: data.claimId, canVerifyBy: channels, linked: sentWithAccount });
+      }
       setStep(channels.length > 0 ? 'verify' : 'done');
     } catch (error) {
       if (account && linkAccount && httpStatus(error) === 401) {
@@ -230,7 +272,7 @@ const ClaimParishPage: React.FC = () => {
         showFormError(SESSION_EXPIRED_MESSAGE);
         return;
       }
-      showFormError(publicMessage(error, 'Não foi possível enviar o pedido. Tente novamente em instantes.'));
+      showFormError(publicMessage(error, 'Não foi possível enviar o pedido. Tente de novo em instantes.'));
     } finally {
       setSubmitting(false);
     }
@@ -332,7 +374,7 @@ const ClaimParishPage: React.FC = () => {
               de liberar o acesso de administrador. Aprovado, a paróquia usa o <strong>plano grátis</strong>, sem prazo
               e sem cartão.
             </p>
-            <p className="donate-label" style={{ marginBottom: 4 }}>
+            <p className="donate-label" style={{ margin: '14px 0 4px' }}>
               O que a paróquia recebe de graça
             </p>
             <ul className="donate-muted" style={{ margin: 0, paddingLeft: '1.2rem', lineHeight: 1.6 }}>
@@ -349,7 +391,7 @@ const ClaimParishPage: React.FC = () => {
               <Link to={token ? '/admin/recursos' : '/#recursos'}>Ver o plano completo</Link>
             </p>
             {info.managed && (
-              <div className="donate-alert is-warning" role="status">
+              <div className="donate-alert is-warning" role="status" style={{ marginTop: 14, marginBottom: 0 }}>
                 Esta paróquia já tem uma equipe usando o Parish. Se você faz parte dela, peça um convite à administração
                 da paróquia. Se acha que é um engano, envie o pedido mesmo assim: ele será analisado com cuidado.
               </div>
@@ -538,10 +580,8 @@ const ClaimParishPage: React.FC = () => {
                   <button
                     key={c}
                     type="button"
-                    role="radio"
-                    aria-checked={channel === c}
+                    {...radioOptionProps(canVerifyBy, channel, c, setChannel)}
                     className={`donate-option${channel === c ? ' is-active' : ''}`}
-                    onClick={() => setChannel(c)}
                   >
                     <div className="donate-option-title">
                       {c === 'PHONE' ? 'Código no telefone oficial' : 'Código no e-mail oficial'}
@@ -564,6 +604,12 @@ const ClaimParishPage: React.FC = () => {
                 <button type="button" className="donate-btn" onClick={() => void sendCode()} disabled={!channel || busy}>
                   {busy ? 'Enviando…' : 'Enviar código'}
                 </button>
+                {pending && (
+                  // Voltou depois de recarregar a página: o código já enviado continua valendo
+                  <button type="button" className="donate-btn is-secondary" onClick={() => setStep('code')} disabled={busy}>
+                    Já recebi o código
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`donate-btn${codeLimitReached ? '' : ' is-ghost'}`}
@@ -641,7 +687,9 @@ const ClaimParishPage: React.FC = () => {
             </div>
           )}
           <ol className="donate-muted" style={{ paddingLeft: '1.2rem', lineHeight: 1.6 }}>
-            <li>Conferimos o pedido (e, se preciso, falamos com você por {email.trim() ? 'e-mail' : 'telefone'}).</li>
+            <li>
+              Conferimos o pedido (e, se preciso, falamos com você por e-mail{phoneForApi(phone) ? ' ou pelo celular' : ''}).
+            </li>
             <li>
               {sentLinked ? (
                 <>
@@ -658,6 +706,20 @@ const ClaimParishPage: React.FC = () => {
             </li>
             <li>Quando quiser, o administrador pede pelo painel o teste de 30 dias do plano completo.</li>
           </ol>
+          <div className="donate-actions is-row">
+            <Link to={token ? '/admin/recursos' : '/#recursos'} className="donate-btn is-secondary">
+              Conhecer o plano completo
+            </Link>
+            {token ? (
+              <Link to="/admin" className="donate-btn is-ghost">
+                Ir para o painel
+              </Link>
+            ) : (
+              <Link to="/" className="donate-btn is-ghost">
+                Voltar ao site
+              </Link>
+            )}
+          </div>
           <p className="donate-hint">
             Dúvidas? Escreva para <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
           </p>

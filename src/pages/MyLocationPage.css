@@ -2,7 +2,7 @@
    Pensada para o celular: a equipe usa dentro da igreja. */
 
 .myloc-page {
-  max-width: 960px;
+  max-width: var(--parish-content-narrow);
 }
 
 .myloc-page .myloc-intro {
@@ -274,11 +274,24 @@
   width: 100%;
   box-sizing: border-box;
   padding: 0.65rem 0.75rem;
-  border: 1px solid #ddd;
+  border: 1px solid var(--parish-field-border);
   border-radius: 8px;
   font: inherit;
   /* 16px evita o zoom automático do iOS ao focar o campo */
   font-size: 1rem;
+}
+
+/* UF travada para a coordenação da comunidade (só a paróquia altera) */
+.myloc-field input[readonly] {
+  background: var(--parish-canvas);
+  color: var(--parish-text-muted);
+}
+
+.myloc-address .myloc-field-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--parish-text-muted);
 }
 
 .myloc-error {

@@ -157,13 +157,46 @@
   text-align: center;
 }
 
+/* Caixa tracejada do estado vazio (VCPC-12), igual à do EmptyState. Antes
+   vinha de uma regra solta do modal de evento e dependia da ordem do bundle.
+   Só em div: a célula vazia de tabela (td.empty-state) fica sem moldura. */
+div.empty-state {
+  border: 1px dashed var(--parish-border);
+  border-radius: var(--parish-radius-md);
+  background: #fff;
+}
+
+/* Vazio logo abaixo do cabeçalho de uma tabela (Trocas, Financeiro): o cartão
+   da tabela já é a moldura; a caixa tracejada ali viraria caixa dentro de caixa */
+.table-container > div.empty-state {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 .status-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   padding: 0.25rem 0.7rem;
   border-radius: 999px;
   background: var(--parish-neutral-soft);
   color: var(--parish-neutral-ink);
   font-size: 0.78rem;
   font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
   white-space: nowrap;
+}
+
+/* ---------- Cabeçalho de página ---------- */
+/* Subtítulo (<p> filho direto do .page-header) sempre na linha de baixo do
+   título, em vez de espremido à direita dele (VCPC-09) */
+.page-header {
+  flex-wrap: wrap;
+}
+
+.page-header > p {
+  flex-basis: 100%;
+  margin: 0.25rem 0 0;
+  color: var(--parish-text-muted);
 }
